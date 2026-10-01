@@ -93,17 +93,17 @@ class TMMLRTBackend:
         )
         _save_frame(normalization, outdir / "normalization_factors.tsv")
 
-        ave_log_cpm_values = ave_log_cpm(
-            np.asarray(dataset.counts, dtype=float),
-            effective_lib_sizes,
-            prior_count=2.0,
-            dispersion=0.114988669246773,
-        )
-
         # Seed from the existing NB fit, then replace with the separate
         # abundance-aware dispersion profile.
         dataset.diffexpress(sf_type="tmm", test="LRT", quiet=True)
         seed_dispersions = np.asarray(adata.var["dispersion"], dtype=float)
+
+        ave_log_cpm_values = ave_log_cpm(
+            np.asarray(dataset.counts, dtype=float),
+            effective_lib_sizes,
+            prior_count=2.0,
+            dispersion=seed_dispersions,
+        )
 
         dispersion_estimator = TagwiseDispersionEstimator()
         dispersion_df = dispersion_estimator.fit(
@@ -116,6 +116,13 @@ class TMMLRTBackend:
         adata.var["tagwise_dispersion"] = dispersion_df["tagwise_dispersion"].to_numpy(dtype=float)
         selected_dispersion_column = f"{dispersion}_dispersion"
         adata.var["dispersion"] = adata.var[selected_dispersion_column].to_numpy(dtype=float)
+
+        ave_log_cpm_values = ave_log_cpm(
+            np.asarray(dataset.counts, dtype=float),
+            effective_lib_sizes,
+            prior_count=2.0,
+            dispersion=np.asarray(adata.var["dispersion"], dtype=float),
+        )
 
         gene_stats = pd.DataFrame(
             {

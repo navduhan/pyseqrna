@@ -103,6 +103,10 @@ class ConfigManager:
             "ma_plot": {"type": "bool", "default": True},
             "deg_heatmap": {"type": "bool", "default": True},
             "heatmap_top_genes": {"type": "int", "min": 1, "default": 50},
+            "sample_qc_plot": {"type": "bool", "default": True},
+            "rle_plot": {"type": "bool", "default": True},
+            "de_diagnostic_plots": {"type": "bool", "default": True},
+            "volcano_label_top_n": {"type": "int", "min": 0, "default": 10},
             "venn": {"type": "bool", "default": True},
             "venn_comparisons": {"type": "str", "default": ""},
             "venn_label": {
@@ -111,6 +115,9 @@ class ConfigManager:
                 "default": "updown",
             },
             "upset": {"type": "bool", "default": True},
+            "upset_min_intersection": {"type": "int", "min": 1, "default": 1},
+            "upset_max_intersections": {"type": "int", "min": 1, "default": 30},
+            "stringtie_summary_plot": {"type": "bool", "default": True},
         },
         "Functional_Annotation": {
             "go_analysis": {"type": "bool", "default": False},
@@ -142,6 +149,27 @@ class ConfigManager:
                 "choices": ["auto", "logs", "bam"],
                 "default": "auto",
             },
+            "run_transcript_assembly": {"type": "bool", "default": False},
+            "transcript_assembler": {
+                "type": "str",
+                "choices": ["stringtie"],
+                "default": "stringtie",
+            },
+            "stringtie_merge": {"type": "bool", "default": True},
+            "stringtie_estimate_abundance": {"type": "bool", "default": False},
+            "stringtie_ballgown": {"type": "bool", "default": False},
+        },
+        "Quantification": {
+            "quantification_annotation": {
+                "type": "str",
+                "choices": ["reference", "stringtie", "both"],
+                "default": "reference",
+            },
+            "downstream_count_source": {
+                "type": "str",
+                "choices": ["reference", "stringtie"],
+                "default": "reference",
+            },
         },
         "Computational": {
             "threads": {"type": "resource", "default": "80%"},
@@ -155,6 +183,7 @@ class ConfigManager:
                     "alignment",
                     "bam_preparation",
                     "alignment_stats",
+                    "transcript_assembly",
                     "quantification",
                     "differential",
                     "functional",
@@ -287,6 +316,26 @@ class ConfigManager:
                 get_config_value("Quality_Control", param, default, data_type),
             )
 
+        # [Alignment] section
+        alignment_params = {
+            "alignment_stats": (True, bool),
+            "alignment_stats_source": ("auto", str),
+            "run_transcript_assembly": (False, bool),
+            "transcript_assembler": ("stringtie", str),
+            "stringtie_merge": (True, bool),
+            "stringtie_estimate_abundance": (False, bool),
+            "stringtie_ballgown": (False, bool),
+        }
+        for param, (default, data_type) in alignment_params.items():
+            setattr(options, param, get_config_value("Alignment", param, default, data_type))
+
+        quantification_params = {
+            "quantification_annotation": ("reference", str),
+            "downstream_count_source": ("reference", str),
+        }
+        for param, (default, data_type) in quantification_params.items():
+            setattr(options, param, get_config_value("Quantification", param, default, data_type))
+
         # [Gene_Analysis] section
         gene_params = {
             "multimapped_genes": (False, bool),
@@ -308,10 +357,17 @@ class ConfigManager:
             "ma_plot": (True, bool),
             "deg_heatmap": (True, bool),
             "heatmap_top_genes": (50, int),
+            "sample_qc_plot": (True, bool),
+            "rle_plot": (True, bool),
+            "de_diagnostic_plots": (True, bool),
+            "volcano_label_top_n": (10, int),
             "venn": (True, bool),
             "venn_comparisons": ("", str),
             "venn_label": ("updown", str),
             "upset": (True, bool),
+            "upset_min_intersection": (1, int),
+            "upset_max_intersections": (30, int),
+            "stringtie_summary_plot": (True, bool),
         }
         for param, (default, data_type) in viz_params.items():
             setattr(

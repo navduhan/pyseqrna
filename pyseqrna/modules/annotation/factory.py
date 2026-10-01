@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 
 """
 Factory Functions for Gene Annotation Services
@@ -36,15 +35,15 @@ Classes / Functions / Exceptions:
 """
 
 import logging
-from typing import Optional, Any
+from typing import Any
 
-from .gene_description import GeneDescriptionService, GeneAnnotator
+from .gene_description import GeneAnnotator, GeneDescriptionService
 from .gene_ontology import GeneOntology
 from .pathway import Pathway
 
 
 def create_gene_description_service(
-    species: str, organism_type: str = "plants", logger: Optional[logging.Logger] = None
+    species: str, organism_type: str = "plants", logger: logging.Logger | None = None
 ) -> GeneDescriptionService:
     """
     Create a gene description service.
@@ -68,7 +67,7 @@ def create_gene_description_service(
 
 
 def create_gene_annotator(
-    species: str, organism_type: str = "plants", logger: Optional[logging.Logger] = None
+    species: str, organism_type: str = "plants", logger: logging.Logger | None = None
 ) -> GeneAnnotator:
     """
     Create a gene annotator with an underlying description service.
@@ -95,7 +94,7 @@ def create_gene_annotator(
 
 
 def create_gene_annotator_from_service(
-    service: GeneDescriptionService, logger: Optional[logging.Logger] = None
+    service: GeneDescriptionService, logger: logging.Logger | None = None
 ) -> GeneAnnotator:
     """
     Create a gene annotator from an existing service.
@@ -121,11 +120,11 @@ def create_gene_ontology(
     species: str,
     organism_type: str = "plants",
     key_type: str = "ensembl",
-    taxid: Optional[str] = None,
-    gff: Optional[str] = None,
+    taxid: str | None = None,
+    gff: str | None = None,
     dryrun: bool = False,
-    logger: Optional[Any] = None,
-    dry_run_manager: Optional[Any] = None,
+    logger: Any | None = None,
+    dry_run_manager: Any | None = None,
 ) -> GeneOntology:
     """
     Create a Gene Ontology enrichment analyzer.
@@ -171,10 +170,10 @@ def create_pathway(
     species: str,
     organism_type: str = "plants",
     key_type: str = "ensembl",
-    gff: Optional[str] = None,
+    gff: str | None = None,
     dryrun: bool = False,
-    logger: Optional[Any] = None,
-    dry_run_manager: Optional[Any] = None,
+    logger: Any | None = None,
+    dry_run_manager: Any | None = None,
 ) -> Pathway:
     """
     Create a KEGG Pathway enrichment analyzer.
@@ -214,9 +213,9 @@ def create_pathway(
 
 
 __all__ = [
-    "create_gene_description_service",
     "create_gene_annotator",
     "create_gene_annotator_from_service",
+    "create_gene_description_service",
     "create_gene_ontology",
     "create_pathway",
 ]

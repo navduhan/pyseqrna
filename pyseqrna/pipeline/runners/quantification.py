@@ -33,6 +33,7 @@ Classes / Functions / Exceptions:
 """
 
 from pathlib import Path
+import shutil
 
 import pandas as pd
 
@@ -190,6 +191,7 @@ class QuantificationRunner:
                     # Load quantification results from checkpoint
                     if stage_metadata and "output_file" in stage_metadata:
                         self.ctx.quantification_results = stage_metadata["output_file"]
+                        self.ctx.quantification_annotation_file = stage_metadata.get("annotation_file", self.ctx.feature_file)
                         self.ctx.logger.info(
                             f"Quantification already completed with {self.ctx.quant_method}, loaded results from checkpoint"
                         )
@@ -245,36 +247,68 @@ class QuantificationRunner:
                 )
                 return False
 
-            # Create quantification module
-            quantification_module = create_quantifier(
-                quantifier_name=self.ctx.quant_method,
-                bam_dict=self.ctx.alignment_results,
-                annotation_file=self.ctx.feature_file,
-                out_dir=str(quantification_dir),
-                param_dir=self.ctx.param_dir,
-                paired=self.ctx._detect_paired_end_data(),  # Auto-detect paired-end
-                slurm=self.ctx.slurm,
-                dryrun=self.ctx.dryrun,
-                job_id=self.ctx._last_slurm_job_id,
-                cpu_threads=self.ctx.threads,
-                memory=self.ctx.memory,
-                logger=self.ctx.logger.logger,
-                dry_run_manager=self.ctx.dry_run_manager,
-                slurm_config=self.ctx._get_slurm_config(),
-                local_jobs=self.ctx.local_jobs,
-            )
+            annotation_sources = self._get_annotation_sources()
+            count_matrices = {}
+            output_files = {}
+            source_annotations = {}
+            source_modules = {}
 
-            # Run quantification
-            count_matrix = quantification_module.run()
+            for source_name, annotation_file in annotation_sources.items():
+                source_dir = (
+                    quantification_dir if len(annotation_sources) == 1 else quantification_dir / f"{source_name}_annotation"
+                )
+                source_dir.mkdir(parents=True, exist_ok=True)
+                self.ctx.logger.info("Quantifying reads with the %s annotation: %s", source_name, annotation_file)
 
-            # Store quantification results
+                quantification_module = create_quantifier(
+                    quantifier_name=self.ctx.quant_method,
+                    bam_dict=self.ctx.alignment_results,
+                    annotation_file=annotation_file,
+                    out_dir=str(source_dir),
+                    param_dir=self.ctx.param_dir,
+                    paired=self.ctx._detect_paired_end_data(),
+                    slurm=self.ctx.slurm,
+                    dryrun=self.ctx.dryrun,
+                    job_id=self.ctx._last_slurm_job_id,
+                    cpu_threads=self.ctx.threads,
+                    memory=self.ctx.memory,
+                    logger=self.ctx.logger.logger,
+                    dry_run_manager=self.ctx.dry_run_manager,
+                    slurm_config=self.ctx._get_slurm_config(),
+                    local_jobs=self.ctx.local_jobs,
+                )
+                count_matrix = quantification_module.run()
+                source_output = source_dir / "Raw_Counts.xlsx"
+                if not self.ctx.dryrun and (not source_output.exists() or source_output.stat().st_size == 0):
+                    raise RuntimeError(f"{source_name} quantification completed without a valid count matrix: {source_output}")
+
+                count_matrices[source_name] = count_matrix
+                source_modules[source_name] = quantification_module
+                source_annotations[source_name] = annotation_file
+                if len(annotation_sources) > 1:
+                    named_output = quantification_dir / f"Raw_Counts_{source_name}.xlsx"
+                    if not self.ctx.dryrun:
+                        shutil.copy2(source_output, named_output)
+                    output_files[source_name] = str(named_output)
+                else:
+                    output_files[source_name] = str(source_output)
+
+                if hasattr(quantification_module, "command_executor") and hasattr(
+                    quantification_module.command_executor, "executed_commands"
+                ):
+                    self.ctx.dry_run_manager.record_executed_commands(quantification_module.command_executor.executed_commands)
+
+            selected_source = self.ctx.downstream_count_source
+            count_matrix = count_matrices[selected_source]
+            quantification_module = source_modules[selected_source]
+            selected_annotation = source_annotations[selected_source]
+            output_excel = quantification_dir / "Raw_Counts.xlsx"
+            selected_source_output = Path(output_files[selected_source])
+            if not self.ctx.dryrun and selected_source_output != output_excel:
+                shutil.copy2(selected_source_output, output_excel)
+
             self.ctx.quantification_results = count_matrix
-
-            # Record executed commands from the quantification module
-            if hasattr(quantification_module, "command_executor") and hasattr(
-                quantification_module.command_executor, "executed_commands"
-            ):
-                self.ctx.dry_run_manager.record_executed_commands(quantification_module.command_executor.executed_commands)
+            self.ctx.quantification_annotation_file = selected_annotation
 
             # Generate summary statistics
             if not count_matrix.empty:
@@ -287,7 +321,7 @@ class QuantificationRunner:
                 self.ctx.logger.info(f"  - Genes with zero counts: {stats.get('genes_with_zero_counts', 0)}")
 
             # Enhanced metadata collection for quantification
-            output_excel = str(quantification_dir / "Raw_Counts.xlsx")
+            output_excel = str(output_excel)
 
             # Collect detailed file information
             detailed_output_files = {}
@@ -311,6 +345,10 @@ class QuantificationRunner:
                 "detailed_output_files": detailed_output_files,
                 "total_output_size_mb": round(total_size / (1024 * 1024), 2),
                 "feature_file": self.ctx.feature_file,
+                "annotation_file": selected_annotation,
+                "quantification_annotation": self.ctx.quantification_annotation,
+                "downstream_count_source": selected_source,
+                "source_output_files": output_files,
                 "execution_time": datetime.now().isoformat(),
                 "paired_end": self.ctx._detect_paired_end_data(),
                 "summary_stats": self.ctx._convert_numpy_for_json(stats if not count_matrix.empty else {}),
@@ -323,6 +361,24 @@ class QuantificationRunner:
         except Exception as e:
             self.ctx.logger.error(f"Quantification with {self.ctx.quant_method} failed: {e}")
             return False
+
+    def _get_annotation_sources(self):
+        """Return annotation files required by the selected count-matrix strategy."""
+        source = self.ctx.quantification_annotation
+        sources = {}
+        if source in {"reference", "both"}:
+            sources["reference"] = self.ctx.feature_file
+        if source in {"stringtie", "both"}:
+            transcript_metadata = self.ctx.transcript_assembly_results or self.ctx.checkpoint_manager.get_stage_metadata(
+                "transcript_assembly"
+            )
+            merged_gtf = (transcript_metadata or {}).get("merged_gtf")
+            if not merged_gtf or not Path(merged_gtf).is_file() or Path(merged_gtf).stat().st_size == 0:
+                raise RuntimeError(
+                    "StringTie quantification requires a non-empty merged GTF from the transcript_assembly stage"
+                )
+            sources["stringtie"] = str(merged_gtf)
+        return sources
 
     def run_normalization(self) -> bool:
         """
@@ -379,6 +435,7 @@ class QuantificationRunner:
                 count_matrix_file = (
                     Path(quantification_metadata["output_file"]) if "output_file" in quantification_metadata else None
                 )
+                self.ctx.quantification_annotation_file = quantification_metadata.get("annotation_file", self.ctx.feature_file)
 
                 if count_matrix_file and count_matrix_file.exists():
                     self.ctx.logger.info(f"Found count matrix file from checkpoint: {count_matrix_file}")
@@ -431,7 +488,7 @@ class QuantificationRunner:
                 count_matrix_file=(
                     count_matrix_input if self.ctx.quantification_results is not None else str(count_matrix_file)
                 ),
-                annotation_file=self.ctx.feature_file,
+                annotation_file=self.ctx.quantification_annotation_file,
                 out_dir=str(normalization_dir),
                 param_dir=self.ctx.param_dir,
                 logger=self.ctx.logger.logger,

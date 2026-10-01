@@ -8,7 +8,7 @@ various bioinformatics tools integrated into the PySeqRNA pipeline.
 
 Features:
     - Lists of valid arguments for FASTERQDUMP, TRIM_GALORE, TRIMMOMATIC, FLEXBAR,
-      FEATURECOUNTS, HTSEQ, CLUST, STAR, HISAT2, HISAT2BUILD, BOWTIE2, FASTQC, and SAMTOOLS
+      FEATURECOUNTS, HTSEQ, CLUST, STRINGTIE, STAR, HISAT2, HISAT2BUILD, BOWTIE2, FASTQC, and SAMTOOLS
 
 :Created: July 21, 2021
 :Updated: January 22, 2026
@@ -206,6 +206,37 @@ _args_CLUST = [
     "--cluster-size",
     "--help",
     "--version",
+]
+
+# version 2.2.1
+_args_STRINGTIE = [
+    "-G",
+    "--GTF",
+    "-o",
+    "-p",
+    "-l",
+    "-A",
+    "-e",
+    "-B",
+    "-b",
+    "-c",
+    "-f",
+    "-j",
+    "-m",
+    "-a",
+    "-M",
+    "-g",
+    "-u",
+    "-v",
+    "--merge",
+    "--conservative",
+    "--rf",
+    "--fr",
+    "--mix",
+    "--ptf",
+    "--version",
+    "-h",
+    "--help",
 ]
 
 # STAR version 2.7.10a

@@ -85,6 +85,11 @@ STAGE_NARRATIVES = {
         "sorted or unsorted BAM files depending on the selected aligner and "
         "tool parameters."
     ),
+    "transcript_assembly": (
+        "Transcript assembly reconstructs sample-level transcript models from "
+        "prepared BAM files and can merge StringTie assemblies into a combined "
+        "GTF annotation."
+    ),
     "multimapped_groups": (
         "Multimapped-group analysis summarizes reads that map to multiple "
         "features and can be used as an alternate count unit for repetitive or "
@@ -144,6 +149,7 @@ STAGE_COMPLETION_EVIDENCE = {
         "alignment_stats",
         "_aligned.bam",
     ),
+    "transcript_assembly": ("transcript_assembly", "stringtie_results", "stringtie_merged", ".gtf"),
     "multimapped_groups": ("multimapped", "mmg", "Raw_MMG"),
     "quantification": ("Raw_Counts", "raw_counts", "featurecounts", "htseq"),
     "normalization": (
@@ -186,6 +192,7 @@ METHOD_EXPLANATIONS = {
     "bowtie2": "Bowtie2 aligns reads to a reference genome and is useful for general short-read mapping.",
     "bwa": "BWA aligns reads to a reference genome using Burrows-Wheeler indexing.",
     "minimap2": "Minimap2 supports fast alignment for long reads and some short-read modes.",
+    "stringtie": "StringTie assembles and quantifies transcripts from RNA-seq alignments.",
     "featurecounts": "featureCounts summarizes aligned reads over genomic features.",
     "htseq": "HTSeq counts reads overlapping annotated genomic features.",
     "genomic_overlaps": "PySeqRNA genomic-overlaps quantification counts reads overlapping annotated features in Python.",

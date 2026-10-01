@@ -115,6 +115,7 @@ class Visualization:
             "neutral": "#B3B3B3",
             "up": "#009988",
         }
+        self.condition_colors = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00"]
 
         # Ensure output directory exists (if not dryrun)
         if not self.dryrun:
@@ -526,6 +527,7 @@ class Visualization:
         self,
         deg_file: Union[str, Path],
         fold: float = 2,
+        min_intersection: int = 1,
         max_intersections: int = 30,
         prefix: str = "",
     ) -> Optional[str]:
@@ -574,7 +576,14 @@ class Visualization:
             if not intersection_counts:
                 return None
 
-            top_items = sorted(intersection_counts.items(), key=lambda item: item[1], reverse=True)[:max_intersections]
+            top_items = [
+                item
+                for item in sorted(intersection_counts.items(), key=lambda item: item[1], reverse=True)
+                if item[1] >= max(1, int(min_intersection))
+            ][: max(1, int(max_intersections))]
+            if not top_items:
+                self.logger.info("No UpSet intersections met the minimum size of %d", min_intersection)
+                return None
             counts = np.array([count for _, count in top_items])
             active_comparisons = sorted(
                 set(chain.from_iterable(key for key, _ in top_items)),
@@ -774,6 +783,7 @@ class Visualization:
         dotsize: int = 10,
         markerType: str = "o",
         alpha: float = 0.5,
+        label_top_n: int = 10,
         prefix: str = "",
     ):
         """
@@ -889,7 +899,19 @@ class Visualization:
             ax.axvline(np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
             ax.axvline(-np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
             ax.axhline(-np.log10(pValue), color="#7A7A7A", linestyle=":", linewidth=1)
-            ax.set_title(f"Volcano Plot: {comp}", pad=28)
+            label_candidates = final[final["colorADD"] != plot_colors[1]].copy()
+            label_candidates["abs_logfc"] = label_candidates[LFC].abs()
+            label_candidates = label_candidates.sort_values([PVAL, "abs_logfc"], ascending=[True, False]).head(
+                max(0, int(label_top_n))
+            )
+            identifier = self._identifier_column(label_candidates)
+            if identifier and not label_candidates.empty:
+                labels = [
+                    ax.text(row[LFC], row["log(10)_pvalue"], str(row[identifier]), fontsize=7)
+                    for _, row in label_candidates.iterrows()
+                ]
+                adjust_text(labels, ax=ax, arrowprops=dict(arrowstyle="-", color="#777777", lw=0.45))
+            ax.set_title(str(comp), pad=22)
 
             self._style_axis(ax)
             self._save_figure(fig, output_file)
@@ -1251,7 +1273,7 @@ class Visualization:
         fontsize: int = 14,
         figsize: Tuple[int, int] = (12, 12),
         dpi: int = 300,
-        color_palette: str = "husl",
+        color_palette: str = "colorblind",
         prefix: str = "",
     ):
         """
@@ -1314,10 +1336,11 @@ class Visualization:
                 )
 
             # Add labels
-            texts = [
-                ax.text(row["PC1"], row["PC2"], sample, fontsize=max(fontsize - 3, 8)) for sample, row in pca_df.iterrows()
-            ]
-            adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
+            if len(pca_df) <= 20:
+                texts = [
+                    ax.text(row["PC1"], row["PC2"], sample, fontsize=max(fontsize - 3, 8)) for sample, row in pca_df.iterrows()
+                ]
+                adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
 
             if legends:
                 handles = [
@@ -1413,8 +1436,9 @@ class Visualization:
                 s=120,
                 ax=ax,
             )
-            texts = [ax.text(row["t-SNE1"], row["t-SNE2"], row["Sample"], fontsize=8) for _, row in tsne_df.iterrows()]
-            adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
+            if len(tsne_df) <= 20:
+                texts = [ax.text(row["t-SNE1"], row["t-SNE2"], row["Sample"], fontsize=8) for _, row in tsne_df.iterrows()]
+                adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
             ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", title="Condition")
             ax.set_title("t-SNE of Samples", pad=16)
             self._style_axis(ax)
@@ -1426,6 +1450,173 @@ class Visualization:
         except Exception as e:
             if self.logger:
                 self.logger.error(f"Error in t-SNE plot: {e}")
+
+    def plot_sample_qc(self, count_file: Union[str, pd.DataFrame], prefix: str = "") -> Optional[str]:
+        """Create a compact PCA, correlation, and normalized-library-size QC panel."""
+        output_file = self._plot_output_file("Sample_Plots", f"{prefix}sample_qc.png")
+        if self.dryrun:
+            self.logger.info("DRY RUN: Would generate sample QC panel at %s", output_file)
+            return None
+
+        counts = self.load_data(count_file)
+        if counts is None:
+            return None
+        identifier = self._identifier_column(counts)
+        if identifier:
+            counts = counts.set_index(identifier)
+        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0)
+        if counts.shape[0] < 2 or counts.shape[1] < 2:
+            return None
+
+        try:
+            self._apply_publication_style()
+            transformed = np.log2(counts.clip(lower=0) + 1)
+            pca = PCA(n_components=2)
+            coords = pca.fit_transform(StandardScaler().fit_transform(transformed.T))
+            annotations = self._build_sample_annotations(counts.columns.tolist()).set_index("Sample")
+            conditions = annotations.reindex(counts.columns).get("Condition", pd.Series("Sample", index=counts.columns))
+            condition_order = list(dict.fromkeys(conditions.fillna("Sample").astype(str)))
+            palette = dict(zip(condition_order, self.condition_colors))
+
+            fig, axes = plt.subplots(1, 3, figsize=(13, 4.2), dpi=300, gridspec_kw={"wspace": 0.42})
+            explained = pca.explained_variance_ratio_ * 100
+            for index, sample in enumerate(counts.columns):
+                condition = str(conditions.loc[sample]) if pd.notna(conditions.loc[sample]) else "Sample"
+                axes[0].scatter(coords[index, 0], coords[index, 1], color=palette[condition], s=56, edgecolor="white")
+            axes[0].set_xlabel(f"PC1 ({explained[0]:.1f}%)")
+            axes[0].set_ylabel(f"PC2 ({explained[1]:.1f}%)")
+            axes[0].set_title("PCA", pad=10)
+            self._style_axis(axes[0])
+
+            correlation = transformed.corr()
+            sns.heatmap(
+                correlation,
+                cmap="RdBu_r",
+                center=0,
+                vmin=-1,
+                vmax=1,
+                square=True,
+                linewidths=0.3,
+                linecolor="white",
+                cbar_kws={"label": "Pearson r", "shrink": 0.75},
+                ax=axes[1],
+            )
+            axes[1].set_title("Sample correlation", pad=10)
+            axes[1].set_xticklabels(axes[1].get_xticklabels(), rotation=45, ha="right", fontsize=7)
+            axes[1].set_yticklabels(axes[1].get_yticklabels(), fontsize=7)
+
+            library_sizes = counts.sum(axis=0).sort_values()
+            axes[2].barh(np.arange(len(library_sizes)), library_sizes / 1_000_000, color="#56B4E9", edgecolor="white")
+            axes[2].set_yticks(np.arange(len(library_sizes)))
+            axes[2].set_yticklabels(library_sizes.index, fontsize=7)
+            axes[2].set_xlabel("Normalized count total (millions)")
+            axes[2].set_title("Library-size check", pad=10)
+            axes[2].grid(axis="x", alpha=0.3)
+            self._style_axis(axes[2])
+
+            fig.subplots_adjust(left=0.06, right=0.98, bottom=0.2, top=0.88, wspace=0.42)
+            self._save_figure(fig, output_file, tight_layout=False)
+            return output_file
+        except Exception as exc:
+            self.logger.warning("Could not generate sample QC panel: %s", exc)
+            return None
+
+    def plot_rle(self, count_file: Union[str, pd.DataFrame], prefix: str = "") -> Optional[str]:
+        """Plot relative log expression to diagnose sample-wise normalization bias."""
+        output_file = self._plot_output_file("Sample_Plots", f"{prefix}rle.png")
+        if self.dryrun:
+            self.logger.info("DRY RUN: Would generate RLE plot at %s", output_file)
+            return None
+        counts = self.load_data(count_file)
+        if counts is None:
+            return None
+        identifier = self._identifier_column(counts)
+        if identifier:
+            counts = counts.set_index(identifier)
+        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0)
+        if counts.shape[1] < 2:
+            return None
+        try:
+            self._apply_publication_style()
+            log_counts = np.log2(counts.clip(lower=0) + 1)
+            rle = log_counts.sub(log_counts.median(axis=1), axis=0)
+            fig_width = min(16, max(7, counts.shape[1] * 0.5))
+            fig, ax = plt.subplots(figsize=(fig_width, 4.2), dpi=300)
+            ax.boxplot(
+                [rle[column].dropna().values for column in rle.columns],
+                tick_labels=rle.columns,
+                showfliers=False,
+                medianprops={"color": "#CC3311", "linewidth": 1.1},
+            )
+            ax.axhline(0, color="#555555", linewidth=0.8, linestyle="--")
+            ax.set_ylabel("Relative log expression")
+            ax.set_title("Normalization diagnostic", pad=10)
+            ax.tick_params(axis="x", rotation=45, labelsize=7)
+            self._style_axis(ax)
+            self._save_figure(fig, output_file)
+            return output_file
+        except Exception as exc:
+            self.logger.warning("Could not generate RLE plot: %s", exc)
+            return None
+
+    def plot_pvalue_histogram(self, degDF: Union[str, pd.DataFrame], comp: str, prefix: str = "") -> Optional[str]:
+        """Plot raw p-value distribution for one differential-expression contrast."""
+        output_file = self._plot_output_file("DE_Diagnostics", f"{prefix}{self._safe_plot_name(comp)}_pvalue_histogram.png")
+        if self.dryrun:
+            self.logger.info("DRY RUN: Would generate p-value histogram for %s", comp)
+            return None
+        deg_df = self.load_data(degDF)
+        pvalue_column = f"pvalue({comp})"
+        if deg_df is None or pvalue_column not in deg_df.columns:
+            return None
+        values = pd.to_numeric(deg_df[pvalue_column], errors="coerce").dropna()
+        values = values[(values >= 0) & (values <= 1)]
+        if values.empty:
+            return None
+        self._apply_publication_style()
+        fig, ax = plt.subplots(figsize=(5.4, 3.8), dpi=300)
+        ax.hist(values, bins=np.linspace(0, 1, 21), color="#0072B2", edgecolor="white")
+        ax.set_xlabel("Raw p-value")
+        ax.set_ylabel("Number of features")
+        ax.set_title(str(comp), pad=10)
+        self._style_axis(ax)
+        self._save_figure(fig, output_file)
+        return output_file
+
+    def plot_stringtie_summary(self, transcript_dir: Union[str, Path]) -> Optional[str]:
+        """Summarize transcript records emitted by StringTie for each sample and the merged assembly."""
+        transcript_dir = Path(transcript_dir)
+        output_file = self._plot_output_file("Transcript_Assembly", "stringtie_transcript_summary.png")
+        if self.dryrun:
+            self.logger.info("DRY RUN: Would generate StringTie transcript summary at %s", output_file)
+            return None
+        sample_root = transcript_dir / "stringtie_results"
+        if not sample_root.is_dir():
+            return None
+        counts = {}
+        for gtf_file in sorted(sample_root.glob("*/*.gtf")):
+            with gtf_file.open(encoding="utf-8") as handle:
+                counts[gtf_file.parent.name] = sum(1 for line in handle if "\ttranscript\t" in line)
+        merged_gtf = transcript_dir / "stringtie_merged.gtf"
+        if merged_gtf.is_file():
+            with merged_gtf.open(encoding="utf-8") as handle:
+                counts["Merged"] = sum(1 for line in handle if "\ttranscript\t" in line)
+        if not counts:
+            return None
+        self._apply_publication_style()
+        labels, values = zip(*counts.items())
+        fig_width = min(16, max(7, len(labels) * 0.48))
+        fig, ax = plt.subplots(figsize=(fig_width, 4.2), dpi=300)
+        colors = ["#E69F00" if label == "Merged" else "#0072B2" for label in labels]
+        ax.bar(np.arange(len(labels)), values, color=colors, edgecolor="white")
+        ax.set_xticks(np.arange(len(labels)))
+        ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
+        ax.set_ylabel("Transcript records")
+        ax.set_title("StringTie assembly summary", pad=10)
+        ax.grid(axis="y", alpha=0.3)
+        self._style_axis(ax)
+        self._save_figure(fig, output_file)
+        return output_file
 
     def run(
         self,
@@ -1444,10 +1635,18 @@ class Visualization:
         ma_plot: bool = True,
         deg_heatmap: bool = True,
         heatmap_top_genes: int = 50,
+        sample_qc_plot: bool = True,
+        rle_plot: bool = True,
+        de_diagnostic_plots: bool = True,
+        volcano_label_top_n: int = 10,
         venn: bool = True,
         venn_comparisons: Optional[List[str]] = None,
         venn_label: str = "updown",
         upset: bool = True,
+        upset_min_intersection: int = 1,
+        upset_max_intersections: int = 30,
+        transcript_assembly_dir: Optional[str] = None,
+        stringtie_summary_plot: bool = True,
     ) -> Dict[str, str]:
         """
         Run the visualization pipeline.
@@ -1468,6 +1667,10 @@ class Visualization:
             ma_plot: Whether to generate MA plots.
             deg_heatmap: Whether to generate DEG heatmap.
             heatmap_top_genes: Number of top genes to include in DEG heatmap.
+            sample_qc_plot: Whether to generate a compact sample QC panel.
+            rle_plot: Whether to generate a relative-log-expression diagnostic.
+            de_diagnostic_plots: Whether to generate raw p-value histograms.
+            volcano_label_top_n: Number of significant features to label in each volcano plot.
 
         Returns:
             Dictionary of output files (or empty if dryrun).
@@ -1481,6 +1684,11 @@ class Visualization:
             if pca_plot:
                 self.logger.info(f"Generating PCA plot using {norm_counts_file}")
                 self.pca_plot(ncountdf=norm_counts_file, legends=True, prefix="All_Samples_")
+
+            if sample_qc_plot:
+                self.plot_sample_qc(norm_counts_file, prefix="All_Samples_")
+            if rle_plot:
+                self.plot_rle(norm_counts_file, prefix="All_Samples_")
 
             if tsne_plot and sample_dict:
                 try:
@@ -1529,8 +1737,12 @@ class Visualization:
                             comp=comp,
                             FOLD=2**log2fc_threshold,
                             pValue=fdr_threshold,
+                            label_top_n=volcano_label_top_n,
                             prefix="",
                         )
+
+                    if de_diagnostic_plots:
+                        self.plot_pvalue_histogram(de_df, comp)
 
                     if ma_plot and norm_counts_file:
                         self.plot_ma(
@@ -1565,6 +1777,8 @@ class Visualization:
                             self.plot_upset(
                                 deg_file=filtered_deg_file,
                                 fold=2**log2fc_threshold,
+                                min_intersection=upset_min_intersection,
+                                max_intersections=upset_max_intersections,
                             )
                     else:
                         self.logger.info("Filtered DEG file not found; skipping Venn and UpSet-style plots.")
@@ -1597,8 +1811,12 @@ class Visualization:
                             comp=comp,
                             FOLD=2**log2fc_threshold,
                             pValue=fdr_threshold,
+                            label_top_n=volcano_label_top_n,
                             prefix="MMG_",
                         )
+
+                    if de_diagnostic_plots:
+                        self.plot_pvalue_histogram(mmg_df, comp, prefix="MMG_")
                     if ma_plot and mmg_counts_file and os.path.exists(mmg_counts_file):
                         self.plot_ma(
                             degDF=mmg_df,
@@ -1634,6 +1852,8 @@ class Visualization:
                                 deg_file=filtered_mmg_file,
                                 fold=2**log2fc_threshold,
                                 prefix="MMG_",
+                                min_intersection=upset_min_intersection,
+                                max_intersections=upset_max_intersections,
                             )
                     else:
                         self.logger.info("Filtered MMG file not found; skipping MMG Venn and UpSet-style plots.")
@@ -1641,5 +1861,8 @@ class Visualization:
                 self.logger.error(f"Error processing MMG DE results: {e}")
         elif mmg_de_results_file and self.dryrun:
             self.logger.info("DRYRUN: Would generate MMG DE plots when MMG differential results are produced.")
+
+        if stringtie_summary_plot and transcript_assembly_dir:
+            self.plot_stringtie_summary(transcript_assembly_dir)
 
         return results

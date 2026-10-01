@@ -12,7 +12,7 @@ PySeqRNA is a production-oriented RNA-seq analysis pipeline for moving from raw 
 
 ## Highlights
 
-- End-to-end RNA-seq workflow: quality control, trimming, alignment, BAM preparation, alignment statistics, quantification, normalization, clustering, co-expression, differential expression, visualization, GO/KEGG annotation, and reporting.
+- End-to-end RNA-seq workflow: quality control, trimming, alignment, BAM preparation, alignment statistics, optional StringTie transcript assembly, quantification, normalization, clustering, co-expression, differential expression, visualization, GO/KEGG annotation, and reporting.
 - Modular CLI: run the full pipeline or use standalone subcommands for alignment, quantification, normalization, differential expression, visualization, annotation, clustering, and report generation.
 - Production resume behavior: checkpointed stages, deterministic stage ordering, and configurable `resume_policy = skip|rerun|fail|prompt`.
 - Local and HPC execution: local multiprocessing with `--local-jobs` plus SLURM array support for sample-level jobs.
@@ -39,7 +39,7 @@ pip install -e .
 
 PySeqRNA orchestrates external tools where requested. Install the tools used by your selected workflow and ensure they are available in `PATH`.
 
-Common external tools include FastQC, Trim Galore, Trimmomatic, Flexbar, STAR, HISAT2, Bowtie2, BWA, Minimap2, SAMtools, featureCounts/Subread, HTSeq, and optional R/Bioconductor packages for DESeq2 or edgeR.
+Common external tools include FastQC, Trim Galore, Trimmomatic, Flexbar, STAR, HISAT2, Bowtie2, BWA, Minimap2, SAMtools, StringTie, featureCounts/Subread, HTSeq, and optional R/Bioconductor packages for DESeq2 or edgeR.
 
 ## Quick Start
 
@@ -91,7 +91,8 @@ The repository includes a documented [input_file.ini](input_file.ini) template. 
 
 - `[General]`: input paths, output directory, paired-end mode, force/dry-run behavior, and resume policy.
 - `[Quality]`: FastQC and trimming switches.
-- `[Alignment]`: aligner selection and alignment statistics source.
+- `[Alignment]`: aligner selection, alignment statistics source, and optional StringTie transcript assembly settings.
+- `[Quantification]`: count-matrix annotation source. Use `reference`, `stringtie`, or `both`; select the matrix used downstream with `downstream_count_source`.
 - `[Quantification]`: quantification method and multimapped gene-group settings.
 - `[Normalization]`: normalization method and plot settings.
 - `[Clustering]`: sample similarity clustering settings.
@@ -119,6 +120,10 @@ Core options:
 - `--slurm-array-max-parallel`: maximum concurrent SLURM array tasks.
 - `--alignment-tool`: `star`, `hisat2`, `bowtie2`, `bwa`, or `minimap2`.
 - `--alignment-stats-source`: `auto`, `logs`, or `bam`.
+- `--run-transcript-assembly`: enable StringTie transcript assembly after BAM preparation.
+- `--stringtie-merge`: merge per-sample StringTie assemblies into one GTF.
+- `--quantification-annotation`: create counts using the reference annotation, merged StringTie GTF, or both.
+- `--downstream-count-source`: select reference or StringTie counts for normalization and differential expression. GO/KEGG are skipped for StringTie-derived counts.
 - `--quant-method`: `genomic_overlaps`, `featureCounts`, or `htseq`.
 - `--run-multimapped-groups`: enable MMG analysis.
 - `--normalization-method`: `rpkm`, `cpm`, `tpm`, `fpkm`, `median_ratio`, or `tmm`.
@@ -170,7 +175,8 @@ pyseqrna_project_run/
 ├── 1.Quality_and_trimming/
 ├── 2.Alignment/
 │   ├── bam_preparation/
-│   └── alignment_stats/
+│   ├── alignment_stats/
+│   └── transcript_assembly/
 ├── 3.Quantification/
 │   └── multimapped_groups/
 ├── 4.Normalization/

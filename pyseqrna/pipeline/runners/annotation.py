@@ -50,6 +50,12 @@ class AnnotationRunner:
         if self.ctx.skip_functional_annotation:
             self.ctx.logger.info("Skipping functional annotation as requested")
             return True
+        if self.ctx.downstream_count_source == "stringtie":
+            self.ctx.logger.warning(
+                "Skipping GO and KEGG enrichment because StringTie-derived counts may use novel transcript/gene IDs "
+                "without stable functional annotation. Select reference as downstream_count_source to run enrichment."
+            )
+            return True
         if not self.ctx.gene_ontology and not self.ctx.kegg_pathway:
             self.ctx.logger.info("No functional annotation analyses requested")
             return True

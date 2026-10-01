@@ -30,13 +30,13 @@ Classes:
 :Version: 1.0.0
 """
 
-import requests
-import pandas as pd
+import logging
 from io import StringIO
 from xml.etree import ElementTree
+
+import pandas as pd
+import requests
 from future.utils import native_str
-import logging
-from typing import Dict, List
 
 HTTP_TIMEOUT_SECONDS = 60
 
@@ -181,7 +181,7 @@ class GeneDescriptionService:
             self.logger.error(f"Failed to fetch gene descriptions: {safe_error}")
             raise
 
-    def get_gene_mapping(self) -> Dict[str, Dict[str, str]]:
+    def get_gene_mapping(self) -> dict[str, dict[str, str]]:
         """
         Get gene ID to name/description mapping as dictionary.
 
@@ -272,7 +272,7 @@ class GeneAnnotator:
     def add_descriptions_to_excel_sheets(
         self,
         excel_file: str,
-        combinations: List[str],
+        combinations: list[str],
         output_file: str,
         gene_column: str = "Gene",
     ) -> None:

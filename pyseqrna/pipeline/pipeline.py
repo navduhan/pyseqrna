@@ -62,10 +62,12 @@ from ..modules.quality import get_available_quality_tools
 from ..modules.trimming import get_available_trimmers
 from ..modules.alignment import get_available_aligners
 from ..modules.quantification import get_available_quantifiers
+from ..modules.transcript_assembly import get_available_transcript_assemblers
 
 
 from .runners.preprocessing import PreProcessingRunner
 from .runners.alignment import AlignmentRunner
+from .runners.transcript_assembly import TranscriptAssemblyRunner
 from .runners.quantification import QuantificationRunner
 from .runners.diffexp import DifferentialExpressionRunner
 from .runners.visualization import VisualizationRunner
@@ -151,6 +153,13 @@ class Pipeline:
         alignment_tool: str = "star",
         alignment_stats: bool = True,
         alignment_stats_source: str = "auto",
+        run_transcript_assembly: bool = False,
+        transcript_assembler: str = "stringtie",
+        stringtie_merge: bool = True,
+        stringtie_estimate_abundance: bool = False,
+        stringtie_ballgown: bool = False,
+        quantification_annotation: str = "reference",
+        downstream_count_source: str = "reference",
         quantification_tool: str = "genomic_overlaps",
         dryrun: bool = False,
         force: bool = False,
@@ -208,10 +217,17 @@ class Pipeline:
         ma_plot: bool = True,
         deg_heatmap: bool = True,
         heatmap_top_genes: int = 50,
+        sample_qc_plot: bool = True,
+        rle_plot: bool = True,
+        de_diagnostic_plots: bool = True,
+        volcano_label_top_n: int = 10,
         venn: bool = True,
         upset: bool = True,
+        upset_min_intersection: int = 1,
+        upset_max_intersections: int = 30,
         venn_comparisons: Optional[str] = None,
         venn_label: str = "updown",
+        stringtie_summary_plot: bool = True,
         skip_report: bool = False,
         report_formats: str = "html,md,json",
         report_title: str = "PySeqRNA Analysis Report",
@@ -258,6 +274,11 @@ class Pipeline:
             alignment_tool: Read alignment tool to use
             alignment_stats: Whether to generate alignment statistics
             alignment_stats_source: Alignment statistics source: auto, logs, or bam
+            run_transcript_assembly: Whether to run transcript assembly after BAM preparation
+            transcript_assembler: Transcript assembler to use ('stringtie')
+            stringtie_merge: Merge per-sample StringTie assemblies into one GTF
+            stringtie_estimate_abundance: Add StringTie -e abundance-estimation mode
+            stringtie_ballgown: Add StringTie -B Ballgown output mode
             quantification_tool: Gene expression quantification tool to use
             dryrun: Whether to perform a dry run
             force: Whether to force restart from beginning
@@ -350,6 +371,14 @@ class Pipeline:
         self.alignment_tool = alignment_tool
         self.alignment_stats = bool(alignment_stats)
         self.alignment_stats_source = str(alignment_stats_source or "auto").lower()
+        self.enable_transcript_assembly = bool(run_transcript_assembly)
+        self.transcript_assembler = str(transcript_assembler or "stringtie").lower()
+        self.stringtie_merge = bool(stringtie_merge)
+        self.stringtie_estimate_abundance = bool(stringtie_estimate_abundance)
+        self.stringtie_ballgown = bool(stringtie_ballgown)
+        self.quantification_annotation = str(quantification_annotation or "reference").lower()
+        self.downstream_count_source = str(downstream_count_source or "reference").lower()
+        self.quantification_annotation_file = self.feature_file
         self.quantification_tool = quantification_tool
         self.dryrun = dryrun
         self.force = force
@@ -413,10 +442,17 @@ class Pipeline:
         self.ma_plot = ma_plot
         self.deg_heatmap = deg_heatmap
         self.heatmap_top_genes = heatmap_top_genes
+        self.sample_qc_plot = sample_qc_plot
+        self.rle_plot = rle_plot
+        self.de_diagnostic_plots = de_diagnostic_plots
+        self.volcano_label_top_n = volcano_label_top_n
         self.venn = venn
         self.upset = upset
+        self.upset_min_intersection = upset_min_intersection
+        self.upset_max_intersections = upset_max_intersections
         self.venn_comparisons = venn_comparisons
         self.venn_label = venn_label
+        self.stringtie_summary_plot = stringtie_summary_plot
         self.skip_report = skip_report
         self.report_formats = report_formats
         self.report_title = report_title
@@ -481,6 +517,7 @@ class Pipeline:
         self.alignment_results = None
         self.prepared_bam_results = None
         self.alignment_stats_results = None
+        self.transcript_assembly_results = None
         self.quantification_results = None
         self.normalization_results = None
         self.differential_expression_results = None
@@ -494,6 +531,7 @@ class Pipeline:
         # Initialize composition runners
         self.preprocessing = PreProcessingRunner(self)
         self.alignment = AlignmentRunner(self)
+        self.transcript_assembly = TranscriptAssemblyRunner(self)
         self.quantification = QuantificationRunner(self)
         self.diffexp = DifferentialExpressionRunner(self)
         self.visualization = VisualizationRunner(self)
@@ -598,6 +636,7 @@ class Pipeline:
                 "alignment",
                 "bam_preparation",
                 "alignment_stats",
+                "transcript_assembly",
                 "quantification",
                 "multimapped_groups",
             }
@@ -661,6 +700,30 @@ class Pipeline:
             raise ValueError("resume_policy must be one of: skip, rerun, fail, prompt")
         if self.alignment_stats_source not in {"auto", "logs", "bam"}:
             raise ValueError("alignment_stats_source must be one of: auto, logs, bam")
+        transcript_assemblers = get_available_transcript_assemblers()
+        if str(self.transcript_assembler).lower() not in transcript_assemblers:
+            raise ValueError(
+                f"Unknown transcript_assembler: {self.transcript_assembler!r}. "
+                f"Available: {', '.join(transcript_assemblers)}"
+            )
+        if self.quantification_annotation not in {"reference", "stringtie", "both"}:
+            raise ValueError("quantification_annotation must be one of: reference, stringtie, both")
+        if self.downstream_count_source not in {"reference", "stringtie"}:
+            raise ValueError("downstream_count_source must be one of: reference, stringtie")
+        if self.quantification_annotation == "reference" and self.downstream_count_source != "reference":
+            raise ValueError("downstream_count_source must be reference when quantification_annotation is reference")
+        if self.quantification_annotation == "stringtie" and self.downstream_count_source != "stringtie":
+            raise ValueError("downstream_count_source must be stringtie when quantification_annotation is stringtie")
+        if self.quantification_annotation in {"stringtie", "both"} and not self.enable_transcript_assembly:
+            raise ValueError("StringTie quantification requires run_transcript_assembly=True")
+        if self.quantification_annotation in {"stringtie", "both"} and not self.stringtie_merge:
+            raise ValueError("StringTie quantification requires stringtie_merge=True")
+        if int(self.volcano_label_top_n) < 0:
+            raise ValueError("volcano_label_top_n must be >= 0")
+        if int(self.upset_min_intersection) < 1:
+            raise ValueError("upset_min_intersection must be >= 1")
+        if int(self.upset_max_intersections) < 1:
+            raise ValueError("upset_max_intersections must be >= 1")
 
         quality_tools = get_available_quality_tools()
         if str(self.quality_tool).lower() not in quality_tools:
@@ -690,6 +753,7 @@ class Pipeline:
             "alignment": [] if self.skip_trim else ["trimming"],
             "bam_preparation": ["alignment"],
             "alignment_stats": ["alignment"],
+            "transcript_assembly": ["alignment"],
             "quantification": ["alignment"],
             "multimapped_groups": ["alignment", "quantification"],
             "normalization": ["quantification"],
@@ -930,6 +994,7 @@ class Pipeline:
             "alignment": [f"{base_dir}/1.Quality_and_trimming"],
             "bam_preparation": [f"{base_dir}/2.Alignment"],
             "alignment_stats": [f"{base_dir}/2.Alignment"],
+            "transcript_assembly": [f"{base_dir}/2.Alignment"],
             "quantification": [
                 f"{base_dir}/1.Quality_and_trimming",
                 f"{base_dir}/2.Alignment",
@@ -1257,6 +1322,7 @@ class Pipeline:
                 "quality": self.quality_tool,
                 "trimming": self.trimming_tool,
                 "alignment": self.alignment_tool,
+                "transcript_assembly": self.transcript_assembler,
                 "quantification": self.quant_method,
                 "normalization": self.normalization_method,
                 "diffexp": self.diffexp_tool,
@@ -1390,6 +1456,8 @@ class Pipeline:
             return 4, 16
         if "bam_preparation" in stage:
             return 8, 32
+        if "stringtie" in stage or "transcript_assembly" in stage:
+            return 8, 32
         if "star" in stage and "alignment" in stage:
             return 8, 64
         if any(tool in stage for tool in ("hisat2", "bowtie2", "bwa", "minimap2")):
@@ -1474,6 +1542,10 @@ class Pipeline:
     def run_alignment_statistics(self) -> bool:
         """Run alignment statistics using logs first when configured."""
         return self.alignment.run_alignment_statistics()
+
+    def run_transcript_assembly(self) -> bool:
+        """Run transcript assembly using the configured assembler."""
+        return self.transcript_assembly.run_transcript_assembly()
 
     def run_multimapped_groups(self) -> bool:
         """
@@ -1809,10 +1881,17 @@ class Pipeline:
             "ma_plot",
             "deg_heatmap",
             "heatmap_top_genes",
+            "sample_qc_plot",
+            "rle_plot",
+            "de_diagnostic_plots",
+            "volcano_label_top_n",
             "venn",
             "upset",
+            "upset_min_intersection",
+            "upset_max_intersections",
             "venn_comparisons",
             "venn_label",
+            "stringtie_summary_plot",
             "gene_ontology",
             "kegg_pathway",
             "skip_functional_annotation",
@@ -1966,6 +2045,21 @@ class Pipeline:
                             continue
                     if not self.alignment_results:
                         self.logger.warning("Skipping alignment statistics as alignment results are missing")
+                        continue
+
+                elif stage_name == "transcript_assembly":
+                    if not self.enable_transcript_assembly:
+                        self.logger.info("Skipping transcript assembly as requested")
+                        continue
+                    elif not self._load_prepared_bams_from_checkpoint():
+                        if self._load_alignment_results_from_checkpoint():
+                            if not self.run_bam_preparation():
+                                return False
+                        else:
+                            self.logger.warning("Skipping transcript assembly as alignment results are missing")
+                            continue
+                    if not self.alignment_results:
+                        self.logger.warning("Skipping transcript assembly as alignment results are missing")
                         continue
 
                 elif stage_name == "multimapped_groups":

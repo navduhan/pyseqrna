@@ -438,6 +438,7 @@ class CheckpointManager:
             "alignment": ["trimming"],
             "bam_preparation": ["alignment"],
             "alignment_stats": ["bam_preparation"],
+            "transcript_assembly": ["bam_preparation"],
             "quantification": ["bam_preparation"],
             "multimapped_groups": ["quantification"],
             "normalization": ["quantification"],

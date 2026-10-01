@@ -17,6 +17,7 @@ This package contains all the core modules for PySeqRNA:
 - quality: Quality control and assessment modules
 - quantification: Feature counting and quantification modules
 - reporting: Comprehensive run report generation modules
+- transcript_assembly: Transcript assembly modules (StringTie)
 - trimming: Read trimming and preprocessing modules
 - visualization: Data visualization and plotting modules
 
@@ -34,6 +35,7 @@ from . import multimapped_groups
 from . import clustering
 from . import coexpression
 from . import reporting
+from . import transcript_assembly
 from pyseqrna.__version__ import __version__
 
 __author__ = "Naveen Duhan"
@@ -48,4 +50,5 @@ __all__ = [
     "clustering",
     "coexpression",
     "reporting",
+    "transcript_assembly",
 ]

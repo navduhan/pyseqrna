@@ -42,6 +42,7 @@ def test_pipeline_stages_order(temp_outdir):
         "run_trimming",
         "run_quality_control_trim",
         "run_alignment",
+        "run_transcript_assembly",
         "run_quantification",
         "run_normalization",
         "run_differential_expression",
@@ -53,6 +54,35 @@ def test_pipeline_stages_order(temp_outdir):
     for stage in expected_stages:
         assert hasattr(Pipeline, stage), f"Pipeline missing expected stage method: {stage}"
         assert callable(getattr(Pipeline, stage)), f"Pipeline.{stage} is not callable"
+
+
+def test_stringtie_count_source_requires_transcript_assembly(temp_outdir):
+    """StringTie-derived quantification must not run without a merged assembly."""
+    with pytest.raises(ValueError, match="requires run_transcript_assembly"):
+        Pipeline(
+            input_file="dummy_input.txt",
+            samples_path="dummy_samples",
+            reference_genome="dummy_genome.fasta",
+            feature_file="dummy_annotation.gtf",
+            output_dir=temp_outdir,
+            quantification_annotation="stringtie",
+            downstream_count_source="stringtie",
+        )
+
+
+def test_stringtie_count_source_requires_matching_downstream_source(temp_outdir):
+    """A single StringTie matrix must be selected for all downstream analysis."""
+    with pytest.raises(ValueError, match="downstream_count_source must be stringtie"):
+        Pipeline(
+            input_file="dummy_input.txt",
+            samples_path="dummy_samples",
+            reference_genome="dummy_genome.fasta",
+            feature_file="dummy_annotation.gtf",
+            output_dir=temp_outdir,
+            run_transcript_assembly=True,
+            quantification_annotation="stringtie",
+            downstream_count_source="reference",
+        )
 
 
 def test_stage_registry_matches_pipeline(temp_outdir):
@@ -84,6 +114,7 @@ def test_checkpoint_stage_order_uses_registry(temp_outdir):
     ]
     assert manager.get_stage_dependencies("trimming") == ["quality"]
     assert manager.get_stage_dependencies("differential") == ["quantification"]
+    assert manager.get_stage_dependencies("transcript_assembly") == ["bam_preparation"]
 
 
 def test_resume_policy_is_deterministic(temp_outdir):

@@ -144,10 +144,15 @@ class DiffExpressAnalyzer(BaseAnalyzer):
             if not quiet:
                 logger.info("Estimating size factors...")
 
-            # Import here to avoid circular imports
-            from ..normalization import MedianRatioNormalizer
+            # Import here to avoid circular imports.
+            from ..normalization import create_normalizer
 
-            normalizer = MedianRatioNormalizer()
+            normalizer_name = {
+                "ratio": "median_ratio",
+                "poscounts": "poscounts",
+                "iterate": "iterative",
+            }[sf_type]
+            normalizer = create_normalizer(normalizer_name)
             if dataset is not None:
                 normalizer.fit(dataset)
             else:

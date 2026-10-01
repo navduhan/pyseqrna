@@ -45,6 +45,36 @@ def test_pca_plot(temp_outdir, sample_counts_df):
     assert os.path.exists(expected_file.replace(".png", ".pdf"))
 
 
+def test_sample_qc_and_rle_plots(temp_outdir, sample_counts_df):
+    """Sample QC diagnostics should export both PNG and PDF formats."""
+    viz = Visualization(outdir=temp_outdir)
+
+    qc_file = viz.plot_sample_qc(sample_counts_df, prefix="test_")
+    rle_file = viz.plot_rle(sample_counts_df, prefix="test_")
+
+    assert qc_file is not None and os.path.exists(qc_file)
+    assert os.path.exists(qc_file.replace(".png", ".pdf"))
+    assert rle_file is not None and os.path.exists(rle_file)
+    assert os.path.exists(rle_file.replace(".png", ".pdf"))
+
+
+def test_pvalue_histogram_and_stringtie_summary(temp_outdir, sample_deg_df):
+    """DE calibration and StringTie summary figures should be created from compact inputs."""
+    viz = Visualization(outdir=temp_outdir)
+    histogram = viz.plot_pvalue_histogram(sample_deg_df, "CondA-CondB")
+
+    transcript_dir = os.path.join(temp_outdir, "transcript_assembly", "stringtie_results", "sample1")
+    os.makedirs(transcript_dir)
+    with open(os.path.join(transcript_dir, "sample1.gtf"), "w", encoding="utf-8") as handle:
+        handle.write('chr1\tStringTie\ttranscript\t1\t100\t.\t+\t.\tgene_id "g1";\n')
+    with open(os.path.join(temp_outdir, "transcript_assembly", "stringtie_merged.gtf"), "w", encoding="utf-8") as handle:
+        handle.write('chr1\tStringTie\ttranscript\t1\t100\t.\t+\t.\tgene_id "g1";\n')
+
+    summary = viz.plot_stringtie_summary(os.path.join(temp_outdir, "transcript_assembly"))
+    assert histogram is not None and os.path.exists(histogram)
+    assert summary is not None and os.path.exists(summary)
+
+
 def test_plot_venn_and_upset(temp_outdir):
     """Test Venn and UpSet-style intersection plot generation."""
     viz = Visualization(outdir=temp_outdir)

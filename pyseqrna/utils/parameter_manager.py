@@ -8,7 +8,7 @@ for various tools used in the PySeqRNA pipeline.
 
 Features:
     - Whitelist validation of arguments for FASTERQDUMP, TRIM_GALORE, STAR, HISAT2,
-      HISAT2BUILD, BOWTIE2, FASTQC, CLUST, TRIMMOMATIC, FLEXBAR, and FEATURECOUNTS
+      HISAT2BUILD, BOWTIE2, FASTQC, CLUST, STRINGTIE, TRIMMOMATIC, FLEXBAR, and FEATURECOUNTS
     - Safe loading of parameters from INI files with path traversal protection
     - Writing/saving configuration parameters back to INI files
 
@@ -34,6 +34,7 @@ from .valid_args import (
     _args_BOWTIE2,
     _args_FASTQC,
     _args_CLUST,
+    _args_STRINGTIE,
     _args_TRIMMOMATIC,
     _args_FLEXBAR,
     _args_FEATURECOUNTS,
@@ -68,6 +69,7 @@ class ParameterManager:
             "BOWTIE2": _args_BOWTIE2,
             "FASTQC": _args_FASTQC,
             "CLUST": _args_CLUST,
+            "STRINGTIE": _args_STRINGTIE,
             "TRIMMOMATIC": _args_TRIMMOMATIC,
             "FLEXBAR": _args_FLEXBAR,
             "FEATURECOUNTS": _args_FEATURECOUNTS,

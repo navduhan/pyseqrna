@@ -31,7 +31,11 @@ class ResultsExtractor:
         """Initialize the results extractor."""
         pass
 
-    def get_all_results(self, data: AnnData) -> pd.DataFrame:
+    def get_all_results(
+        self,
+        data: AnnData,
+        coefficient: Optional[int] = None,
+    ) -> pd.DataFrame:
         """
         Get all differential expression results as a DataFrame.
 
@@ -39,11 +43,15 @@ class ResultsExtractor:
         ----------
         data : AnnData
             Annotated data with differential expression results
+        coefficient : Optional[int]
+            Coefficient column to extract when p-values/statistics are stored as
+            matrices. If omitted, the first non-intercept coefficient is used
+            for multi-coefficient Wald results.
 
         Returns
         -------
         pd.DataFrame
-            Complete results table with all genes
+            Complete results table with all genes.
         """
         if "analysis_results" not in data.uns:
             raise ValueError("No analysis results found. Run diffexpress() first.")
@@ -71,9 +79,9 @@ class ResultsExtractor:
         if "p_values" in results:
             p_values = results["p_values"]
             if len(p_values.shape) == 2:
-                # 2D array - take the first column for now (intercept p-value)
-                result_df["pvalue"] = p_values[:, 0]
-                result_df["FDR"] = self._calculate_adjusted_pvalues(p_values[:, 0])
+                coefficient_idx = self._resolve_coefficient_index(p_values, coefficient)
+                result_df["pvalue"] = p_values[:, coefficient_idx]
+                result_df["FDR"] = self._calculate_adjusted_pvalues(p_values[:, coefficient_idx])
             else:
                 # 1D array
                 result_df["pvalue"] = p_values
@@ -82,8 +90,8 @@ class ResultsExtractor:
         if "wald_statistics" in results:
             wald_stats = results["wald_statistics"]
             if len(wald_stats.shape) == 2:
-                # 2D array - take the first column for now
-                result_df["stat"] = wald_stats[:, 0]
+                coefficient_idx = self._resolve_coefficient_index(wald_stats, coefficient)
+                result_df["stat"] = wald_stats[:, coefficient_idx]
             else:
                 # 1D array
                 result_df["stat"] = wald_stats
@@ -92,6 +100,16 @@ class ResultsExtractor:
         result_df.set_index("Gene", inplace=True)
 
         return result_df
+
+    @staticmethod
+    def _resolve_coefficient_index(values: np.ndarray, coefficient: Optional[int]) -> int:
+        """Resolve the default coefficient without silently selecting the intercept."""
+        n_coefficients = values.shape[1]
+        if coefficient is None:
+            return 1 if n_coefficients > 1 else 0
+        if coefficient < 0 or coefficient >= n_coefficients:
+            raise ValueError(f"coefficient must be between 0 and {n_coefficients - 1}, got {coefficient}")
+        return coefficient
 
     def get_coefficients(self, data: AnnData) -> pd.DataFrame:
         """
@@ -149,6 +167,9 @@ class ResultsExtractor:
             raise ValueError("No p-values found in results")
 
         p_values = results["p_values"]
+        if p_values.ndim == 2:
+            p_values = p_values[:, self._resolve_coefficient_index(p_values, None)]
+
         adjusted_p_values = self._calculate_adjusted_pvalues(p_values)
 
         pval_df = pd.DataFrame({"p_value": p_values, "padj": adjusted_p_values}, index=data.var_names)
@@ -296,14 +317,20 @@ class ResultsExtractor:
             # All values are NaN
             return np.full(n, np.nan)
 
-        # Calculate adjusted p-values for valid values only
+        # Calculate adjusted p-values for valid values only. The cumulative
+        # minimum enforces Benjamini-Hochberg monotonicity in sorted p-value
+        # order.
         sorted_indices = np.argsort(valid_p_values)
+        sorted_p = valid_p_values[sorted_indices]
+        ranks = np.arange(1, len(sorted_p) + 1, dtype=float)
+        sorted_adjusted = sorted_p * len(sorted_p) / ranks
+        sorted_adjusted = np.minimum.accumulate(sorted_adjusted[::-1])[::-1]
+        sorted_adjusted = np.clip(sorted_adjusted, 0.0, 1.0)
         adjusted_pvalues = np.full(n, np.nan)  # Initialize with NaN
 
-        for i, idx in enumerate(sorted_indices):
-            rank = i + 1
+        for adjusted, idx in zip(sorted_adjusted, sorted_indices):
             original_idx = np.where(valid_mask)[0][idx]
-            adjusted_pvalues[original_idx] = min(valid_p_values[idx] * len(valid_p_values) / rank, 1.0)
+            adjusted_pvalues[original_idx] = adjusted
 
         return adjusted_pvalues
 

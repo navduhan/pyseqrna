@@ -250,6 +250,36 @@ class ArgumentManager:
             default="auto",
             help="Alignment statistics source: auto uses aligner logs when complete, then falls back to BAM [default: %(default)s]",
         )
+        align.add_argument(
+            "--run-transcript-assembly",
+            action="store_true",
+            default=False,
+            help="Run transcript assembly after BAM preparation [default: %(default)s]",
+        )
+        align.add_argument(
+            "--transcript-assembler",
+            choices=["stringtie"],
+            default="stringtie",
+            help="Transcript assembler to use [default: %(default)s]",
+        )
+        align.add_argument(
+            "--stringtie-merge",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Merge per-sample StringTie assemblies into one GTF [default: %(default)s]",
+        )
+        align.add_argument(
+            "--stringtie-estimate-abundance",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Run StringTie in abundance-estimation mode with -e [default: %(default)s]",
+        )
+        align.add_argument(
+            "--stringtie-ballgown",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Write Ballgown-compatible output with StringTie -B [default: %(default)s]",
+        )
 
     def _add_quantification_arguments(self, parser):
         """Add quantification arguments to the parser."""
@@ -266,6 +296,24 @@ class ArgumentManager:
             action="store_true",
             default=False,
             help="Skip gene expression quantification [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--quantification-annotation",
+            choices=["reference", "stringtie", "both"],
+            default="reference",
+            help=(
+                "Annotation source for count matrices: reference uses the supplied annotation, "
+                "stringtie uses the merged StringTie GTF, and both writes both matrices [default: %(default)s]"
+            ),
+        )
+        quant.add_argument(
+            "--downstream-count-source",
+            choices=["reference", "stringtie"],
+            default="reference",
+            help=(
+                "Count matrix used for normalization and differential expression. StringTie-derived "
+                "counts do not support GO/KEGG enrichment [default: %(default)s]"
+            ),
         )
 
         # Add multimapped groups arguments
@@ -601,6 +649,30 @@ class ArgumentManager:
             help="Number of top differential genes to use for DEG heatmap [default: %(default)s]",
         )
         visualization.add_argument(
+            "--sample-qc-plot",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Generate PCA, correlation, and library-size QC panel [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--rle-plot",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Generate relative-log-expression normalization diagnostic [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--de-diagnostic-plots",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Generate per-comparison p-value calibration histograms [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--volcano-label-top-n",
+            type=int,
+            default=10,
+            help="Number of significant features to label in each volcano plot [default: %(default)s]",
+        )
+        visualization.add_argument(
             "--venn",
             dest="venn",
             action=argparse.BooleanOptionalAction,
@@ -613,6 +685,24 @@ class ArgumentManager:
             action=argparse.BooleanOptionalAction,
             default=True,
             help="Generate UpSet-style DEG intersection plot [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--upset-min-intersection",
+            type=int,
+            default=1,
+            help="Minimum exact-intersection size shown in UpSet plots [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--upset-max-intersections",
+            type=int,
+            default=30,
+            help="Maximum exact intersections shown in UpSet plots [default: %(default)s]",
+        )
+        visualization.add_argument(
+            "--stringtie-summary-plot",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Generate a StringTie transcript-record summary when assembly outputs exist [default: %(default)s]",
         )
         visualization.add_argument(
             "--venn-comparisons",
@@ -677,6 +767,7 @@ class ArgumentManager:
                 "alignment",
                 "bam_preparation",
                 "alignment_stats",
+                "transcript_assembly",
                 "quantification",
                 "normalization",
                 "sample_clustering",
