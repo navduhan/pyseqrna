@@ -80,6 +80,10 @@ class BaseAligner(ABC):
         logger (Any): Logger instance for logging messages
     """
 
+    # Config keys that describe pipeline layout or resources rather than tool flags.
+    # Threads come from the run-level --threads setting, never from the tool INI.
+    CONFIG_META_KEYS = ("index_dir", "basename", "reference", "threads", "cores", "mode")
+
     VALID_GENOME_EXTENSIONS = (
         ".fa",
         ".fasta",
@@ -459,6 +463,13 @@ class BaseAligner(ABC):
         except Exception as e:
             self.logger.error(f"Error validating FASTQ file: {str(e)}")
             return False
+
+    def _genome_index_path(self) -> str:
+        """Return the path of the genome copy inside the index directory (.gz removed)."""
+        genome_basename = os.path.basename(self.genome)
+        if genome_basename.endswith(".gz"):
+            genome_basename = genome_basename[: -len(".gz")]
+        return str(self.index_dir / genome_basename)
 
     def _copy_genome_to_index(self) -> str:
         """

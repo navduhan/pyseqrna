@@ -41,6 +41,7 @@ from typing import Dict, List
 import pandas as pd
 
 from .base import BaseQuantifier, QuantificationError
+from ...utils.command_builder import join_command, split_option
 
 
 class HTSeqQuantifier(BaseQuantifier):
@@ -160,12 +161,11 @@ class HTSeqQuantifier(BaseQuantifier):
         # Build parameter list from config
         param_parts = []
         for key, value in config_params.items():
-            if value and value != "NA" and key != "additional":
-                param_parts.append(value)
+            if key != "additional":
+                param_parts.extend(split_option(value))
 
         # Add additional parameters if specified
-        if config_params.get("additional"):
-            param_parts.append(config_params["additional"])
+        param_parts.extend(split_option(config_params.get("additional")))
 
         # Build command components
         cmd_parts = [
@@ -177,7 +177,7 @@ class HTSeqQuantifier(BaseQuantifier):
             str(output_file),
         ]
 
-        return " ".join(cmd_parts)
+        return join_command(cmd_parts)
 
     def _process_output_files(self) -> pd.DataFrame:
         """

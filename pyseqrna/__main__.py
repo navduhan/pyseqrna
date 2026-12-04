@@ -28,7 +28,7 @@ from .cli.argument_manager import ArgumentManager
 from .pipeline import Pipeline
 from .utils import LogManager
 from .utils.supported_species import SupportedSpecies
-from .__version__ import __version__
+from .__version__ import __email__, __version__
 import numpy as np
 
 
@@ -58,7 +58,7 @@ def print_pyseqrna_banner():
     banner = f"""
            ----------------------------------------------------------
                                 PySeqRNA {__version__}
-                Written by Naveen Duhan (naveen.duhan@outlook.com),
+                Written by Naveen Duhan ({__email__}),
                Kaundal Bioinformatics Lab, Utah State University,
             Released under the terms of GNU General Public License v3
            ----------------------------------------------------------

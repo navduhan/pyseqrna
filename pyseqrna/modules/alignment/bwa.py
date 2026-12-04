@@ -33,9 +33,10 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import os
+from pathlib import Path
 from typing import Dict, List, Optional, Union, Any
 from .base import BaseAligner, AlignmentError
+from ...utils.command_builder import config_option_args, join_command
 
 
 class BwaAligner(BaseAligner):
@@ -98,14 +99,8 @@ class BwaAligner(BaseAligner):
         """
         try:
             # Check for BWA index files
-            genome_base = os.path.basename(self.genome)
-            index_files = [
-                self.index_dir / f"{genome_base}.amb",
-                self.index_dir / f"{genome_base}.ann",
-                self.index_dir / f"{genome_base}.bwt",
-                self.index_dir / f"{genome_base}.pac",
-                self.index_dir / f"{genome_base}.sa",
-            ]
+            index_prefix = self._genome_index_path()
+            index_files = [Path(f"{index_prefix}{suffix}") for suffix in (".amb", ".ann", ".bwt", ".pac", ".sa")]
 
             # Check if all required index files exist (quietly)
             all_exist = all(f.exists() for f in index_files)
@@ -134,20 +129,16 @@ class BwaAligner(BaseAligner):
             genome_in_index = self._copy_genome_to_index()
 
             # Get BWA parameters from config
-            bwa_params = self.bwa_config.get("bwa", {})
-
-            # Build BWA index command
-            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(genome_in_index))
-            str(self.index_dir / genome_base)
+            bwa_params = self.bwa_config.get("index", {})
 
             cmd_parts = ["bwa", "index"]
 
-            # Add additional parameters from config
-            for param, value in bwa_params.items():
-                cmd_parts.extend([f"-{param}", str(value)])
+            # Add extra options from the [index] section; values hold full flags such as "-a bwtsw".
+            cmd_parts.extend(config_option_args(bwa_params, skip_keys=self.CONFIG_META_KEYS, skip_flags={"-p"}))
 
-            cmd_parts.append(genome_in_index)  # Use copied genome
-            command = " ".join(cmd_parts)
+            # Index the copied genome so the index files sit next to it in index_dir.
+            cmd_parts.append(genome_in_index)
+            command = join_command(cmd_parts)
 
             if self.dryrun:
                 self.logger.info(f"Would run BWA index build command: {command}")
@@ -191,15 +182,16 @@ class BwaAligner(BaseAligner):
                 raise AlignmentError("BWA index not found. Please build index first.")
 
             # Get BWA parameters from config
-            bwa_params = self.bwa_config.get("bwa", {})
+            bwa_params = self.bwa_config.get("alignment", {})
+            extra_args = config_option_args(bwa_params, skip_keys=self.CONFIG_META_KEYS, skip_flags={"-t"})
+            # bwa mem needs the index prefix, which is the genome copy inside index_dir.
+            index_prefix = self._genome_index_path()
 
             commands = {}
             results = {}
 
             for sample_id, file_paths in target.items():
                 # Build BWA alignment command
-                genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self.genome))
-                str(self.index_dir / genome_base)
                 # Put output files directly in tool results directory
                 output_bam = str(self.results_dir / f"{sample_id}_aligned.bam")
 
@@ -207,13 +199,11 @@ class BwaAligner(BaseAligner):
                 cmd_parts = ["bwa", "mem"]
                 cmd_parts.extend(["-t", str(self.cpu_threads)])
 
-                # Add additional parameters from config
-                for param, value in bwa_params.items():
-                    if param not in ["t", "threads"]:
-                        cmd_parts.extend([f"-{param}", str(value)])
+                # Add extra options from the [alignment] section
+                cmd_parts.extend(extra_args)
 
-                # Add reference genome
-                cmd_parts.append(self.genome)
+                # Add the index prefix (built from the genome copy in index_dir)
+                cmd_parts.append(index_prefix)
 
                 # Handle input files
                 if paired and len(file_paths) >= 2:
@@ -225,7 +215,7 @@ class BwaAligner(BaseAligner):
                 cmd_parts.extend(["|", "samtools", "view", "-bS", "-"])
                 cmd_parts.extend(["|", "samtools", "sort", "-o", output_bam, "-"])
 
-                command = " ".join(cmd_parts)
+                command = join_command(cmd_parts)
                 commands[sample_id] = command
 
                 # Store expected output files

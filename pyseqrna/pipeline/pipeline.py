@@ -1086,21 +1086,32 @@ class Pipeline:
                 else:
                     self.logger.info(f"Will create directory: {dir_path}")
 
-    def _ask_user_rerun_stage(self, stage_name: str, completed_tool: str = None) -> bool:
+    def _ask_user_rerun_stage(
+        self, stage_name: str, completed_tool: Optional[str] = None, settings_changed: bool = False
+    ) -> Optional[bool]:
         """
         Resolve whether to re-run a completed stage.
 
         Args:
             stage_name: Name of the stage
             completed_tool: Tool that was used for completion (if applicable)
+            settings_changed: True when the requested tool or settings differ from the
+                completed run. resume_policy=skip only reuses results whose settings
+                match, so a changed stage is re-run instead.
 
         Returns:
-            bool: True if user wants to re-run, False to skip
+            True to re-run, False to skip, None if the user cancelled the pipeline
         """
         tool_info = f" with {completed_tool}" if completed_tool else ""
         safe_stage_name = str(stage_name).replace("\n", "").replace("\r", "").replace("\t", "")
 
         if self.resume_policy == "skip":
+            if settings_changed:
+                self.logger.warning(
+                    f"Re-running {safe_stage_name} stage: it was completed{tool_info}, but the requested "
+                    "tool or settings differ (resume_policy=skip only reuses matching results)"
+                )
+                return True
             self.logger.info(f"Skipping completed {safe_stage_name} stage{tool_info}; resume_policy=skip")
             return False
         if self.resume_policy == "rerun":
@@ -2019,6 +2030,35 @@ class Pipeline:
                     self.logger.error(f"Invalid resume point: {self.resume}")
                     return False
 
+            # Stages turned off by the user. A stage whose inputs are missing only because
+            # one of these was skipped is skipped too; missing inputs for any other reason
+            # stop the run, so a requested analysis never silently disappears.
+            skipped_stages = {
+                name
+                for name, is_skipped in (
+                    ("alignment", self.skip_alignment),
+                    ("quantification", self.skip_quantification),
+                    ("normalization", not self.normalize_counts),
+                    ("differential", self.skip_diffexp),
+                )
+                if is_skipped
+            }
+
+            def inputs_missing(stage_label: str, input_label: str, upstream: Tuple[str, ...]) -> bool:
+                """Log a missing-input problem; return True to skip the stage, False to stop the run."""
+                if skipped_stages.intersection(upstream):
+                    self.logger.warning(f"Skipping {stage_label} because {input_label} were skipped")
+                    return True
+                message = (
+                    f"Cannot run {stage_label}: {input_label} are missing. Run the earlier stages, "
+                    f"resume from an earlier stage, or turn {stage_label} off."
+                )
+                self.logger.error(message)
+                self._write_run_record(success=False, error=message)
+                return False
+
+            alignment_inputs = ("alignment", "bam_preparation")
+
             # Run pipeline stages
             for stage_name, stage_func in stages_to_run:
                 self.logger.info(f"Running stage: {stage_name}")
@@ -2027,9 +2067,12 @@ class Pipeline:
                 if stage_name == "bam_preparation":
                     if self.skip_alignment:
                         self.logger.info("Skipping BAM preparation because alignment is disabled")
+                        skipped_stages.add(stage_name)
                         continue
                     if not self.alignment_results and not self._load_alignment_results_from_checkpoint():
-                        self.logger.warning("Skipping BAM preparation as alignment results are missing")
+                        if not inputs_missing("BAM preparation", "alignment results", ("alignment",)):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "alignment_stats":
@@ -2041,10 +2084,14 @@ class Pipeline:
                             if not self.run_bam_preparation():
                                 return False
                         else:
-                            self.logger.warning("Skipping alignment statistics as alignment results are missing")
+                            if not inputs_missing("alignment statistics", "alignment results", alignment_inputs):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
                     if not self.alignment_results:
-                        self.logger.warning("Skipping alignment statistics as alignment results are missing")
+                        if not inputs_missing("alignment statistics", "alignment results", alignment_inputs):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "transcript_assembly":
@@ -2056,10 +2103,14 @@ class Pipeline:
                             if not self.run_bam_preparation():
                                 return False
                         else:
-                            self.logger.warning("Skipping transcript assembly as alignment results are missing")
+                            if not inputs_missing("transcript assembly", "alignment results", alignment_inputs):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
                     if not self.alignment_results:
-                        self.logger.warning("Skipping transcript assembly as alignment results are missing")
+                        if not inputs_missing("transcript assembly", "alignment results", alignment_inputs):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "multimapped_groups":
@@ -2071,25 +2122,34 @@ class Pipeline:
                             if not self.run_bam_preparation():
                                 return False
                         else:
-                            self.logger.warning("Skipping multimapped groups analysis as alignment results are missing")
+                            if not inputs_missing("multimapped groups analysis", "alignment results", alignment_inputs):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
                     if not self.alignment_results:
-                        self.logger.warning("Skipping multimapped groups analysis as alignment results are missing")
+                        if not inputs_missing("multimapped groups analysis", "alignment results", alignment_inputs):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "quantification":
                     if self.skip_quantification:
                         self.logger.info("Skipping quantification as requested")
+                        skipped_stages.add(stage_name)
                         continue
                     elif not self._load_prepared_bams_from_checkpoint():
                         if self._load_alignment_results_from_checkpoint():
                             if not self.run_bam_preparation():
                                 return False
                         else:
-                            self.logger.warning("Skipping quantification as alignment results are missing")
+                            if not inputs_missing("quantification", "alignment results", alignment_inputs):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
                     if not self.alignment_results:
-                        self.logger.warning("Skipping quantification as alignment results are missing")
+                        if not inputs_missing("quantification", "alignment results", alignment_inputs):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "normalization":
@@ -2097,7 +2157,9 @@ class Pipeline:
                         self.logger.info("Skipping normalization as requested (--skip-normalization)")
                         continue
                     elif self.quantification_results is None:
-                        self.logger.warning("Skipping normalization as quantification results are missing")
+                        if not inputs_missing("normalization", "quantification results", ("quantification",)):
+                            return False
+                        skipped_stages.add(stage_name)
                         continue
 
                 elif stage_name == "sample_clustering":
@@ -2128,10 +2190,16 @@ class Pipeline:
                                 self.quantification_results = quantification_metadata["output_file"]
                                 self.logger.info("Loaded quantification results from checkpoint for differential expression")
                             else:
-                                self.logger.warning("Skipping differential expression as quantification results are missing")
+                                if not inputs_missing(
+                                    "differential expression", "quantification results", ("quantification",)
+                                ):
+                                    return False
+                                skipped_stages.add(stage_name)
                                 continue
                         else:
-                            self.logger.warning("Skipping differential expression as quantification results are missing")
+                            if not inputs_missing("differential expression", "quantification results", ("quantification",)):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
 
                 elif stage_name == "annotation":
@@ -2153,11 +2221,16 @@ class Pipeline:
                             )
                             self.logger.info("Recovered differential expression results from existing files")
                         else:
-                            self.logger.warning("Skipping functional annotation: differential expression outputs not found")
+                            if not inputs_missing(
+                                "functional annotation", "differential expression results", ("differential",)
+                            ):
+                                return False
+                            skipped_stages.add(stage_name)
                             continue
 
                 # Execute the stage
                 if not stage_func():
+                    self._write_run_record(success=False, error=f"Stage '{stage_name}' failed")
                     return False
 
             # Generate execution report (dry-run or actual execution)
@@ -2170,16 +2243,17 @@ class Pipeline:
                     "Skipping legacy execution_report.txt; run status is recorded in checkpoint and final reports"
                 )
 
-            self._write_run_record(success=True)
-
             if not self.run_report():
+                self._write_run_record(success=False, error="Report generation failed")
                 return False
+
+            self._write_run_record(success=True)
 
             self.logger.info("PySeqRNA pipeline completed successfully!")
             return True
 
         except Exception as e:
-            self.logger.error(f"Pipeline execution failed: {e}")
+            self.logger.error(f"Pipeline execution failed: {e}", exc_info=True)
             try:
                 self._write_run_record(success=False, error=str(e))
             except Exception as record_error:

@@ -42,6 +42,7 @@ from typing import List, Union, Tuple
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
+from ...utils.command_builder import join_command, split_option
 
 
 class TrimmomaticTrimmer(ReadTrimmer):
@@ -146,6 +147,47 @@ class TrimmomaticTrimmer(ReadTrimmer):
             self.logger.error(f"Failed to get Trimmomatic version: {str(e)}")
             return "Unknown"
 
+    def _adapter_search_dirs(self) -> List[Path]:
+        """Return directories that may hold Trimmomatic adapter FASTA files."""
+        dirs = [Path.cwd()]
+        executable = shutil.which(self.executable_path) or self.executable_path
+        try:
+            exe_path = Path(executable).resolve()
+        except OSError:
+            return dirs
+        dirs.append(exe_path.parent / "adapters")
+        # Conda/bioconda installs keep adapters under <prefix>/share/trimmomatic*/adapters
+        for base in (exe_path.parent, exe_path.parent.parent):
+            share = base / "share"
+            if share.is_dir():
+                dirs.extend(sorted(share.glob("trimmomatic*/adapters")))
+        return dirs
+
+    def _resolve_trimming_step(self, step: str) -> str:
+        """Point ILLUMINACLIP at a real adapter file (adds .fa and searches the install)."""
+        if not step.startswith("ILLUMINACLIP:"):
+            return step
+        fields = step.split(":")
+        if len(fields) < 2:
+            return step
+        adapter = fields[1]
+        names = [adapter] if adapter.lower().endswith((".fa", ".fasta")) else [adapter, f"{adapter}.fa"]
+        for name in names:
+            if Path(name).is_file():
+                fields[1] = str(Path(name).resolve())
+                return ":".join(fields)
+            if os.path.isabs(name):
+                continue
+            for directory in self._adapter_search_dirs():
+                candidate = directory / name
+                if candidate.is_file():
+                    fields[1] = str(candidate)
+                    return ":".join(fields)
+        self.logger.warning(
+            f"Trimmomatic adapter file '{adapter}' was not found; give a full path in the ILLUMINACLIP setting"
+        )
+        return step
+
     def prepare_command(self, sample_name: str, reads: List[str]) -> str:
         """
         Prepare Trimmomatic command for the given sample.
@@ -167,14 +209,15 @@ class TrimmomaticTrimmer(ReadTrimmer):
         if not config:
             raise TrimmingError(f"Failed to load configuration file: {config_file}")
 
-        # Check if the trimmomatic section exists
-        if "trimmomatic" not in config:
-            # Create a default config if section is missing
-            config["trimmomatic"] = {}
-            self.logger.warning("Missing 'trimmomatic' section in config, using default settings")
-
-        # Get trimmomatic-specific config
-        trimmomatic_config = config["trimmomatic"]
+        # The packaged files name their section after the file ([trimmomaticPE] /
+        # [trimmomaticSE]); a plain [trimmomatic] section is accepted as well.
+        mode_section = "trimmomaticPE" if self.paired else "trimmomaticSE"
+        section_name = next((name for name in (mode_section, "trimmomatic") if name in config), None)
+        if section_name is None:
+            self.logger.warning(f"No [{mode_section}] or [trimmomatic] section in {config_file}; using default settings")
+            trimmomatic_config = {}
+        else:
+            trimmomatic_config = config[section_name]
 
         # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
@@ -189,36 +232,23 @@ class TrimmomaticTrimmer(ReadTrimmer):
         # Prepare output file paths
         output_files = self.prepare_output_file(sample_name)
 
-        # Build Trimmomatic arguments from config
-        trimmomatic_args = []
+        # Trimmomatic takes "-option" flags right after PE/SE and trimming steps
+        # (ILLUMINACLIP:..., LEADING:3, ...) after the output files.
+        option_args = ["-threads", str(self.cpu_threads)]
+        step_args = []
 
-        # Track if threads parameter is already included
-        has_threads_param = False
-
-        # Process other arguments
         for key, value in trimmomatic_config.items():
-            if value and value.strip() != "NA":
-                # Skip outdir parameter as we set it manually
-                if key == "outdir" or "-t" in value or "--outdir" in value:
-                    self.logger.debug(f"Skipping outdir parameter from config: {value}")
+            arg_parts = split_option(value)
+            if not arg_parts:
+                continue
+
+            if arg_parts[0].startswith("-"):
+                # Threads are resolved from the run-level --threads setting
+                if arg_parts[0] in {"-threads", "--threads", "-t"}:
                     continue
-
-                # Validate arguments against known Trimmomatic arguments
-                arg_parts = value.split()
-                arg_key = arg_parts[0]
-
-                # Check if this is a threads parameter
-                if "--threads" in arg_key or "-threads" in arg_key:
-                    has_threads_param = True
-                    value = f"--threads {self.cpu_threads}"
-
-                # Add the argument if it's valid
-                trimmomatic_args.append(value)
-
-        # Add threads parameter if not already included in config
-        if not has_threads_param:
-            trimmomatic_args.append(f"--threads {self.cpu_threads}")
-            self.logger.debug(f"Adding threads parameter: --threads {self.cpu_threads}")
+                option_args.extend(arg_parts)
+            else:
+                step_args.extend(self._resolve_trimming_step(step) for step in arg_parts)
 
         # Build final command
         if self.executable_path.endswith(".jar"):
@@ -231,7 +261,8 @@ class TrimmomaticTrimmer(ReadTrimmer):
             if len(reads) < 2:
                 raise TrimmingError(f"Paired-end mode requires 2 read files, but only {len(reads)} provided for {sample_name}")
             command_parts.append("PE")
-            command_parts.extend(reads)
+            command_parts.extend(option_args)
+            command_parts.extend(reads[:2])
 
             # Add output files for paired-end
             if isinstance(output_files, tuple) and len(output_files) == 2:
@@ -241,6 +272,7 @@ class TrimmomaticTrimmer(ReadTrimmer):
                 command_parts.extend([r1_out, r1_unpaired, r2_out, r2_unpaired])
         else:
             command_parts.append("SE")
+            command_parts.extend(option_args)
             if len(reads) < 1:
                 raise TrimmingError(f"No read file provided for {sample_name}")
             command_parts.append(reads[0])
@@ -249,11 +281,10 @@ class TrimmomaticTrimmer(ReadTrimmer):
             if not isinstance(output_files, tuple):
                 command_parts.append(output_files)
 
-        # Add other Trimmomatic arguments
-        command_parts.extend(trimmomatic_args)
+        # Add trimming steps after the outputs
+        command_parts.extend(step_args)
 
-        # Join all command parts into a single command string
-        cmd = " ".join(command_parts)
+        cmd = join_command(command_parts)
         self.logger.debug(f"Prepared Trimmomatic command for {sample_name}: {cmd}")
         return cmd
 

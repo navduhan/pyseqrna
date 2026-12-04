@@ -41,6 +41,7 @@ from typing import List, Union, Tuple
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
+from ...utils.command_builder import join_command, split_option
 
 
 class FlexbarTrimmer(ReadTrimmer):
@@ -167,27 +168,27 @@ class FlexbarTrimmer(ReadTrimmer):
 
         # Process other arguments
         for key, value in flexbar_config.items():
-            if value and value.strip() != "NA":
-                # Skip outdir parameter as we set it manually
-                if key == "outdir" or "-t" in value or "--outdir" in value:
-                    self.logger.debug(f"Skipping outdir parameter from config: {value}")
-                    continue
+            arg_parts = split_option(value)
+            if not arg_parts:
+                continue
+            arg_key = arg_parts[0]
 
-                # Validate arguments against known Flexbar arguments
-                arg_parts = value.split()
-                arg_key = arg_parts[0]
+            # Skip output/input parameters as we set them manually
+            if key == "outdir" or arg_key in {"-t", "--target", "-r", "--reads", "-p", "--reads2"}:
+                self.logger.debug(f"Skipping output parameter from config: {value}")
+                continue
 
-                # Check if this is a threads parameter
-                if "--threads" in arg_key or "-n" in arg_key:
-                    has_threads_param = True
-                    value = f"--threads {self.cpu_threads}"
+            # Threads are resolved from the run-level --threads setting
+            if arg_key in {"-n", "--threads"}:
+                has_threads_param = True
+                flexbar_args.extend(["--threads", str(self.cpu_threads)])
+                continue
 
-                # Add the argument if it's valid
-                flexbar_args.append(value)
+            flexbar_args.extend(arg_parts)
 
         # Add threads parameter if not already included in config
         if not has_threads_param:
-            flexbar_args.append(f"--threads {self.cpu_threads}")
+            flexbar_args.extend(["--threads", str(self.cpu_threads)])
             self.logger.debug(f"Adding threads parameter: --threads {self.cpu_threads}")
 
         # Build final command
@@ -219,7 +220,7 @@ class FlexbarTrimmer(ReadTrimmer):
         command_parts.extend(flexbar_args)
 
         # Join all command parts into a single command string
-        cmd = " ".join(command_parts)
+        cmd = join_command(command_parts)
         # Sanitize command string to prevent log injection
         sanitized_cmd = cmd.replace("\n", " ").replace("\r", " ")
         self.logger.debug(f"Prepared Flexbar command for {sample_name}: {sanitized_cmd}")

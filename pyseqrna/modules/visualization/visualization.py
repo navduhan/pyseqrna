@@ -805,25 +805,30 @@ class Visualization:
         if degDF is None:
             return
 
-        PVAL = f"pvalue({comp})"
         LFC = f"logFC({comp})"
+        # Significance follows the DEG filter: adjusted p-values (FDR) when present, so the
+        # highlighted genes match the reported DEG lists. Raw p-values are only a fallback.
+        FDR_COL = f"FDR({comp})"
+        PVAL = FDR_COL if FDR_COL in degDF.columns else f"pvalue({comp})"
 
         # Check if columns exist
         if PVAL not in degDF.columns or LFC not in degDF.columns:
             if self.logger:
                 self.logger.warning(f"Columns {PVAL} or {LFC} not found in DataFrame. Skipping Volcano plot for {comp}.")
             return
+        if PVAL != FDR_COL and self.logger:
+            self.logger.warning(f"Column {FDR_COL} not found; Volcano plot for {comp} uses raw p-values")
 
         _x = r"$ log_{2}(Fold Change)$"
-        _y = r"$ -log_{10}(P-value)$"
+        _y = r"$ -log_{10}(FDR)$" if PVAL == FDR_COL else r"$ -log_{10}(P-value)$"
 
         # Filter differential expression results based on comparison
         dk = degDF.copy()
 
         try:
             self._apply_publication_style()
-            final = dk[dk[PVAL] <= 1.0].copy()  # Filter valid p-values
-            final = final[final[PVAL] > 0].copy()
+            dk[PVAL] = pd.to_numeric(dk[PVAL], errors="coerce")
+            final = dk[(dk[PVAL] <= 1.0) & (dk[PVAL] > 0)].copy()  # Drop missing/invalid values
 
             # Initialize color column
             plot_colors = (

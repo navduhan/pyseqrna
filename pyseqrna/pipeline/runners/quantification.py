@@ -207,7 +207,9 @@ class QuantificationRunner:
                 self.ctx.logger.warning(
                     f"Quantification stage completed with {completed_tool}, but {self.ctx.quant_method} requested."
                 )
-                user_choice = self.ctx._ask_user_rerun_stage("quantification", f"{completed_tool} (different tool)")
+                user_choice = self.ctx._ask_user_rerun_stage(
+                    "quantification", f"{completed_tool} (different tool)", settings_changed=True
+                )
 
                 if user_choice is None:  # User cancelled
                     return False
@@ -414,7 +416,9 @@ class QuantificationRunner:
                 self.ctx.logger.warning(
                     f"Normalization stage completed with {completed_method}, but {self.ctx.normalization_method} requested."
                 )
-                user_choice = self.ctx._ask_user_rerun_stage("normalization", f"{completed_method} (different method)")
+                user_choice = self.ctx._ask_user_rerun_stage(
+                    "normalization", f"{completed_method} (different method)", settings_changed=True
+                )
 
                 if user_choice is None:  # User cancelled
                     return False

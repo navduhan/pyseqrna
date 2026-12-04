@@ -66,9 +66,7 @@ def create_gene_description_service(
     return GeneDescriptionService(species=species, organism_type=organism_type)
 
 
-def create_gene_annotator(
-    species: str, organism_type: str = "plants", logger: logging.Logger | None = None
-) -> GeneAnnotator:
+def create_gene_annotator(species: str, organism_type: str = "plants", logger: logging.Logger | None = None) -> GeneAnnotator:
     """
     Create a gene annotator with an underlying description service.
 
@@ -93,9 +91,7 @@ def create_gene_annotator(
     return GeneAnnotator(service)
 
 
-def create_gene_annotator_from_service(
-    service: GeneDescriptionService, logger: logging.Logger | None = None
-) -> GeneAnnotator:
+def create_gene_annotator_from_service(service: GeneDescriptionService, logger: logging.Logger | None = None) -> GeneAnnotator:
     """
     Create a gene annotator from an existing service.
 

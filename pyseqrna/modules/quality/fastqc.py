@@ -39,6 +39,7 @@ from typing import List
 from pathlib import Path
 
 from .base import QualityControl, QualityControlError
+from ...utils.command_builder import join_command, split_option
 
 
 class FastQCQualityControl(QualityControl):
@@ -198,23 +199,26 @@ class FastQCQualityControl(QualityControl):
 
         # Process other arguments
         for key, value in fastqc_config.items():
-            if value and value.strip() != "NA":
-                # Validate arguments against known FastQC arguments
-                arg_parts = value.split()
-                arg_key = arg_parts[0]
+            arg_parts = split_option(value)
+            if not arg_parts:
+                continue
+            arg_key = arg_parts[0]
 
-                # Check if this is a threads parameter (already resolved during initialization)
-                if "--threads" in arg_key or "-t" in arg_key:
-                    has_threads_param = True
-                    fastqc_args.append(f"--threads {self.cpu_threads}")
-                    continue
+            # Output directory is set by the pipeline
+            if arg_key in {"-o", "--outdir"}:
+                continue
 
-                # Add the argument if it's valid
-                fastqc_args.append(value)
+            # Threads are resolved from the run-level --threads setting
+            if arg_key in {"-t", "--threads"}:
+                has_threads_param = True
+                fastqc_args.extend(["--threads", str(self.cpu_threads)])
+                continue
+
+            fastqc_args.extend(arg_parts)
 
         # Add threads parameter if not already included in config
         if not has_threads_param:
-            fastqc_args.append(f"--threads {self.cpu_threads}")
+            fastqc_args.extend(["--threads", str(self.cpu_threads)])
             self.logger.debug(f"Adding threads parameter: --threads {self.cpu_threads}")
 
         # Build final command
@@ -230,7 +234,7 @@ class FastQCQualityControl(QualityControl):
         command_parts.extend(reads)
 
         # Join all command parts into a single command string
-        cmd = " ".join(command_parts)
+        cmd = join_command(command_parts)
         self.logger.debug(f"Prepared FastQC command for {sample_name}: {cmd}")
         return cmd
 

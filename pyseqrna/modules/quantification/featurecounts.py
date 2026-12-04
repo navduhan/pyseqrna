@@ -42,6 +42,7 @@ from typing import Dict, List
 import pandas as pd
 
 from .base import BaseQuantifier, QuantificationError
+from ...utils.command_builder import join_command, split_option
 
 
 class FeatureCountsQuantifier(BaseQuantifier):
@@ -129,6 +130,10 @@ class FeatureCountsQuantifier(BaseQuantifier):
                 params["attribute"] = "-g gene_id"  # GTF uses gene_id
             elif not params["attribute"].startswith("-g"):
                 params["attribute"] = f"-g {params['attribute']}"
+            # GTF files have no GFF3-style "ID" attribute; the packaged default targets GFF3.
+            if split_option(params["attribute"])[-1:] == ["ID"]:
+                self.logger.info("GTF annotation detected; counting by gene_id instead of ID")
+                params["attribute"] = "-g gene_id"
         else:
             if "attribute" not in params:
                 params["attribute"] = "-g ID"  # GFF uses ID
@@ -164,8 +169,8 @@ class FeatureCountsQuantifier(BaseQuantifier):
         # Build parameter list from config
         param_parts = []
         for key, value in config_params.items():
-            if value and value != "NA" and key != "additional":
-                param_parts.append(value)
+            if key != "additional":
+                param_parts.extend(split_option(value))
 
         # Add paired-end flag if needed
         if self.paired:
@@ -182,7 +187,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
             bam_file,
         ]
 
-        return " ".join(cmd_parts)
+        return join_command(cmd_parts)
 
     def _process_output_files(self) -> pd.DataFrame:
         """
@@ -271,8 +276,8 @@ class FeatureCountsQuantifier(BaseQuantifier):
             config_params = self._get_config_parameters()
             param_parts = []
             for key, value in config_params.items():
-                if value and value != "NA" and key != "additional":
-                    param_parts.append(value)
+                if key != "additional":
+                    param_parts.extend(split_option(value))
             if self.paired:
                 param_parts.append("-p")
             output_file = self.out_dir / "Counts.txt"
@@ -285,7 +290,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
                 *param_parts,
                 *bam_files,
             ]
-            command = " ".join(cmd_parts)
+            command = join_command(cmd_parts)
             commands = {"featurecounts_batch": command}
             # Use execute_command for tracking and dry run manager integration
             self.execute_command(commands, str(self.out_dir), tool_name="featurecounts")

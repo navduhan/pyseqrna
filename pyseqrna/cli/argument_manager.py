@@ -131,13 +131,13 @@ class ArgumentManager:
         )
         general.add_argument(
             "--dryrun",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Run in dry-run mode (show commands without executing) [default: %(default)s]",
         )
         general.add_argument(
             "--force",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Force overwrite existing output directory without asking [default: %(default)s]",
         )
@@ -145,7 +145,7 @@ class ArgumentManager:
         # Paired-end detection and validation
         general.add_argument(
             "--paired",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Enable paired-end mode for analysis [default: %(default)s]",
         )
@@ -192,7 +192,7 @@ class ArgumentManager:
         qc = parser.add_argument_group("Quality Control Arguments")
         qc.add_argument(
             "--skip-quality",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip quality control on raw reads (quality control runs by default) [default: %(default)s]",
         )
@@ -212,7 +212,7 @@ class ArgumentManager:
         )
         qc.add_argument(
             "--skip-trim",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip read trimming (trimming runs by default) [default: %(default)s]",
         )
@@ -228,7 +228,7 @@ class ArgumentManager:
         align = parser.add_argument_group("Alignment Arguments")
         align.add_argument(
             "--skip-alignment",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip read alignment (alignment runs by default) [default: %(default)s]",
         )
@@ -252,7 +252,7 @@ class ArgumentManager:
         )
         align.add_argument(
             "--run-transcript-assembly",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Run transcript assembly after BAM preparation [default: %(default)s]",
         )
@@ -293,7 +293,7 @@ class ArgumentManager:
         )
         quant.add_argument(
             "--skip-quantification",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip gene expression quantification [default: %(default)s]",
         )
@@ -319,7 +319,7 @@ class ArgumentManager:
         # Add multimapped groups arguments
         quant.add_argument(
             "--run-multimapped-groups",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Run multimapped groups analysis after alignment [default: %(default)s]",
         )
@@ -355,13 +355,13 @@ class ArgumentManager:
         )
         quant.add_argument(
             "--mmg-no-ambiguous-unique",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Do not include uniquely mapped reads that overlap multiple genes in MMG analysis [default: %(default)s]",
         )
         quant.add_argument(
             "--mmg-no-collapse-contained",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Do not collapse MMGs wholly contained within larger MMGs [default: %(default)s]",
         )
@@ -369,7 +369,7 @@ class ArgumentManager:
         # Add normalization arguments
         quant.add_argument(
             "--skip-normalization",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip count normalization after quantification [default: %(default)s]",
         )
@@ -381,7 +381,7 @@ class ArgumentManager:
         )
         quant.add_argument(
             "--skip-normalization-plots",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip creating comparison plots during normalization [default: %(default)s]",
         )
@@ -435,13 +435,13 @@ class ArgumentManager:
         )
         cluster.add_argument(
             "--cluster-no-log",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Disable log2(x+1) transform before sample clustering [default: %(default)s]",
         )
         cluster.add_argument(
             "--cluster-no-heatmap",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip clustered sample heatmap [default: %(default)s]",
         )
@@ -489,13 +489,13 @@ class ArgumentManager:
         )
         coexpression.add_argument(
             "--coexpression-replicates",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=None,
             help="Collapse replicates by averaging [default: coexpression.ini]",
         )
         coexpression.add_argument(
             "--coexpression-preprocessing",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=None,
             help="Apply log2(expression + 1) transform [default: coexpression.ini]",
         )
@@ -505,7 +505,7 @@ class ArgumentManager:
         diffexp = parser.add_argument_group("Differential Expression Arguments")
         diffexp.add_argument(
             "--skip-diffexp",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip differential expression analysis [default: %(default)s]",
         )
@@ -559,13 +559,13 @@ class ArgumentManager:
         )
         diffexp.add_argument(
             "--add-gene-names",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=True,
             help="Add gene names and descriptions to differential expression results [default: %(default)s]",
         )
         diffexp.add_argument(
             "--subset",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Subset count data for each comparison [default: %(default)s]",
         )
@@ -575,19 +575,19 @@ class ArgumentManager:
         functional = parser.add_argument_group("Functional Annotation Arguments")
         functional.add_argument(
             "--skip-functional-annotation",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip functional annotation analysis (Gene Ontology, KEGG pathways) [default: %(default)s]",
         )
         functional.add_argument(
             "--gene-ontology",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Enable Gene Ontology functional enrichment analysis [default: %(default)s]",
         )
         functional.add_argument(
             "--kegg-pathway",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Enable KEGG pathway functional enrichment analysis [default: %(default)s]",
         )
@@ -721,7 +721,7 @@ class ArgumentManager:
         report = parser.add_argument_group("Report Arguments")
         report.add_argument(
             "--skip-report",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Skip final comprehensive report generation [default: %(default)s]",
         )
@@ -817,7 +817,7 @@ class ArgumentManager:
         slurm = parser.add_argument_group("SLURM Arguments")
         slurm.add_argument(
             "--slurm",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=False,
             help="Enable SLURM job scheduling on HPC [default: %(default)s]",
         )

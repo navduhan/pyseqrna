@@ -35,9 +35,13 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+import math
+import platform
+import os
 import shutil
 from typing import Dict, List, Optional, Union, Any
 from .base import BaseAligner, AlignmentError
+from ...utils.command_builder import config_option_args, join_command, split_option
 
 
 class StarAligner(BaseAligner):
@@ -106,8 +110,6 @@ class StarAligner(BaseAligner):
             self.logger.warning("Could not load STAR config file")
             return {}
 
-        import platform
-
         if "alignment" in config and "zipped_file" in config["alignment"]:
             config["alignment"]["zipped_file"] = self._resolve_read_files_command(
                 config["alignment"]["zipped_file"],
@@ -144,10 +146,31 @@ class StarAligner(BaseAligner):
                 command_args = ["-c"]
             parts[command_index:] = [resolved] + command_args
             self.logger.info(f"Using {resolved} for STAR compressed read input")
-            return " ".join(parts)
+            return join_command(parts)
 
         self.logger.warning(f"Could not resolve STAR readFilesCommand executable '{command}'; keeping configured value")
         return zipped_config
+
+    def _genome_sa_index_nbases(self) -> Optional[int]:
+        """Return min(14, log2(genome length)/2 - 1), estimated from the FASTA size."""
+        candidates = [self._genome_index_path(), self.genome]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and not str(candidate).endswith(".gz"):
+                genome_length = os.path.getsize(candidate)
+                if genome_length > 0:
+                    return max(4, min(14, int(math.log2(genome_length) / 2 - 1)))
+        return None
+
+    def _read_files_command_args(self, file_paths: List[str]) -> List[str]:
+        """Return --readFilesCommand tokens when the reads are gzipped, otherwise nothing."""
+        if not file_paths or not all(str(path).endswith(".gz") for path in file_paths):
+            return []
+        configured = self.star_config.get("alignment", {}).get("zipped_file", "")
+        tokens = split_option(configured)
+        if "--readFilesCommand" in tokens:
+            return tokens
+        resolved = self._resolve_read_files_command("--readFilesCommand zcat", prefer_gzcat=platform.system() == "Darwin")
+        return split_option(resolved)
 
     def check_index(self) -> bool:
         """
@@ -190,8 +213,13 @@ class StarAligner(BaseAligner):
             # Copy genome file to index directory first
             genome_in_index = self._copy_genome_to_index()
 
-            # Get STAR parameters from config
-            star_params = self.star_config.get("star", {})
+            # Get STAR index parameters from the [index] section; values hold full flags.
+            star_params = self.star_config.get("index", {})
+            extra_args = config_option_args(
+                star_params,
+                skip_keys=self.CONFIG_META_KEYS,
+                skip_flags={"--runMode", "--genomeDir", "--genomeFastaFiles", "--runThreadN", "--sjdbGTFfile"},
+            )
 
             # Build STAR index command
             cmd_parts = ["STAR", "--runMode", "genomeGenerate"]
@@ -202,20 +230,22 @@ class StarAligner(BaseAligner):
             # Add GFF/GTF annotation if provided
             if gff:
                 cmd_parts.extend(["--sjdbGTFfile", gff])
-                cmd_parts.extend(["--sjdbOverhang", "100"])
+                if "--sjdbOverhang" not in extra_args:
+                    cmd_parts.extend(["--sjdbOverhang", "100"])
+                # GFF3 exons link to transcripts through "Parent", not "transcript_id".
+                is_gff3 = str(gff).lower().removesuffix(".gz").endswith((".gff", ".gff3"))
+                if is_gff3 and "--sjdbGTFtagExonParentTranscript" not in extra_args:
+                    cmd_parts.extend(["--sjdbGTFtagExonParentTranscript", "Parent"])
 
-            # Add additional parameters from config
-            for param, value in star_params.items():
-                if param not in [
-                    "genomeDir",
-                    "genomeFastaFiles",
-                    "runThreadN",
-                    "sjdbGTFfile",
-                    "sjdbOverhang",
-                ]:
-                    cmd_parts.extend([f"--{param}", str(value)])
+            # Scale the suffix-array index to the genome size, as the STAR manual recommends.
+            if "--genomeSAindexNbases" not in extra_args:
+                sa_index_bases = self._genome_sa_index_nbases()
+                if sa_index_bases is not None:
+                    cmd_parts.extend(["--genomeSAindexNbases", str(sa_index_bases)])
 
-            command = " ".join(cmd_parts)
+            cmd_parts.extend(extra_args)
+
+            command = join_command(cmd_parts)
 
             self.logger.info(f"Building STAR index in {self.index_dir}")
             self.logger.debug(f"STAR command: {command}")
@@ -256,6 +286,11 @@ class StarAligner(BaseAligner):
 
             # Get STAR parameters from config
             star_params = self.star_config.get("alignment", {})
+            extra_args = config_option_args(
+                star_params,
+                skip_keys=self.CONFIG_META_KEYS + ("zipped_file",),
+                skip_flags={"--genomeDir", "--runThreadN", "--outFileNamePrefix", "--readFilesIn", "--readFilesCommand"},
+            )
 
             commands = {}
             results = {}
@@ -273,20 +308,13 @@ class StarAligner(BaseAligner):
                 else:
                     cmd_parts.extend(["--readFilesIn", file_paths[0]])
 
-                # Add additional parameters from config
-                for param, value in star_params.items():
-                    # Skip parameters that are already handled or are directory paths
-                    if param in ["index_dir", "threads"] or not value or value == "NA":
-                        continue
+                # Decompress reads on the fly only when they are gzipped
+                cmd_parts.extend(self._read_files_command_args(file_paths[:2] if paired else file_paths[:1]))
 
-                    if param == "zipped_file":
-                        # Handle special zipped_file parameter (contains --readFilesCommand)
-                        cmd_parts.extend(value.split())
-                    else:
-                        # Handle regular parameters that already include -- prefix
-                        cmd_parts.extend(value.split())
+                # Add extra options from the [alignment] section; values hold full flags
+                cmd_parts.extend(extra_args)
 
-                command = " ".join(cmd_parts)
+                command = join_command(cmd_parts)
                 commands[sample_id] = command
 
                 # Store expected output files

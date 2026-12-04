@@ -349,7 +349,6 @@ class PyCoexpression(BaseCoexpression):
                 final_assignments.append(item)
 
         # 10. Write results to files
-        df_assign = pd.DataFrame(final_assignments)
         # Create a full map from all input genes to final clusters
         full_assign_map = {g: -1 for g in genes}
         for item in final_assignments:

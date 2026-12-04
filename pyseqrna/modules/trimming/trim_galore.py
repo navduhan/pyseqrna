@@ -41,6 +41,7 @@ from typing import List, Union, Tuple
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
+from ...utils.command_builder import join_command, split_option
 
 
 class TrimGaloreTrimmer(ReadTrimmer):
@@ -237,34 +238,27 @@ class TrimGaloreTrimmer(ReadTrimmer):
 
         # Process other arguments
         for key, value in trim_galore_config.items():
-            if value and value.strip() != "NA":
-                # Skip outdir parameter as we set it manually
-                if key == "outdir" or "-o" in value or "--outdir" in value:
-                    self.logger.debug(f"Skipping outdir parameter from config: {value}")
-                    continue
+            arg_parts = split_option(value)
+            if not arg_parts:
+                continue
+            arg_key = arg_parts[0]
 
-                # Validate arguments against known Trim Galore arguments
-                arg_parts = value.split()
-                arg_key = arg_parts[0]
+            # Skip outdir/basename parameters as we set them manually
+            if key == "outdir" or arg_key in {"-o", "--output_dir", "--outdir", "--basename"}:
+                self.logger.debug(f"Skipping output parameter from config: {value}")
+                continue
 
-                # Check if this is a cores parameter (already resolved during initialization)
-                if arg_key in {"--cores", "-cores"}:
-                    has_cores_param = True
-                    trim_galore_args.append(f"--cores {self.cpu_threads}")
-                    continue
+            # Cores/threads are resolved from the run-level --threads setting
+            if arg_key in {"--cores", "-cores", "-j", "--threads"}:
+                has_cores_param = True
+                trim_galore_args.extend(["--cores", str(self.cpu_threads)])
+                continue
 
-                # Check older Trim Galore style thread parameters (already resolved during initialization)
-                elif "--threads" in arg_key or "-j" in arg_key:
-                    has_cores_param = True
-                    trim_galore_args.append(f"--cores {self.cpu_threads}")
-                    continue
-
-                # Add the argument if it's valid
-                trim_galore_args.append(value)
+            trim_galore_args.extend(arg_parts)
 
         # Add cores parameter if not already included in config
         if not has_cores_param:
-            trim_galore_args.append(f"--cores {self.cpu_threads}")
+            trim_galore_args.extend(["--cores", str(self.cpu_threads)])
             self.logger.debug(f"Adding cores parameter: --cores {self.cpu_threads}")
 
         # Build final command
@@ -283,7 +277,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
             command_parts.append("--paired")
 
         # Add FastQC option if available
-        if self.has_fastqc and not any("--fastqc" in arg for arg in trim_galore_args):
+        if self.has_fastqc and not any(arg.startswith("--fastqc") for arg in trim_galore_args):
             command_parts.append("--fastqc")
 
         # Add other Trim Galore arguments
@@ -298,7 +292,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
             command_parts.append(reads[0])
 
         # Join all command parts into a single command string
-        cmd = " ".join(command_parts)
+        cmd = join_command(command_parts)
         self.logger.debug(f"Prepared Trim Galore command for {sample_name}: {cmd}")
         return cmd
 

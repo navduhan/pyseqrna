@@ -22,10 +22,10 @@ setup(
     name="pyseqrna",
     version=version_ns["__version__"],
     author="Naveen Duhan",
-    author_email="naveen.duhan@usu.edu",
+    author_email=version_ns["__email__"],
     description="A Python-based RNA-seq data analysis package",
     long_description="PySeqRNA: A comprehensive RNA-seq data analysis package with quality control, trimming, alignment, quantification, and analysis tools.",
-    url="https://github.com/kaundal-lab/pyseqrna",
+    url=version_ns["__url__"],
     packages=find_packages(),
     classifiers=[
         "Development Status :: 4 - Beta",

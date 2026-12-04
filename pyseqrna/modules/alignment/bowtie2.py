@@ -37,6 +37,7 @@ Classes / Functions / Exceptions:
 import os
 from typing import Dict, List, Optional, Union, Any
 from .base import BaseAligner, AlignmentError
+from ...utils.command_builder import config_option_args, join_command
 
 
 class Bowtie2Aligner(BaseAligner):
@@ -136,7 +137,7 @@ class Bowtie2Aligner(BaseAligner):
             genome_in_index = self._copy_genome_to_index()
 
             # Get Bowtie2 parameters from config
-            bowtie2_params = self.bowtie2_config.get("bowtie2", {})
+            bowtie2_params = self.bowtie2_config.get("index", {})
 
             # Build Bowtie2 index command
             genome_base = self.file_manager.extract_name_without_extension(os.path.basename(genome_in_index))
@@ -145,13 +146,11 @@ class Bowtie2Aligner(BaseAligner):
             cmd_parts = ["bowtie2-build"]
             cmd_parts.extend(["--threads", str(self.cpu_threads)])
 
-            # Add additional parameters from config
-            for param, value in bowtie2_params.items():
-                if param not in ["threads"]:
-                    cmd_parts.extend([f"--{param}", str(value)])
+            # Add extra options from the [index] section; values hold full flags.
+            cmd_parts.extend(config_option_args(bowtie2_params, skip_keys=self.CONFIG_META_KEYS, skip_flags={"--threads"}))
 
             cmd_parts.extend([genome_in_index, index_prefix])  # Use copied genome
-            command = " ".join(cmd_parts)
+            command = join_command(cmd_parts)
 
             if self.dryrun:
                 self.logger.info(f"Would run Bowtie2 index build command: {command}")
@@ -195,7 +194,12 @@ class Bowtie2Aligner(BaseAligner):
                 raise AlignmentError("Bowtie2 index not found. Please build index first.")
 
             # Get Bowtie2 parameters from config
-            bowtie2_params = self.bowtie2_config.get("bowtie2", {})
+            bowtie2_params = self.bowtie2_config.get("alignment", {})
+            extra_args = config_option_args(
+                bowtie2_params,
+                skip_keys=self.CONFIG_META_KEYS,
+                skip_flags={"-x", "-p", "--threads", "-1", "-2", "-U", "-S"},
+            )
 
             commands = {}
             results = {}
@@ -217,17 +221,15 @@ class Bowtie2Aligner(BaseAligner):
                 else:
                     cmd_parts.extend(["-U", file_paths[0]])
 
-                # Add additional parameters from config
-                for param, value in bowtie2_params.items():
-                    if param not in ["x", "p", "1", "2", "U"]:
-                        cmd_parts.extend([f"-{param}", str(value)])
+                # Add extra options from the [alignment] section
+                cmd_parts.extend(extra_args)
 
                 # Add output
                 cmd_parts.extend(["-S", "/dev/stdout"])
                 cmd_parts.extend(["|", "samtools", "view", "-bS", "-"])
                 cmd_parts.extend(["|", "samtools", "sort", "-o", output_bam, "-"])
 
-                command = " ".join(cmd_parts)
+                command = join_command(cmd_parts)
                 commands[sample_id] = command
 
                 # Store expected output files

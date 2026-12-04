@@ -17,7 +17,6 @@ Classes:
 :Version: 1.0.0
 """
 
-import os
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path

@@ -37,6 +37,7 @@ Classes / Functions / Exceptions:
 import os
 from typing import Dict, List, Optional, Union, Any
 from .base import BaseAligner, AlignmentError
+from ...utils.command_builder import config_option_args, join_command
 
 
 class Hisat2Aligner(BaseAligner):
@@ -139,7 +140,7 @@ class Hisat2Aligner(BaseAligner):
             genome_in_index = self._copy_genome_to_index()
 
             # Get HISAT2 parameters from config
-            hisat2_params = self.hisat2_config.get("hisat2", {})
+            hisat2_params = self.hisat2_config.get("index", {})
 
             # Build HISAT2 index command
             genome_base = self.file_manager.extract_name_without_extension(os.path.basename(genome_in_index))
@@ -148,13 +149,17 @@ class Hisat2Aligner(BaseAligner):
             cmd_parts = ["hisat2-build"]
             cmd_parts.extend(["-p", str(self.cpu_threads)])
 
-            # Add additional parameters from config
-            for param, value in hisat2_params.items():
-                if param not in ["p", "threads"]:
-                    cmd_parts.extend([f"-{param}", str(value)])
+            # Add extra options from the [index] section; values hold full flags such as "--ss sites.txt".
+            cmd_parts.extend(
+                config_option_args(
+                    hisat2_params,
+                    skip_keys=self.CONFIG_META_KEYS,
+                    skip_flags={"-p", "--threads"},
+                )
+            )
 
             cmd_parts.extend([genome_in_index, index_prefix])  # Use copied genome
-            command = " ".join(cmd_parts)
+            command = join_command(cmd_parts)
 
             if self.dryrun:
                 self.logger.info(f"Would run HISAT2 index build command: {command}")
@@ -199,7 +204,12 @@ class Hisat2Aligner(BaseAligner):
                 raise AlignmentError("HISAT2 index not found. Please build index first.")
 
             # Get HISAT2 parameters from config
-            hisat2_params = self.hisat2_config.get("hisat2", {})
+            hisat2_params = self.hisat2_config.get("alignment", {})
+            extra_args = config_option_args(
+                hisat2_params,
+                skip_keys=self.CONFIG_META_KEYS,
+                skip_flags={"-x", "-p", "--threads", "-1", "-2", "-U", "-S"},
+            )
 
             commands = {}
             results = {}
@@ -221,17 +231,15 @@ class Hisat2Aligner(BaseAligner):
                 else:
                     cmd_parts.extend(["-U", file_paths[0]])
 
-                # Add additional parameters from config
-                for param, value in hisat2_params.items():
-                    if param not in ["x", "p", "1", "2", "U"]:
-                        cmd_parts.extend([f"-{param}", str(value)])
+                # Add extra options from the [alignment] section
+                cmd_parts.extend(extra_args)
 
                 # HISAT2 writes SAM to stdout when -S is omitted. Some builds
                 # treat "-S -" as a literal file named "-", so omit -S for pipes.
                 cmd_parts.extend(["|", "samtools", "view", "-bS", "-"])
                 cmd_parts.extend(["|", "samtools", "sort", "-o", output_bam, "-"])
 
-                command = " ".join(cmd_parts)
+                command = join_command(cmd_parts)
                 commands[sample_id] = command
 
                 # Store expected output files

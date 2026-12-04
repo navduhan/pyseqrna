@@ -95,6 +95,15 @@ class CheckpointManager:
     STAGE_ORDER = list(CHECKPOINT_STAGE_ORDER)
     AVAILABLE_STAGES = dict(AVAILABLE_STAGE_LABELS)
 
+    # Inputs a stage reads when the matching option is enabled. They are not required
+    # (a run without transcript assembly is valid), but re-running one of them makes the
+    # later stage's results stale.
+    OPTIONAL_STAGE_INPUTS = {
+        "quantification": ["transcript_assembly"],
+        "differential": ["multimapped_groups"],
+        "visualization": ["normalization"],
+    }
+
     def __init__(
         self,
         output_dir: str,
@@ -175,8 +184,11 @@ class CheckpointManager:
                 json.dump(checkpoint_data, f, indent=4)
             tmp_checkpoint.replace(self.checkpoint_file)
             self.logger.info(f"Saved checkpoint to {self.checkpoint_file}")
-        except Exception as e:
+        except (OSError, TypeError, ValueError) as e:
+            # A checkpoint that silently fails to save makes the next resume skip or
+            # repeat the wrong stages, so stop the run instead.
             self.logger.error(f"Error saving checkpoint: {str(e)}")
+            raise RuntimeError(f"Could not save checkpoint {self.checkpoint_file}: {e}") from e
 
     def get_stage_directory(self, stage: str, base_name: Optional[str] = None, create: bool = True) -> Path:
         """
@@ -248,12 +260,16 @@ class CheckpointManager:
         safe_stage = str(stage).replace("\n", "").replace("\r", "")
         self.logger.info(f"Marked stage '{safe_stage}' as complete (dry_run={dry_run})")
 
-    def mark_stage_incomplete(self, stage: str) -> None:
+    def mark_stage_incomplete(self, stage: str, cascade: bool = True) -> None:
         """
         Mark a stage as incomplete.
 
+        A stage is marked incomplete when it is about to be re-run, so every stage that
+        consumes its output is marked incomplete as well (unless cascade is False).
+
         Args:
             stage (str): Name of the stage to mark as incomplete
+            cascade (bool): Also mark downstream stages incomplete. Defaults to True.
 
         Raises:
             ValueError: If stage is not a valid stage name
@@ -261,11 +277,48 @@ class CheckpointManager:
         if stage not in self.stages:
             raise ValueError(f"Invalid stage: {stage}. Must be one of {list(self.stages)}")
 
-        self.completed_stages.discard(stage)
-        self.stage_metadata.pop(stage, None)
-        self.stage_directories.pop(stage, None)  # Remove directory mapping
+        stages_to_clear = [stage]
+        if cascade:
+            stages_to_clear.extend(
+                downstream for downstream in self.get_downstream_stages(stage) if downstream in self.completed_stages
+            )
+
+        for stage_name in stages_to_clear:
+            self.completed_stages.discard(stage_name)
+            self.stage_metadata.pop(stage_name, None)
+            self.stage_directories.pop(stage_name, None)  # Remove directory mapping
         self.save_checkpoint()
         self.logger.info(f"Marked stage '{stage}' as incomplete")
+        if len(stages_to_clear) > 1:
+            self.logger.info(
+                f"Marked downstream stages incomplete because '{stage}' will be re-run: {', '.join(stages_to_clear[1:])}"
+            )
+
+    def get_downstream_stages(self, stage: str) -> List[str]:
+        """
+        Return every stage that directly or indirectly uses the output of ``stage``.
+
+        Args:
+            stage (str): Name of the upstream stage
+
+        Returns:
+            List[str]: Downstream stage names in pipeline order
+        """
+        if stage not in self.stages:
+            raise ValueError(f"Invalid stage: {stage}. Must be one of {list(self.stages)}")
+
+        downstream: Set[str] = set()
+        frontier = [stage]
+        while frontier:
+            current = frontier.pop()
+            for candidate in self.stage_order:
+                if candidate == stage or candidate in downstream:
+                    continue
+                inputs = self.get_stage_dependencies(candidate) + self.OPTIONAL_STAGE_INPUTS.get(candidate, [])
+                if current in inputs:
+                    downstream.add(candidate)
+                    frontier.append(candidate)
+        return [name for name in self.stage_order if name in downstream]
 
     def is_stage_complete(self, stage: str) -> bool:
         """
@@ -440,7 +493,7 @@ class CheckpointManager:
             "alignment_stats": ["bam_preparation"],
             "transcript_assembly": ["bam_preparation"],
             "quantification": ["bam_preparation"],
-            "multimapped_groups": ["quantification"],
+            "multimapped_groups": ["bam_preparation"],
             "normalization": ["quantification"],
             "sample_clustering": ["normalization"],
             "coexpression": ["normalization"],

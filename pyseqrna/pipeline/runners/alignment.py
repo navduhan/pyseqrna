@@ -69,14 +69,14 @@ class AlignmentRunner:
                         self.ctx.logger.info(
                             f"Alignment already completed with {self.ctx.alignment_tool}, loaded and validated results from checkpoint"
                         )
-                    else:
-                        self.ctx.logger.warning("Alignment results missing, will re-run stage")
-                        self.ctx.checkpoint_manager.mark_stage_incomplete("alignment")
-                        self.ctx.alignment_results = None
-                        # Don't recursively call - let the pipeline continue normally
+                        return True
+                    self.ctx.logger.warning("Alignment results missing, will re-run stage")
+                    self.ctx.checkpoint_manager.mark_stage_incomplete("alignment")
+                    self.ctx.alignment_results = None
+                    # Fall through and re-run the stage below
                 else:
                     self.ctx.logger.info(f"Alignment already completed with {self.ctx.alignment_tool}, skipping")
-                return True
+                    return True
             else:
                 self.ctx.logger.warning(
                     f"Alignment stage completed with {completed_tool}, but {self.ctx.alignment_tool} requested. Will re-run with {self.ctx.alignment_tool}"

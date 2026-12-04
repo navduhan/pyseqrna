@@ -37,6 +37,7 @@ Classes / Functions / Exceptions:
 import os
 from typing import Dict, List, Optional, Union, Any
 from .base import BaseAligner, AlignmentError
+from ...utils.command_builder import join_command, split_option
 
 
 class Minimap2Aligner(BaseAligner):
@@ -148,12 +149,10 @@ class Minimap2Aligner(BaseAligner):
                         cmd_parts.extend(["-I", str(value)])
                     elif value.startswith("-"):
                         # Handle parameters that already include the flag
-                        cmd_parts.extend(value.split())
-                    else:
-                        cmd_parts.append(value)
+                        cmd_parts.extend(split_option(value))
 
             cmd_parts.append(genome_in_index)  # Use copied genome
-            command = " ".join(cmd_parts)
+            command = join_command(cmd_parts)
 
             if self.dryrun:
                 self.logger.info(f"Would run Minimap2 index build command: {command}")
@@ -219,9 +218,7 @@ class Minimap2Aligner(BaseAligner):
                     if param not in ["threads", "index_dir", "reference"] and value and value != "NA":
                         # Handle parameters that already include the flag
                         if value.startswith("-"):
-                            cmd_parts.extend(value.split())
-                        else:
-                            cmd_parts.append(value)
+                            cmd_parts.extend(split_option(value))
 
                 # Add index file
                 cmd_parts.append(index_file)
@@ -236,7 +233,7 @@ class Minimap2Aligner(BaseAligner):
                 cmd_parts.extend(["|", "samtools", "view", "-bS", "-"])
                 cmd_parts.extend(["|", "samtools", "sort", "-o", output_bam, "-"])
 
-                command = " ".join(cmd_parts)
+                command = join_command(cmd_parts)
                 commands[sample_id] = command
 
                 # Store expected output files

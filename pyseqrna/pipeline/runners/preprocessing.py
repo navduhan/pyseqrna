@@ -72,13 +72,14 @@ class PreProcessingRunner:
                             self.ctx.logger.info(
                                 "Quality control already completed, loaded and validated results from checkpoint"
                             )
-                        else:
-                            self.ctx.logger.warning("Quality control results missing, will re-run stage")
-                            self.ctx.checkpoint_manager.mark_stage_incomplete("quality")
-                            self.ctx.quality_results = None
+                            return True
+                        self.ctx.logger.warning("Quality control results missing, will re-run stage")
+                        self.ctx.checkpoint_manager.mark_stage_incomplete("quality")
+                        self.ctx.quality_results = None
+                        # Fall through and re-run the stage below
                     else:
                         self.ctx.logger.info("Quality control already completed, skipping")
-                    return True
+                        return True
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run quality control stage")
                     # Mark as incomplete to force re-run
@@ -89,7 +90,9 @@ class PreProcessingRunner:
                 self.ctx.logger.warning(
                     f"Quality control stage completed with {completed_tool}, but {self.ctx.quality_tool} requested."
                 )
-                user_choice = self.ctx._ask_user_rerun_stage("quality", f"{completed_tool} (different tool)")
+                user_choice = self.ctx._ask_user_rerun_stage(
+                    "quality", f"{completed_tool} (different tool)", settings_changed=True
+                )
 
                 if user_choice is None:  # User cancelled
                     return False
@@ -194,14 +197,14 @@ class PreProcessingRunner:
                     self.ctx.logger.info(
                         "Post-trimming quality control already completed, loaded and validated results from checkpoint"
                     )
-                else:
-                    self.ctx.logger.warning("Post-trimming quality control results missing, will re-run stage")
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("quality_trim")
-                    self.ctx.quality_trim_results = None
-                    # Don't recursively call - let the pipeline continue normally
+                    return True
+                self.ctx.logger.warning("Post-trimming quality control results missing, will re-run stage")
+                self.ctx.checkpoint_manager.mark_stage_incomplete("quality_trim")
+                self.ctx.quality_trim_results = None
+                # Fall through and re-run the stage below
             else:
                 self.ctx.logger.info("Post-trimming quality control already completed, skipping")
-            return True
+                return True
 
         self.ctx.logger.info(f"Starting {self.ctx.quality_tool.upper()} quality control on trimmed reads")
 
@@ -299,14 +302,14 @@ class PreProcessingRunner:
                         self.ctx.logger.info(
                             f"Trimming already completed with {self.ctx.trimming_tool}, loaded and validated results from checkpoint"
                         )
-                    else:
-                        self.ctx.logger.warning("Trimming results missing, will re-run stage")
-                        self.ctx.checkpoint_manager.mark_stage_incomplete("trimming")
-                        self.ctx.trimming_results = None
-                        # Don't recursively call - let the pipeline continue normally
+                        return True
+                    self.ctx.logger.warning("Trimming results missing, will re-run stage")
+                    self.ctx.checkpoint_manager.mark_stage_incomplete("trimming")
+                    self.ctx.trimming_results = None
+                    # Fall through and re-run the stage below
                 else:
                     self.ctx.logger.info(f"Trimming already completed with {self.ctx.trimming_tool}, skipping")
-                return True
+                    return True
             else:
                 self.ctx.logger.warning(
                     f"Trimming stage completed with {completed_tool}, but {self.ctx.trimming_tool} requested. Will re-run with {self.ctx.trimming_tool}"

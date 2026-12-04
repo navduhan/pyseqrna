@@ -40,9 +40,11 @@ import psutil
 import sys
 
 try:
+    from pyseqrna.__version__ import __email__ as PYSEQRNA_EMAIL
     from pyseqrna.__version__ import __version__ as PYSEQRNA_VERSION
 except Exception:
     PYSEQRNA_VERSION = "unknown"
+    PYSEQRNA_EMAIL = "unknown"
 
 
 class LogManager:
@@ -298,7 +300,7 @@ class LogManager:
                 "\n"
                 "           ----------------------------------------------------------                 \n"
                 f"                                PySeqRNA {PYSEQRNA_VERSION}                                          \n"
-                "                Written by Naveen Duhan (naveen.duhan@outlook.com),                   \n"
+                f"                Written by Naveen Duhan ({PYSEQRNA_EMAIL}),                   \n"
                 "               Kaundal Bioinformatics Lab, Utah State University,                     \n"
                 "            Released under the terms of GNU General Public License v3                 \n"
                 "           -----------------------------------------------------------                \n"

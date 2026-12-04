@@ -30,5 +30,5 @@ From: condaforge/miniforge3:latest
 
 %labels
     Author Naveen Duhan
-    Version 1.1.0
+    Version 1.0.0
     Description pySeqRNA Singularity Container

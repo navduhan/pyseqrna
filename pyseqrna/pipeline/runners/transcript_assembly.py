@@ -52,7 +52,9 @@ class TranscriptAssemblyRunner:
                     completed_tool,
                     self.ctx.transcript_assembler,
                 )
-                user_choice = self.ctx._ask_user_rerun_stage("transcript_assembly", completed_tool)
+                user_choice = self.ctx._ask_user_rerun_stage(
+                    "transcript_assembly", f"{completed_tool} (different tool)", settings_changed=True
+                )
                 if user_choice is None:
                     return False
                 if user_choice is False:

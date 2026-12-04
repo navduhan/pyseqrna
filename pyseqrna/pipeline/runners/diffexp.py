@@ -65,7 +65,27 @@ class DifferentialExpressionRunner:
                     and stage_metadata.get("diffexp_dispersion") == self.ctx.diffexp_dispersion
                     and stage_metadata.get("diffexp_test") == self.ctx.diffexp_test
                 )
-            tool_matches = completed_tool == self.ctx.diffexp_tool and component_matches
+            # Thresholds and subsetting change the filtered DEG tables, so they are part of the
+            # settings fingerprint too. Keys missing from older checkpoints are not compared.
+            requested_settings = {
+                "fdr_threshold": self.ctx.fdr_threshold,
+                "log2fc_threshold": self.ctx.log2fc_threshold,
+                "pvalue_threshold": self.ctx.pvalue_threshold,
+                "subset": self.ctx.subset,
+            }
+            stored_settings = stage_metadata or {}
+
+            def _setting_matches(stored, requested) -> bool:
+                if isinstance(requested, float) and isinstance(stored, (int, float)):
+                    return abs(float(stored) - requested) < 1e-12
+                return stored == requested
+
+            threshold_matches = all(
+                _setting_matches(stored_settings[key], value)
+                for key, value in requested_settings.items()
+                if stored_settings.get(key) is not None
+            )
+            tool_matches = completed_tool == self.ctx.diffexp_tool and component_matches and threshold_matches
 
             if tool_matches:
                 # Ask user if they want to re-run or skip
@@ -94,7 +114,9 @@ class DifferentialExpressionRunner:
                 mismatch_info = f"Tool/settings mismatch: {completed_tool} vs {self.ctx.diffexp_tool}"
 
                 self.ctx.logger.warning(f"Differential expression stage completed with different settings: {mismatch_info}")
-                user_choice = self.ctx._ask_user_rerun_stage("differential", f"{completed_tool} (different settings)")
+                user_choice = self.ctx._ask_user_rerun_stage(
+                    "differential", f"{completed_tool} (different settings)", settings_changed=True
+                )
 
                 if user_choice is None:  # User cancelled
                     return False
@@ -258,6 +280,8 @@ class DifferentialExpressionRunner:
                 "comparisons": len(actual_combinations),
                 "fdr_threshold": self.ctx.fdr_threshold,
                 "log2fc_threshold": self.ctx.log2fc_threshold,
+                "pvalue_threshold": self.ctx.pvalue_threshold,
+                "subset": self.ctx.subset,
                 "summary_stats": self.ctx._convert_numpy_for_json(results.get("summary", {})) if results else {},
                 "mmg_summary_stats": self.ctx._convert_numpy_for_json(mmg_results.get("summary", {})) if mmg_results else {},
             }
