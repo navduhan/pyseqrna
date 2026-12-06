@@ -26,7 +26,7 @@ Classes / Functions / Exceptions:
     - PreProcessingRunner: Coordinates preprocessing steps including raw quality control, trimming, and post-trimming quality control.
 
 :Created: May 20, 2021
-:Updated: May 12, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -38,7 +38,15 @@ from ...modules.trimming import create_trimmer, get_available_trimmers
 
 
 class PreProcessingRunner:
+    """Coordinate raw FastQC, adapter/quality trimming, trimming stats, and post-trim FastQC."""
+
     def __init__(self, pipeline_context):
+        """
+        Initialize the preprocessing runner with a pipeline context.
+
+        Args:
+            pipeline_context: Active ``Pipeline`` context instance.
+        """
         self.ctx = pipeline_context
 
     def run_quality_control(self) -> bool:
@@ -218,14 +226,20 @@ class PreProcessingRunner:
                 self.ctx.logger.error("Trimmed read files not found. Cannot run post-trimming quality control.")
                 return False
 
+            normalized_trimmed_samples = {
+                sample: list(paths) if isinstance(paths, (list, tuple)) else [paths]
+                for sample, paths in self.ctx.trimming_results.items()
+                if paths
+            }
+
             quality_threads, quality_slurm_config = self.ctx._get_sample_parallel_resources(
-                f"{self.ctx.quality_tool}_trim", len(self.ctx.trimming_results)
+                f"{self.ctx.quality_tool}_trim", len(normalized_trimmed_samples)
             )
 
             # Create quality control module for trimmed reads
             quality_module_trim = create_quality_control(
                 tool_name=self.ctx.quality_tool,
-                sample_dict=self.ctx.trimming_results,
+                sample_dict=normalized_trimmed_samples,
                 out_dir=str(self.ctx.output_dir),
                 param_dir=self.ctx.param_dir,
                 paired=self.ctx._detect_paired_end_data(),  # Auto-detect paired-end
@@ -435,3 +449,6 @@ class PreProcessingRunner:
         except Exception as e:
             self.ctx.logger.error(f"{self.ctx.trimming_tool} trimming failed: {e}")
             return False
+
+
+__author__ = "Naveen Duhan"

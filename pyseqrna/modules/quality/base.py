@@ -29,7 +29,7 @@ Classes / Functions / Exceptions:
     - QualityControl: Abstract base class outlining standard quality control, execution, and validation interfaces.
 
 :Created: May 20, 2021
-:Updated: January 12, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -153,9 +153,10 @@ class QualityControl(ABC):
         # Store dry run manager
         self.dry_run_manager = dry_run_manager
 
-        # Validate sample dictionary
-        self._validate_sample_dict(sample_dict)
-        self.sample_dict = sample_dict
+        # Normalize and validate sample dictionary (accepting list, tuple, or string read paths)
+        normalized_samples = self._normalize_sample_dict(sample_dict)
+        self._validate_sample_dict(normalized_samples)
+        self.sample_dict = normalized_samples
 
         # Set up output directory. Absolute paths are valid because users often
         # run standalone modules from a project directory but write elsewhere.
@@ -267,6 +268,39 @@ class QualityControl(ABC):
 
         # No thread setting found
         return None
+
+    def _normalize_sample_dict(self, sample_dict: Any) -> Dict[str, List[str]]:
+        """
+        Normalize sample read entries from ``list``, ``tuple``, or ``str`` into ``List[str]``.
+
+        Trimming modules return paired-end paths as ``(r1, r2)`` tuples and single-end paths
+        as ``str``, whereas checkpoint reloads yield ``[r1, r2]`` lists.
+
+        Args:
+            sample_dict: Raw mapping of sample IDs to read file path(s) or sample metadata.
+
+        Returns:
+            Dict[str, List[str]]: Normalized mapping where every sample maps to a ``list``.
+
+        Raises:
+            ValueError: If ``sample_dict`` is empty, not a ``dict``, or contains unsupported entry types.
+        """
+        if not sample_dict:
+            raise ValueError("sample_dict cannot be empty")
+        if not isinstance(sample_dict, dict):
+            raise ValueError("sample_dict must be a dictionary")
+
+        normalized: Dict[str, List[str]] = {}
+        for sample, reads in sample_dict.items():
+            if isinstance(reads, list):
+                normalized[sample] = reads
+            elif isinstance(reads, tuple):
+                normalized[sample] = list(reads)
+            elif isinstance(reads, str):
+                normalized[sample] = [reads] if reads else []
+            else:
+                raise ValueError(f"Sample {sample} reads must be a list")
+        return normalized
 
     def _validate_sample_dict(self, sample_dict: Dict[str, List[str]]) -> None:
         """
@@ -516,17 +550,23 @@ class QualityControl(ABC):
                 self.logger.debug(f"List format detected for {sample_name}")
 
                 if self.paired:
-                    # For paired-end data, check sample format
+                    # For paired-end data, support both expanded [sample_id, group, R1, R2]
+                    # and direct [R1, R2] lists produced by trimming modules/checkpoints
                     if len(sample_info) >= 4:
-                        # This is the expanded format: [sample_id, group, fastq_path_R1, fastq_path_R2]
                         self.logger.debug(f"Expanded paired-end format detected for {sample_name}")
                         reads = [
                             sample_info[2],
                             sample_info[3],
-                        ]  # Extract R1 and R2 paths
+                        ]
+                    elif len(sample_info) >= 2:
+                        self.logger.debug(f"Direct paired-end format detected for {sample_name}")
+                        reads = [
+                            sample_info[0],
+                            sample_info[1],
+                        ]
                     else:
                         self.logger.warning(
-                            f"Paired mode requires 2 read files (at positions 2 and 3), but only {len(sample_info)} "
+                            f"Paired mode requires 2 read files, but only {len(sample_info)} "
                             f"elements provided for {sample_name}, skipping"
                         )
                         continue
@@ -675,3 +715,6 @@ class QualityControl(ABC):
             self.logger.warning(f"Invalid arguments found: {', '.join(invalid_args)}")
 
         return [arg for arg in args if (arg.split()[0] if " " in arg else arg) not in invalid_args]
+
+
+__author__ = "Naveen Duhan"
