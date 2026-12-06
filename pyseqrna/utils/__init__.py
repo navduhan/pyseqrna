@@ -1,11 +1,35 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA Utilities Package
 
-Lazy-loaded utility exports for the PySeqRNA package.
+This package provides core utility modules for the PySeqRNA package with lazy
+PEP 562 attribute resolution.
+
+Features:
+    - LogManager: Logging management with colored output and file logging
+    - CommandExecutor: Command execution management locally or on SLURM
+    - FileManager: Comprehensive file and directory operations
+    - InputProcessor: Input file processing and sample information
+    - ResourceManager: System resource allocation and management
+    - ConfigManager: Robust configuration management and validation
+    - ParameterManager: Tool-specific parameter validation and loading
+    - CheckpointManager: Pipeline stage execution checkpoints and state tracking
+    - DryRunManager: Simulation and validation of pipeline operations
+    - SupportedSpecies: Supported organisms information and cross-database resolution
+    - PipelineConfig: Structured typed configuration sections for pipeline runs
+
+:Created: May 20, 2021
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from importlib import import_module
 from typing import Any
+
+__author__ = "Naveen Duhan"
 
 __all__ = [
     "LogManager",

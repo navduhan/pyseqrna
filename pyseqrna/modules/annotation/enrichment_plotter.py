@@ -2,11 +2,36 @@
 # -*- coding: utf-8 -*-
 
 """
-Publication-Grade Visualization Utilities for GO, KEGG, and GSEA Enrichment
+Publication-Grade Visualization Utilities for Functional Enrichment
 
-Provides unified, colorblind-safe, vector-exportable (PNG + PDF) plotting routines
-for Over-Representation Analysis (ORA), multi-ontology summaries, directional
-Up-vs-Down pathway comparisons, and Preranked GSEA Normalized Enrichment Scores.
+This module provides unified, colorblind-safe, vector-exportable (PNG + PDF) plotting
+routines for Over-Representation Analysis (ORA), multi-ontology GO summaries, directional
+Up-vs-Down DEG comparisons, and Preranked GSEA Normalized Enrichment Score (NES) charts.
+
+Features:
+    - Horizontal barplots and GeneRatio dotplots with calibrated colorbars and bubble-size legends
+    - Combined multi-ontology (BP, MF, CC) plots using the colorblind-safe Okabe-Ito palette
+    - Side-by-side directional Up-regulated vs Down-regulated enrichment dotplots
+    - Diverging Preranked GSEA Normalized Enrichment Score (NES) bar charts
+    - Automatic dual export to 300 DPI PNG and TrueType-embedded (fonttype 42) vector PDF
+
+Configuration:
+    Configured via ``EnrichmentPlotterBase(logger, dryrun=False)`` and per-plot arguments
+    controlling row counts, color metrics (``logFDR``, ``logPvalues``, ``FDR``, ``Pvalues``),
+    size metrics, titles, and output file paths.
+
+Dependencies:
+    - numpy
+    - pandas
+    - matplotlib
+
+Classes / Functions / Exceptions:
+    - EnrichmentPlotterBase: Base plotting engine inherited by GO, KEGG, and Xref plotters.
+
+:Created: December 5, 2026
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -38,11 +63,24 @@ PUBLICATION_RC = {
 
 
 class EnrichmentPlotterBase:
-    """Shared publication-ready plotting engine for GO and KEGG enrichment."""
+    """
+    Shared publication-ready plotting engine for GO, KEGG, Reactome, InterPro, and Anatomy enrichment.
+
+    Attributes:
+        logger: Logger instance for recording plot operations and dry-run messages.
+        dryrun (bool): If True, logs planned output paths without rendering files.
+    """
 
     ALLOWED_COLOR_METRICS = {"logPvalues", "FDR", "logFDR", "Pvalues"}
 
     def __init__(self, logger, dryrun: bool = False):
+        """
+        Initialize the base enrichment plotter.
+
+        Args:
+            logger: Logger instance for tracking operations.
+            dryrun: Whether to run in dry-run simulation mode.
+        """
         self.logger = logger
         self.dryrun = dryrun
 
@@ -234,6 +272,7 @@ class EnrichmentPlotterBase:
         title: Optional[str] = None,
         ylabel: str = "Description",
     ) -> Optional[str]:
+        """Render and save a publication-grade horizontal barplot (PNG + vector PDF)."""
         if color_by not in self.ALLOWED_COLOR_METRICS:
             raise ValueError(f"Invalid value for colorBy '{color_by}'. Use one of {sorted(self.ALLOWED_COLOR_METRICS)}.")
 
@@ -291,6 +330,7 @@ class EnrichmentPlotterBase:
         title: Optional[str] = None,
         ylabel: str = "Description",
     ) -> Optional[str]:
+        """Render and save a publication-grade GeneRatio dotplot (PNG + vector PDF)."""
         if color_by not in self.ALLOWED_COLOR_METRICS:
             raise ValueError(f"Invalid value for colorBy '{color_by}'. Use one of {sorted(self.ALLOWED_COLOR_METRICS)}.")
 
@@ -367,6 +407,7 @@ class EnrichmentPlotterBase:
         color_by: str = "logPvalues",
         size_by: str = "Counts",
     ) -> Optional[str]:
+        """Render a combined BP/MF/CC ontology barplot or dotplot using Okabe-Ito colors."""
         if self.dryrun:
             self.logger.info(f"DRYRUN: Would save combined {kind} to {output_png}")
             return None
@@ -593,3 +634,6 @@ class EnrichmentPlotterBase:
 
         self.logger.info(f"Saved GSEA NES plot to {output_png}")
         return output_png
+
+
+__author__ = "Naveen Duhan"

@@ -127,14 +127,22 @@ class Pipeline:
         source: str = "ENSEMBL",
         taxid: Optional[str] = None,
         kegg_species: Optional[str] = None,
+        ensembl_assembly: Optional[str] = None,
+        ensembl_version: str = "default",
+        xref_file: Optional[str] = None,
         add_gene_names: bool = True,
         gene_ontology: bool = False,
         kegg_pathway: bool = False,
+        reactome_pathway: bool = False,
+        interpro_domains: bool = False,
+        anatomy_ontology: bool = False,
         skip_functional_annotation: bool = False,
         go_pvalue_threshold: float = 0.05,
         kegg_pvalue_threshold: float = 0.05,
         go_fdr_threshold: float = 0.05,
         kegg_fdr_threshold: float = 0.05,
+        go_evidence: str = "all",
+        go_test_method: str = "hypergeom",
         enrichment_direction: str = "both",
         run_gsea: bool = False,
         go_simplify: Optional[float] = None,
@@ -357,9 +365,15 @@ class Pipeline:
         self.source = source
         self.taxid = taxid
         self.kegg_species = kegg_species
+        self.ensembl_assembly = ensembl_assembly
+        self.ensembl_version = str(ensembl_version or "default").strip()
+        self.xref_file = xref_file
         self.add_gene_names = add_gene_names
         self.gene_ontology = gene_ontology
         self.kegg_pathway = kegg_pathway
+        self.reactome_pathway = bool(reactome_pathway)
+        self.interpro_domains = bool(interpro_domains)
+        self.anatomy_ontology = bool(anatomy_ontology)
         self.skip_functional_annotation = skip_functional_annotation
 
         # Differential expression & functional enrichment parameters
@@ -367,6 +381,8 @@ class Pipeline:
         self.kegg_pvalue_threshold = kegg_pvalue_threshold
         self.go_fdr_threshold = go_fdr_threshold
         self.kegg_fdr_threshold = kegg_fdr_threshold
+        self.go_evidence = str(go_evidence or "all").lower()
+        self.go_test_method = str(go_test_method or "hypergeom").lower()
         self.enrichment_direction = str(enrichment_direction or "both").lower()
         self.run_gsea = bool(run_gsea)
         self.go_simplify = go_simplify

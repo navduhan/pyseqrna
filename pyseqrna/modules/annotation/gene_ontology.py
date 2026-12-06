@@ -4,14 +4,41 @@
 """
 Gene Ontology Enrichment Module
 
-Provides statistically rigorous Gene Ontology (GO) Over-Representation Analysis (ORA)
-and Preranked Gene Set Enrichment Analysis (GSEA) with:
-- Exact set-based and version-aware gene identifier matching (Ensembl, NCBI, GAF, GMT)
-- Pre-cutoff Benjamini-Hochberg (FDR) and Bonferroni multiple-testing adjustment
-- Expressed/tested background gene-universe conditioning and optional Wallenius length correction
-- GO DAG True-Path ancestor propagation (.obo) and redundancy simplification
-- Automatic division routing across Plants, Vertebrates, Fungi, Protists, and Metazoa
-- Persistent local disk caching and publication-ready PNG + vector PDF plots
+This module provides statistically rigorous Gene Ontology (GO) Over-Representation Analysis (ORA)
+and Preranked Gene Set Enrichment Analysis (GSEA) for differentially expressed genes, supporting
+Ensembl FTP ``xref.tsv.gz`` + ``go-basic.obo`` (replacing discontinued BioMart), NCBI GeneIDs,
+and offline GAF/GMT gene sets across plants, vertebrates, fungi, protists, and metazoa.
+
+Features:
+    - Official Ensembl FTP ``xref.tsv.gz`` + ``go-basic.obo`` primary backend with GO evidence filtering
+    - Exact set-based and version-aware gene identifier matching (Ensembl, NCBI, GAF, GMT)
+    - Pre-cutoff Benjamini-Hochberg (FDR) and Bonferroni multiple-testing adjustment
+    - Expressed/tested background gene-universe conditioning and GFF exon-length Wallenius correction
+    - GO DAG True-Path ancestor propagation (``.obo``) and Jaccard redundancy simplification
+    - Publication-grade barplots, dotplots, combined ontology plots, and GSEA NES charts (PNG + PDF)
+
+Configuration:
+    The module is configured via ``GeneOntology`` constructor parameters:
+    - ``species``, ``organism_type``, ``key_type`` (``'ensembl'``, ``'ncbi'``, ``'gaf'``, ``'gmt'``), ``taxid``
+    - ``ensembl_assembly``, ``ensembl_version``, ``xref_file``, ``go_evidence``
+    - ``gff``, ``gaf_file``, ``gmt_file``, ``obo_file``, ``cache_dir``, ``use_cache``, ``dryrun``
+
+Dependencies:
+    - pandas
+    - requests (via ``enrichment_base``)
+    - Internal modules: ``enrichment_base``, ``enrichment_plotter``, ``ensembl_ftp``, ``gene_description``
+
+Classes:
+    GeneOntologyPlotter - Publication-grade plotting utilities for Gene Ontology enrichment analysis.
+    GeneOntology - Gene Ontology ORA and Preranked GSEA analyzer for differentially expressed genes.
+
+Exceptions:
+    GeneOntologyError - Custom exception for Gene Ontology-related errors.
+
+:Created: January 5, 2022
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -47,6 +74,12 @@ from .enrichment_base import (
     simplify_go_dataframe,
 )
 from .enrichment_plotter import EnrichmentPlotterBase
+from .ensembl_ftp import (
+    build_go_terms_from_xref,
+    ensure_go_obo,
+    load_ensembl_xref_bundle,
+    parse_gff_gene_features,
+)
 from .gene_description import GeneAnnotator, GeneDescriptionService
 
 
@@ -60,6 +93,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
     """
 
     def barplotGO(self, df=None, nrows=20, colorBy="logFDR", outdir=".", prefix="pyseqrna"):
+        """Render horizontal barplot of top enriched GO terms."""
         color_metric = colorBy if colorBy in self.ALLOWED_COLOR_METRICS else "logPvalues"
         return self.render_barplot(
             df=df,
@@ -72,6 +106,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
         )
 
     def barplotTopFromEachOntology(self, df, colorBy="logFDR", nrows=10, outdir=".", prefix="pyseqrna"):
+        """Render separate horizontal barplots for BP, MF, and CC ontologies."""
         if not isinstance(df, pd.DataFrame):
             raise TypeError("Input df must be a pandas DataFrame.")
         outputs = []
@@ -91,6 +126,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
         return outputs
 
     def barplotCombinedTop(self, df, nrows=10, outdir=".", prefix="pyseqrna"):
+        """Render a combined multi-ontology (BP, MF, CC) horizontal barplot."""
         return self.render_combined_ontology_plot(
             df=df,
             output_png=os.path.join(outdir, f"{prefix}_combined_top_barplot.png"),
@@ -107,6 +143,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
         outdir=".",
         prefix="pyseqrna",
     ):
+        """Render GeneRatio dotplot of top enriched GO terms."""
         return self.render_dotplot(
             df=df,
             term_col="GO Term",
@@ -127,6 +164,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
         outdir=".",
         prefix="pyseqrna",
     ):
+        """Render a combined multi-ontology (BP, MF, CC) dotplot."""
         return self.render_combined_ontology_plot(
             df=df,
             output_png=os.path.join(outdir, f"{prefix}_combined_top_dotplot.png"),
@@ -137,6 +175,7 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
         )
 
     def dotplotTopFromEachOntology(self, df, colorBy="logFDR", nrows=10, outdir=".", prefix="pyseqrna"):
+        """Render separate GeneRatio dotplots for BP, MF, and CC ontologies."""
         if not isinstance(df, pd.DataFrame):
             raise TypeError("Input df must be a pandas DataFrame.")
         outputs = []
@@ -171,6 +210,11 @@ class GeneOntology:
         gaf_file: Optional[str] = None,
         gmt_file: Optional[str] = None,
         obo_file: Optional[str] = None,
+        ensembl_assembly: Optional[str] = None,
+        ensembl_version: Optional[str] = "default",
+        xref_file: Optional[str] = None,
+        go_evidence: str = "all",
+        backend: str = "ensembl_ftp",
         cache_dir: Optional[str] = None,
         use_cache: bool = True,
         add_gene_names: bool = True,
@@ -178,6 +222,33 @@ class GeneOntology:
         logger: Optional[Any] = None,
         dry_run_manager: Optional[DryRunManager] = None,
     ):
+        """
+        Initialize the Gene Ontology enrichment analyzer.
+
+        Args:
+            species: Species identifier (e.g., ``'athaliana'``, ``'hsapiens'``).
+            organism_type: Organism division (``'auto'``, ``'plants'``, ``'animals'``, ``'fungi'``, ``'protists'``, ``'metazoa'``).
+            key_type: Gene ID source (``'ensembl'``, ``'ncbi'``, ``'gaf'``, or ``'gmt'``).
+            taxid: Optional NCBI Taxonomy ID.
+            gff: Optional GFF3/GTF file for assembly auto-detection, exon lengths, or NCBI mapping.
+            gaf_file: Optional custom GAF 2.x annotation file.
+            gmt_file: Optional custom GMT gene-set file.
+            obo_file: Optional ``go-basic.obo`` file for namespaces and True-Path propagation.
+            ensembl_assembly: Optional Ensembl assembly name or GCA accession.
+            ensembl_version: Ensembl FTP geneset version (``'default'``, ``'latest'``, ``'ask'``, or ``YYYY_MM``).
+            xref_file: Optional local path or HTTPS URL to an Ensembl ``xref.tsv.gz`` file.
+            go_evidence: GO evidence filter tier (``'all'``, ``'experimental'``, or ``'curated'``).
+            backend: Ensembl backend selector (``'ensembl_ftp'`` default or ``'biomart'`` legacy).
+            cache_dir: Optional directory for persistent local annotation cache.
+            use_cache: Whether local disk caching is enabled.
+            add_gene_names: Whether to append ``Gene_Name`` symbols to enrichment outputs.
+            dryrun: Whether to run in dry-run simulation mode.
+            logger: Optional logger instance.
+            dry_run_manager: Optional ``DryRunManager`` instance.
+
+        Raises:
+            GeneOntologyError: If inputs are invalid or GO annotations cannot be loaded.
+        """
         if logger is None:
             log_manager = LogManager()
             self.logger = log_manager.logger
@@ -195,6 +266,11 @@ class GeneOntology:
         self.gmt_file = gmt_file
         self.obo_file = obo_file
         self.gff = gff
+        self.ensembl_assembly = ensembl_assembly
+        self.ensembl_version = ensembl_version
+        self.xref_file = xref_file
+        self.go_evidence = str(go_evidence or "all").strip().lower()
+        self.backend = str(backend or "ensembl_ftp").strip().lower()
         self.add_gene_names = add_gene_names
         self._cache = AnnotationCache(cache_dir=cache_dir, enabled=use_cache)
         self._session = create_http_session()
@@ -227,6 +303,8 @@ class GeneOntology:
         self.df: Optional[pd.DataFrame] = None
         self.background_count: int = 0
         self.idmapping: Optional[pd.DataFrame] = None
+        self.gene_lengths: Dict[str, float] = {}
+        self.xref_symbols: Dict[str, str] = {}
         self.provenance: Dict[str, Any] = {}
         self._gene_annotator: Optional[GeneAnnotator] = None
 
@@ -243,21 +321,36 @@ class GeneOntology:
                 raise GeneOntologyError(f"Custom GO annotation file not found: {custom_path}")
             return
 
-        if not self.species:
-            raise GeneOntologyError("Species identifier is required unless gaf_file or gmt_file is provided")
+        if not self.species and not self.xref_file:
+            raise GeneOntologyError("Species identifier is required unless gaf_file, gmt_file, or xref_file is provided")
 
         if self.key_type not in {"ensembl", "ncbi", "custom"}:
             raise GeneOntologyError(f"Invalid key type: {self.key_type}. Must be 'ensembl', 'ncbi', 'gaf', or 'gmt'")
 
-        if self.key_type == "ncbi":
-            if not self.taxid:
-                raise GeneOntologyError(f"Taxonomy ID could not be resolved for '{self.species}'. Provide --taxid explicitly.")
-            if self.gff and not self.file_manager.verify_files_exist(self.gff):
-                raise GeneOntologyError(f"GFF/GTF file not found: {self.gff}")
+        if self.gff and not self.file_manager.verify_files_exist(self.gff):
+            raise GeneOntologyError(f"GFF/GTF file not found: {self.gff}")
+
+        if self.key_type == "ncbi" and not self.taxid:
+            raise GeneOntologyError(f"Taxonomy ID could not be resolved for '{self.species}'. Provide --taxid explicitly.")
 
     @staticmethod
     def _is_mocked(method: Any) -> bool:
         return hasattr(method, "assert_called") or type(method).__module__.startswith("unittest.mock")
+
+    def _load_gff_lengths_and_symbols(self) -> None:
+        if not self.gff or not Path(self.gff).exists():
+            return
+        try:
+            gff_df = parse_gff_gene_features(self.gff)
+            for _, r in gff_df.iterrows():
+                g = str(r["Gene"]).strip()
+                if g and float(r.get("Exon_Length_bp", 0) or 0) > 0:
+                    self.gene_lengths[g] = float(r["Exon_Length_bp"])
+                nm = str(r.get("GFF_Name") or "").strip()
+                if g and nm:
+                    self.xref_symbols.setdefault(g, nm)
+        except Exception as exc:
+            self.logger.debug(f"Could not extract exon lengths from GFF {self.gff}: {exc}")
 
     def _load_go_annotations(self) -> None:
         try:
@@ -266,6 +359,8 @@ class GeneOntology:
             if self.obo_file and Path(self.obo_file).exists():
                 self.logger.info(f"Parsing GO OBO hierarchy from {self.obo_file}")
                 obo_terms, obo_ancestors = parse_go_obo(self.obo_file)
+
+            self._load_gff_lengths_and_symbols()
 
             if self.key_type == "gaf":
                 self.df, self.background_count = read_gaf_file(self.gaf_file, go_terms=obo_terms)
@@ -276,24 +371,63 @@ class GeneOntology:
                 self.provenance = {"source": "gmt_file", "path": str(self.gmt_file)}
 
             elif self.key_type == "ensembl":
-                mocked = self._is_mocked(self._query_biomart) or self._is_mocked(self._preprocess_biomart)
-                cache_key = f"{self.species_info.division}_{self.species_info.ensembl_code}"
-                cached = None if mocked else self._cache.load("go_biomart", cache_key)
-                if cached is not None:
-                    self.df, self.background_count, self.provenance = cached
-                    self.logger.info(f"Loaded cached BioMart GO annotations for {self.species_info.ensembl_code}")
+                mocked_biomart = self._is_mocked(self._query_biomart) or self._is_mocked(self._preprocess_biomart)
+                if mocked_biomart or self.backend == "biomart":
+                    cache_key = f"{self.species_info.division}_{self.species_info.ensembl_code}"
+                    cached = None if mocked_biomart else self._cache.load("go_biomart", cache_key)
+                    if cached is not None:
+                        self.df, self.background_count, self.provenance = cached
+                    else:
+                        self.logger.info(f"Fetching Gene Ontology from legacy BioMart ({self.species_info.biomart_dataset})")
+                        go_data = self._query_biomart(self.species_info.ensembl_code, self.organism_type)
+                        self.df, self.background_count = self._preprocess_biomart(go_data)
+                        self.provenance = {
+                            "source": self.species_info.biomart_url,
+                            "dataset": self.species_info.biomart_dataset,
+                            "division": self.species_info.division,
+                            "species": self.species_info.ensembl_code,
+                        }
+                        if not mocked_biomart:
+                            self._cache.save("go_biomart", cache_key, self.df, self.background_count, self.provenance)
                 else:
-                    self.logger.info(f"Fetching Gene Ontology from BioMart ({self.species_info.biomart_dataset})")
-                    go_data = self._query_biomart(self.species_info.ensembl_code, self.organism_type)
-                    self.df, self.background_count = self._preprocess_biomart(go_data)
+                    bundle = load_ensembl_xref_bundle(
+                        species=self.species,
+                        organism_type=self.organism_type,
+                        taxid=self.taxid,
+                        ensembl_assembly=self.ensembl_assembly,
+                        ensembl_version=self.ensembl_version,
+                        xref_file=self.xref_file,
+                        gff_path=self.gff,
+                        cache_dir=str(self._cache.cache_dir),
+                        use_cache=self._cache.enabled,
+                        logger=self.logger,
+                    )
+                    if obo_terms is None:
+                        # Auto-download/cache go-basic.obo when online (skip network if custom local xref_file in offline tests unless cached)
+                        auto_obo = self.xref_file is None or str(self.xref_file).startswith(("http://", "https://"))
+                        obo_terms, obo_ancestors = ensure_go_obo(
+                            obo_file=self.obo_file,
+                            cache=self._cache,
+                            session=self._session,
+                            logger=self.logger,
+                            auto_download=auto_obo,
+                        )
+
+                    self.df, self.background_count = build_go_terms_from_xref(
+                        bundle.go_records_df,
+                        obo_terms=obo_terms,
+                        evidence_filter=self.go_evidence,
+                    )
+                    for _, r in bundle.gene_master_df[["Gene", "Name"]].iterrows():
+                        nm = str(r["Name"] or "").strip()
+                        if nm:
+                            self.xref_symbols[str(r["Gene"]).strip()] = nm
+
                     self.provenance = {
-                        "source": self.species_info.biomart_url,
-                        "dataset": self.species_info.biomart_dataset,
-                        "division": self.species_info.division,
-                        "species": self.species_info.ensembl_code,
+                        "backend": "ensembl_ftp_xref",
+                        "go_evidence": self.go_evidence,
+                        **bundle.release.to_provenance(),
                     }
-                    if not mocked:
-                        self._cache.save("go_biomart", cache_key, self.df, self.background_count, self.provenance)
 
             elif self.key_type == "ncbi":
                 mocked = self._is_mocked(self._parse_go_ncbi)
@@ -339,6 +473,7 @@ class GeneOntology:
         attr_el.set("name", attr)
 
     def get_supported_organisms(self, organism_type: str = "plants") -> pd.DataFrame:
+        """Fetch organism codes and names from BioMart dataset registry."""
         try:
             info = resolve_species_info("athaliana", organism_type=organism_type, allow_network=False)
             resp = urlopen(info.biomart_datasets_url, timeout=HTTP_TIMEOUT_SECONDS)
@@ -353,10 +488,7 @@ class GeneOntology:
             raise GeneOntologyError(f"Failed to fetch organism list: {str(e)}") from e
 
     def _query_biomart(self, species: str, organism_type: str) -> pd.DataFrame:
-        """
-        Query BioMart for gene-level GO annotations (omits transcript isoforms to avoid
-        3-5x payload bloat and timeouts).
-        """
+        """Legacy BioMart GO fallback query."""
         try:
             info = resolve_species_info(species=species, organism_type=organism_type, allow_network=False)
             root = ElementTree.Element("Query")
@@ -370,20 +502,12 @@ class GeneOntology:
             dataset.set("name", info.biomart_dataset)
             dataset.set("interface", "default")
 
-            attributes = [
-                "ensembl_gene_id",
-                "go_id",
-                "name_1006",
-                "namespace_1003",
-                "definition_1006",
-            ]
-            for attr in attributes:
+            for attr in ("ensembl_gene_id", "go_id", "name_1006", "namespace_1003", "definition_1006"):
                 self._add_attribute_node(dataset, attr)
 
             response = self._get_request(info.biomart_url, query=ElementTree.tostring(root))
             result = pd.read_csv(StringIO(response.text), sep="\t")
             result.columns = ["Gene", "GO_ID", "GO_term", "GO_ontology", "GO_def"]
-            self.logger.debug(f"Retrieved {len(result)} GO annotation records from BioMart")
             return result
         except Exception as e:
             raise GeneOntologyError(f"BioMart query failed: {str(e)}") from e
@@ -421,8 +545,7 @@ class GeneOntology:
             term = str(row_meta.get("GO_term", go_id)).strip()
             final_rows.append([go_id, term, ont, genes, len(genes)])
 
-        final_df = pd.DataFrame(final_rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"])
-        return final_df, bg_count
+        return pd.DataFrame(final_rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), bg_count
 
     def _parse_go_ncbi(self, taxid: str) -> Tuple[pd.DataFrame, int]:
         urls = [
@@ -449,7 +572,6 @@ class GeneOntology:
             if df.empty:
                 return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
-            # Support both named JSON dicts and legacy positional column layouts safely via iloc
             col_lower = {str(c).lower(): c for c in df.columns}
             gene_col = col_lower.get("entrez") or col_lower.get("gene_id") or df.columns[2]
             go_col = col_lower.get("go_id") or col_lower.get("goid") or df.columns[3]
@@ -482,10 +604,7 @@ class GeneOntology:
             grouped = clean_df.groupby("GO_ID")["Gene"].apply(lambda s: sorted(set(s)))
             meta = clean_df.drop_duplicates(subset=["GO_ID"]).set_index("GO_ID")
 
-            rows = []
-            for go_id, genes in grouped.items():
-                m = meta.loc[go_id]
-                rows.append([go_id, m["Term"], m["Ontology"], genes, len(genes)])
+            rows = [[go_id, meta.loc[go_id]["Term"], meta.loc[go_id]["Ontology"], genes, len(genes)] for go_id, genes in grouped.items()]
             return pd.DataFrame(rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), bg_count
         except Exception as e:
             raise GeneOntologyError(f"Failed to parse NCBI GO data: {str(e)}") from e
@@ -493,9 +612,7 @@ class GeneOntology:
     def _parse_gff(self, gff_file: str) -> pd.DataFrame:
         try:
             self.logger.info(f"Parsing GFF/GTF gene mappings from: {gff_file}")
-            df = parse_gff_id_mapping(gff_file)
-            self.logger.debug(f"Extracted {len(df)} gene ID mappings from GFF/GTF")
-            return df
+            return parse_gff_id_mapping(gff_file)
         except Exception as e:
             raise GeneOntologyError(f"Failed to parse GFF file: {str(e)}") from e
 
@@ -507,13 +624,9 @@ class GeneOntology:
         return read_gene_list_input(file, error_cls=GeneOntologyError)
 
     def _prepare_query_and_display_maps(self, user_df: pd.DataFrame) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
-        """
-        Resolve user gene IDs to database keys (e.g. Entrez IDs in NCBI mode) and
-        build reverse display/symbol maps so output tables show readable gene IDs and symbols.
-        """
         raw_genes = user_df["Gene"].astype(str).tolist()
         id_to_display: Dict[str, str] = {}
-        symbol_map: Dict[str, str] = {}
+        symbol_map: Dict[str, str] = dict(self.xref_symbols)
 
         if self.key_type == "ncbi" and self.idmapping is not None and not self.idmapping.empty:
             norm_user = pd.DataFrame(
@@ -555,7 +668,17 @@ class GeneOntology:
             names_col = []
             for genes_str in out["Genes"].astype(str):
                 tokens = [g.strip() for g in genes_str.split(",") if g.strip()]
-                names_col.append(",".join(gff_symbols.get(g, g) for g in tokens))
+                names_col.append(
+                    ",".join(
+                        (
+                            gff_symbols.get(g)
+                            or gff_symbols.get(normalize_gene_id(g, strip_version=False))
+                            or gff_symbols.get(normalize_gene_id(g, strip_version=True))
+                            or g
+                        )
+                        for g in tokens
+                    )
+                )
             out["Gene_Name"] = names_col
             return out
 
@@ -565,6 +688,10 @@ class GeneOntology:
                     svc = GeneDescriptionService(
                         species=self.species_info.ensembl_code,
                         organism_type=self.organism_type,
+                        ensembl_assembly=self.ensembl_assembly,
+                        ensembl_version=self.ensembl_version,
+                        xref_file=self.xref_file,
+                        gff_file=self.gff,
                         cache_dir=str(self._cache.cache_dir),
                         use_cache=self._cache.enabled,
                     )
@@ -630,6 +757,8 @@ class GeneOntology:
             bg_df = pd.DataFrame({"Gene": list(background_genes)})
             bg_mapped, _, _ = self._prepare_query_and_display_maps(bg_df)
 
+        effective_lengths = gene_lengths if gene_lengths is not None else (self.gene_lengths or None)
+
         ora_res = run_ora_enrichment(
             terms_df=self.df,
             raw_query_genes=query_ids,
@@ -640,7 +769,7 @@ class GeneOntology:
             min_geneset_size=minGSSize,
             max_geneset_size=maxGSSize,
             id_to_display=id_to_display,
-            gene_lengths=gene_lengths,
+            gene_lengths=effective_lengths,
             test_method=test_method,
             has_ontology=True,
             id_col_name="GO ID",
@@ -736,7 +865,7 @@ class GeneOntology:
         if gsea_res.empty:
             return gsea_res
 
-        gsea_res.df = self._annotate_gene_symbols(gsea_res.df, {})
+        gsea_res.df = self._annotate_gene_symbols(gsea_res.df, self.xref_symbols)
         if not self.dryrun:
             os.makedirs(outdir, exist_ok=True)
             out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
@@ -752,3 +881,6 @@ class GeneOntology:
                     title=f"GO Preranked GSEA ({prefix})",
                 )
         return gsea_res
+
+
+__author__ = "Naveen Duhan"

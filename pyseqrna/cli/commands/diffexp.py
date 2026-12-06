@@ -119,6 +119,11 @@ def run_diffexp_subcommand(args, pyseqrna_logger) -> int:
         diffexp_abundance=args.diffexp_abundance,
         diffexp_dispersion=args.diffexp_dispersion,
         diffexp_test=args.diffexp_test,
+        feature_file=getattr(args, "feature_file", None),
+        source=getattr(args, "source", "ENSEMBL"),
+        ensembl_assembly=getattr(args, "ensembl_assembly", None),
+        ensembl_version=getattr(args, "ensembl_version", "default"),
+        xref_file=getattr(args, "xref_file", None),
     )
 
     results = analyzer.run()

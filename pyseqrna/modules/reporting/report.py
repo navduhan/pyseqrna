@@ -244,9 +244,17 @@ COLUMN_GLOSSARY = {
     "GO ID": "Gene Ontology identifier.",
     "GO_Term": "Gene Ontology term description.",
     "GO Term": "Gene Ontology term description.",
-    "Pathway_ID": "KEGG pathway identifier.",
-    "Pathway ID": "KEGG pathway identifier.",
+    "Pathway_ID": "Pathway identifier (KEGG or Reactome).",
+    "Pathway ID": "Pathway identifier (KEGG or Reactome).",
+    "Domain_ID": "InterPro / Pfam protein domain identifier.",
+    "Ontology_ID": "Anatomical or structure ontology term identifier (e.g., PO, UBERON).",
     "Ontology": "Ontology category.",
+    "Biotype": "Gene biotype classification from GFF/GTF (e.g., protein_coding, lncRNA, miRNA).",
+    "Locus": "Genomic coordinates and strand (chr:start-end(strand)).",
+    "Exon_Length_bp": "Merged union exon length of the gene in base pairs.",
+    "Isoform_Count": "Number of annotated transcript isoforms for the gene.",
+    "Entrez_ID": "NCBI Entrez Gene identifier.",
+    "UniProt_SwissProt": "Reviewed UniProtKB/Swiss-Prot protein accession.",
     "GeneRatio": "Ratio of input genes annotated to the term.",
     "BgRatio": "Ratio of background genes annotated to the term.",
     "RichFactor": "Fraction of annotated background term genes present in the query DEG set (k/K).",
@@ -255,6 +263,9 @@ COLUMN_GLOSSARY = {
     "Genes": "Gene identifiers contributing to the result row.",
     "Gene_Name": "Human-readable gene symbols corresponding to the contributing genes.",
     "KEGG_URL": "Interactive KEGG Pathway Viewer URL highlighting query DEGs.",
+    "Reactome_URL": "Interactive Reactome / Plant Reactome Pathway Browser URL.",
+    "InterPro_URL": "EBI InterPro domain entry URL.",
+    "Ontology_URL": "Planteome / EMBL-EBI OLS ontology browser URL.",
     "SetSize": "Number of ranked genes belonging to the gene set in GSEA.",
     "ES": "Kolmogorov-Smirnov running-sum Enrichment Score in Preranked GSEA.",
     "NES": "Normalized Enrichment Score accounting for gene-set size in Preranked GSEA.",
@@ -292,6 +303,11 @@ FILE_PATTERNS = [
     ("fastqc", "FastQC quality report or output."),
     ("GO", "Gene Ontology enrichment result or plot."),
     ("KEGG", "KEGG pathway enrichment result or plot."),
+    ("Reactome", "Reactome / Plant Reactome pathway enrichment result or plot."),
+    ("InterPro", "InterPro protein domain enrichment result or plot."),
+    ("Anatomy", "Anatomy / Plant Structure Ontology enrichment result or plot."),
+    ("Gene_Master_Annotation", "Master cross-reference and GFF gene annotation table."),
+    ("DEG_Biotype", "DEG gene biotype distribution summary or plot."),
     ("Volcano", "Volcano plot."),
     ("MA", "MA plot."),
     ("Heatmap", "Heatmap plot."),
@@ -493,7 +509,10 @@ class ReportGenerator:
         """Render a DataFrame to an HTML table, turning validated KEGG_URL and GO ID values into safe links."""
         if df.empty:
             return df.to_html(index=False, classes="data-table", border=0)
-        has_special = any(c in df.columns for c in ("KEGG_URL", "GO ID", "GO_ID"))
+        has_special = any(
+            c in df.columns
+            for c in ("KEGG_URL", "Reactome_URL", "InterPro_URL", "Ontology_URL", "GO ID", "GO_ID")
+        )
         if not has_special:
             return df.to_html(index=False, classes="data-table", border=0)
 
@@ -507,6 +526,15 @@ class ReportGenerator:
                 if col == "KEGG_URL" and text.startswith("https://www.kegg.jp/"):
                     safe_url = html.escape(text, quote=True)
                     cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open KEGG Map ↗</a></td>')
+                elif col == "Reactome_URL" and text.startswith(("https://reactome.org/", "https://plantreactome.gramene.org/")):
+                    safe_url = html.escape(text, quote=True)
+                    cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open Reactome ↗</a></td>')
+                elif col == "InterPro_URL" and text.startswith("https://www.ebi.ac.uk/interpro/"):
+                    safe_url = html.escape(text, quote=True)
+                    cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open InterPro ↗</a></td>')
+                elif col == "Ontology_URL" and text.startswith(("https://browser.planteome.org/", "https://www.ebi.ac.uk/ols4/")):
+                    safe_url = html.escape(text, quote=True)
+                    cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open Ontology ↗</a></td>')
                 elif col in {"GO ID", "GO_ID"} and text.startswith("GO:") and text[3:].isdigit():
                     safe_go = html.escape(text, quote=True)
                     cells.append(

@@ -1,4 +1,17 @@
-"""Regression tests for command building, resume, run status, and plotting fixes."""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Regression Tests for Command Building, Checkpoints, Differential Expression, and Packaging
+
+Covers shell quoting, tool parameter propagation, checkpoint invalidation, exact
+differential-expression comparison matching, ``PipelineConfig`` roundtrips, and lazy imports.
+
+:Created: May 18, 2026
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
 
 import shlex
 from pathlib import Path
@@ -252,6 +265,7 @@ def test_volcano_highlights_genes_by_fdr(temp_outdir, monkeypatch):
 
 
 def test_deg_filter_exact_comparison_suffix_prevents_regex_collision():
+    """Ensure exact comparison suffix matching prevents prefix/regex collisions in DEGFilter."""
     from pyseqrna.modules.diffexp.deg_filter import DEGFilter
 
     wide = pd.DataFrame(
@@ -274,6 +288,7 @@ def test_deg_filter_exact_comparison_suffix_prevents_regex_collision():
 
 
 def test_base_diffexp_hyphenated_comparison_and_exact_sample_subsetting():
+    """Verify hyphenated condition parsing and exact sample subsetting in BaseDiffExp."""
     from pyseqrna.modules.diffexp.base import BaseDiffExp
 
     c1, c2 = BaseDiffExp.parse_comparison_groups("Mock-1h-Avr-1h", valid_conditions=["Mock-1h", "Avr-1h", "Avr-6h"])
@@ -294,6 +309,7 @@ def test_base_diffexp_hyphenated_comparison_and_exact_sample_subsetting():
 
 
 def test_pipeline_config_roundtrip_and_default_subset_alignment(tmp_path, monkeypatch):
+    """Verify PipelineConfig.from_namespace roundtrips cleanly into Pipeline.from_config."""
     from pyseqrna.utils.pipeline_config import PipelineConfig
 
     monkeypatch.setattr(
@@ -310,6 +326,7 @@ def test_pipeline_config_roundtrip_and_default_subset_alignment(tmp_path, monkey
 
 
 def test_top_level_package_import_is_lazy():
+    """Confirm top-level import of pyseqrna defers heavy pipeline and visualization imports."""
     import subprocess
     import sys
 

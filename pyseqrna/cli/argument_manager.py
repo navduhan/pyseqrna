@@ -198,6 +198,27 @@ class ArgumentManager:
             default=None,
             help="Optional 3/4-letter KEGG organism code, e.g. ath, hsa, mmu (auto-resolved for supported species)",
         )
+        species.add_argument(
+            "--ensembl-assembly",
+            type=str,
+            default=None,
+            help="Optional Ensembl assembly name or GCA accession (e.g., TAIR10, GRCh38.p14, GCA_000001735.1)",
+        )
+        species.add_argument(
+            "--ensembl-version",
+            type=str,
+            default="default",
+            help=(
+                "Ensembl FTP geneset version: 'default' (canonical reference), 'latest', 'ask' (interactive prompt), "
+                "or a specific YYYY_MM / provider/YYYY_MM release (e.g. 2010_09, 2024_12) [default: %(default)s]"
+            ),
+        )
+        species.add_argument(
+            "--xref-file",
+            type=str,
+            default=None,
+            help="Optional local path or HTTPS URL to an Ensembl xref.tsv.gz file for offline/custom runs",
+        )
 
     def _add_quality_control_arguments(self, parser):
         """Add quality control arguments to the parser."""
@@ -602,6 +623,36 @@ class ArgumentManager:
             action=argparse.BooleanOptionalAction,
             default=False,
             help="Enable KEGG pathway functional enrichment analysis [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--reactome-pathway",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Enable Reactome / Plant Reactome pathway enrichment from Ensembl xref [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--interpro-domains",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Enable InterPro / Pfam protein domain enrichment from Ensembl xref [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--anatomy-ontology",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Enable Anatomy / Plant Structure Ontology (PO:) enrichment from Ensembl xref [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--go-evidence",
+            choices=["all", "experimental", "curated"],
+            default="all",
+            help="Filter Ensembl GO annotations by evidence code tier ('all', 'experimental', or 'curated'/non-IEA) [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--go-test-method",
+            choices=["hypergeom", "wallenius"],
+            default="hypergeom",
+            help="GO ORA statistical test ('hypergeom' or 'wallenius' exon-length bias corrected) [default: %(default)s]",
         )
         functional.add_argument(
             "--go-pvalue-threshold",
@@ -1117,6 +1168,33 @@ class ArgumentManager:
             action="store_true",
             default=True,
             help="Add gene names and descriptions when species support is available [default: %(default)s]",
+        )
+        annotation.add_argument(
+            "--feature-file",
+            dest="feature_file",
+            default=None,
+            help="Optional GFF/GTF file to enrich DE tables with gene Biotype, Locus, Exon_Length, and DEG biotype plots",
+        )
+        annotation.add_argument(
+            "--source",
+            choices=["ENSEMBL", "NCBI"],
+            default="ENSEMBL",
+            help="Annotation source mode [default: %(default)s]",
+        )
+        annotation.add_argument(
+            "--ensembl-assembly",
+            default=None,
+            help="Optional Ensembl assembly name or GCA accession (e.g., TAIR10, GRCh38.p14)",
+        )
+        annotation.add_argument(
+            "--ensembl-version",
+            default="default",
+            help="Ensembl FTP version ('default', 'latest', 'ask', or YYYY_MM) [default: %(default)s]",
+        )
+        annotation.add_argument(
+            "--xref-file",
+            default=None,
+            help="Optional local path or HTTPS URL to an Ensembl xref.tsv.gz file",
         )
 
         runtime = parser.add_argument_group("Runtime")
@@ -1814,7 +1892,14 @@ class ArgumentManager:
         )
         inputs.add_argument("--taxid", default=None, help="Optional NCBI Taxonomy ID (auto-resolved for supported species)")
         inputs.add_argument("--kegg-species", default=None, help="Optional 3/4-letter KEGG organism code (e.g., ath, hsa)")
-        inputs.add_argument("--gff", default=None, help="Optional GFF/GTF file for NCBI GeneID mapping")
+        inputs.add_argument("--gff", default=None, help="Optional GFF/GTF file for assembly auto-detection, exon lengths, or NCBI mapping")
+        inputs.add_argument("--ensembl-assembly", default=None, help="Optional Ensembl assembly name or GCA accession")
+        inputs.add_argument(
+            "--ensembl-version",
+            default="default",
+            help="Ensembl FTP geneset version ('default', 'latest', 'ask', or YYYY_MM) [default: %(default)s]",
+        )
+        inputs.add_argument("--xref-file", default=None, help="Optional local path or HTTPS URL to an Ensembl xref.tsv.gz file")
         inputs.add_argument(
             "--background-file",
             default=None,
@@ -1837,6 +1922,36 @@ class ArgumentManager:
             action="store_true",
             default=False,
             help="Run KEGG pathway enrichment [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--reactome",
+            action="store_true",
+            default=False,
+            help="Run Reactome / Plant Reactome pathway enrichment [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--interpro",
+            action="store_true",
+            default=False,
+            help="Run InterPro / Pfam protein domain enrichment [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--anatomy",
+            action="store_true",
+            default=False,
+            help="Run Anatomy / Plant Structure Ontology (PO:) enrichment [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--go-evidence",
+            choices=["all", "experimental", "curated"],
+            default="all",
+            help="GO evidence-code filter tier [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--go-test-method",
+            choices=["hypergeom", "wallenius"],
+            default="hypergeom",
+            help="GO ORA test method ('hypergeom' or 'wallenius' exon-length corrected) [default: %(default)s]",
         )
         analysis.add_argument(
             "--outdir",
@@ -2289,11 +2404,19 @@ class ArgumentManager:
         """Validate annotation subcommand arguments."""
         if bool(args.gene_files) == bool(args.deg_dir):
             parser.error("Provide exactly one of --gene-files or --deg-dir.")
-        if not args.species and not args.gmt_file and not args.gaf_file:
-            parser.error("Provide --species or an offline custom --gmt-file / --gaf-file.")
-        if not args.go and not args.kegg:
+        if not args.species and not args.gmt_file and not args.gaf_file and not getattr(args, "xref_file", None):
+            parser.error("Provide --species, --xref-file, or an offline custom --gmt-file / --gaf-file.")
+        any_selected = any(
+            getattr(args, flag, False) for flag in ("go", "kegg", "reactome", "interpro", "anatomy")
+        )
+        if not any_selected:
             if args.gaf_file and not args.gmt_file:
                 args.go = True
+            elif getattr(args, "xref_file", None) and not args.species:
+                args.go = True
+                args.reactome = True
+                args.interpro = True
+                args.anatomy = True
             else:
                 args.go = True
                 args.kegg = True

@@ -197,6 +197,12 @@ class DifferentialExpressionRunner:
                 diffexp_abundance=self.ctx.diffexp_abundance,
                 diffexp_dispersion=self.ctx.diffexp_dispersion,
                 diffexp_test=self.ctx.diffexp_test,
+                feature_file=self.ctx.feature_file,
+                source=self.ctx.source,
+                ensembl_assembly=getattr(self.ctx, "ensembl_assembly", None),
+                ensembl_version=getattr(self.ctx, "ensembl_version", "default"),
+                xref_file=getattr(self.ctx, "xref_file", None),
+                annotation_cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
             )
 
             # Run differential expression

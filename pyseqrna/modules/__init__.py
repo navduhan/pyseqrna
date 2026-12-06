@@ -5,8 +5,28 @@
 PySeqRNA Modules Package
 ========================
 
-Lazy-loaded namespace for PySeqRNA analysis modules so CLI startup and
-lightweight subcommands do not pay the import cost of unused engines.
+This package contains all core analysis modules for PySeqRNA, lazily loaded via
+PEP 562 ``__getattr__`` so CLI startup and lightweight subcommands avoid importing
+unused engines:
+
+- alignment: Read alignment modules (STAR, HISAT2, Bowtie2, BWA, Minimap2)
+- annotation: Ensembl FTP xref, GFF/GTF, Gene Ontology, KEGG, Reactome, InterPro, and Anatomy modules
+- clustering: Sample similarity clustering modules
+- coexpression: Gene co-expression analysis modules
+- diffexp: Differential expression analysis modules (DESeq2, edgeR, PyDiffExpress)
+- multimapped_groups: Multimapped read groups analysis modules
+- normalization: Count normalization modules (RPKM, FPKM, TPM, CPM)
+- quality: Quality control and assessment modules
+- quantification: Feature counting and quantification modules
+- reporting: Comprehensive run report generation modules
+- transcript_assembly: Transcript assembly modules (StringTie)
+- trimming: Read trimming and preprocessing modules
+- visualization: Data visualization and plotting modules
+
+:Created: May 20, 2021
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from importlib import import_module

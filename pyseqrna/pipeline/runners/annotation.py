@@ -4,12 +4,37 @@
 """
 PySeqRNA Pipeline Annotation Runner
 
-Coordinates Gene Ontology (GO) and KEGG Pathway functional enrichment analyses:
-- Over-Representation Analysis (ORA) conditioned on the expressed/tested gene universe
-- Directional Up-regulated vs Down-regulated ORA + side-by-side comparison dotplots
-- Optional Preranked Gene Set Enrichment Analysis (GSEA) from full DE statistics
-- Optional enrichment across Co-expression gene clusters and Multimapped Gene Groups (MMGs)
-- Custom offline GMT / GAF / OBO support, consolidated summary workbooks, and provenance logging
+This module coordinates functional annotation stages—Gene Ontology (GO), KEGG Pathway,
+Reactome / Plant Reactome Pathway, InterPro Protein Domain, and Anatomy / Plant Structure
+Ontology (``PO:``) enrichment—across differential expression, co-expression, and multimapped
+gene-group (MMG) outputs.
+
+Features:
+    - Over-Representation Analysis (ORA) conditioned on the expressed/tested DE gene universe
+    - Directional Up-regulated vs Down-regulated ORA with side-by-side comparison dotplots
+    - Optional Preranked Gene Set Enrichment Analysis (GSEA) from full DE test statistics
+    - Optional enrichment across co-expression gene clusters and multimapped gene groups (MMGs)
+    - Ensembl FTP ``xref.tsv.gz``, assembly/version selection, GFF exon-length Wallenius GO test,
+      and offline GMT/GAF/OBO support with consolidated summary workbooks and checkpoint metadata
+
+Configuration:
+    Configured via ``Pipeline`` context properties (``species``, ``organism_type``, ``source``,
+    ``ensembl_assembly``, ``ensembl_version``, ``xref_file``, ``gene_ontology``, ``kegg_pathway``,
+    ``reactome_pathway``, ``interpro_domains``, ``anatomy_ontology``, ``go_evidence``,
+    ``go_test_method``, ``enrichment_direction``, ``run_gsea``, ``skip_functional_annotation``).
+
+Dependencies:
+    - numpy
+    - pandas
+    - Internal modules: ``pyseqrna.modules.annotation``
+
+Classes / Functions / Exceptions:
+    - AnnotationRunner: Coordinates GO, KEGG, Reactome, InterPro, and Anatomy enrichment stages.
+
+:Created: May 20, 2021
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -23,18 +48,37 @@ import pandas as pd
 from ...modules.annotation import (
     GeneOntologyPlotter,
     PathwayPlotter,
+    XrefEnrichmentPlotter,
     create_gene_ontology,
     create_pathway,
+    create_xref_enricher,
 )
 
 
 class AnnotationRunner:
+    """
+    Coordinates functional annotation stages (GO, KEGG, Reactome, InterPro, Anatomy)
+    within a PySeqRNA pipeline run.
+
+    Attributes:
+        ctx: Owning ``Pipeline`` context instance.
+    """
+
     def __init__(self, pipeline_context):
+        """
+        Initialize the annotation stage runner.
+
+        Args:
+            pipeline_context: Active ``Pipeline`` instance holding configuration and managers.
+        """
         self.ctx = pipeline_context
 
     def _has_annotation_source(self) -> bool:
         return bool(
-            getattr(self.ctx, "species", None) or getattr(self.ctx, "gmt_file", None) or getattr(self.ctx, "gaf_file", None)
+            getattr(self.ctx, "species", None)
+            or getattr(self.ctx, "xref_file", None)
+            or getattr(self.ctx, "gmt_file", None)
+            or getattr(self.ctx, "gaf_file", None)
         )
 
     def _load_de_universe_and_ranks(
@@ -144,6 +188,12 @@ class AnnotationRunner:
         return sorted(p for p in diff_genes_dir.glob("*_mmg.txt") if p.is_file() and p.stat().st_size > 0)
 
     def run_annotation(self) -> bool:
+        """
+        Execute all enabled functional enrichment stages (GO, KEGG, Reactome, InterPro, Anatomy).
+
+        Returns:
+            bool: True if all requested stages complete without error, False otherwise.
+        """
         if self.ctx.skip_functional_annotation:
             self.ctx.logger.info("Skipping functional annotation as requested")
             return True
@@ -156,12 +206,16 @@ class AnnotationRunner:
             )
             return True
 
-        if not self.ctx.gene_ontology and not self.ctx.kegg_pathway:
+        any_enabled = any(
+            getattr(self.ctx, attr, False)
+            for attr in ("gene_ontology", "kegg_pathway", "reactome_pathway", "interpro_domains", "anatomy_ontology")
+        )
+        if not any_enabled:
             self.ctx.logger.info("No functional annotation analyses requested")
             return True
 
         if not self._has_annotation_source():
-            self.ctx.logger.warning("Skipping functional annotation: neither species nor custom GMT/GAF specified")
+            self.ctx.logger.warning("Skipping functional annotation: neither species/xref nor custom GMT/GAF specified")
             return True
 
         if not self.ctx.checkpoint_manager.is_stage_complete("differential"):
@@ -185,9 +239,24 @@ class AnnotationRunner:
         else:
             self.ctx.logger.info("Skipping KEGG pathway enrichment as requested")
 
+        if getattr(self.ctx, "reactome_pathway", False):
+            success = self.run_xref_enrichment("reactome", "Reactome_Pathway", "reactome_pathway") and success
+
+        if getattr(self.ctx, "interpro_domains", False):
+            success = self.run_xref_enrichment("interpro", "InterPro_Domains", "interpro_domains") and success
+
+        if getattr(self.ctx, "anatomy_ontology", False):
+            success = self.run_xref_enrichment("anatomy", "Anatomy_Ontology", "anatomy_ontology") and success
+
         return success
 
     def run_gene_ontology(self) -> bool:
+        """
+        Run Gene Ontology ORA, directional Up/Down dotplots, and optional Preranked GSEA.
+
+        Returns:
+            bool: True if Gene Ontology stage completes successfully, False otherwise.
+        """
         try:
             if self.ctx.skip_functional_annotation or not self.ctx.gene_ontology:
                 self.ctx.logger.info("Skipping Gene Ontology enrichment analysis")
@@ -248,15 +317,21 @@ class AnnotationRunner:
             max_gs = int(getattr(self.ctx, "max_geneset_size", 500))
             simplify_cutoff = getattr(self.ctx, "go_simplify", None)
 
+            go_test_method = str(getattr(self.ctx, "go_test_method", "hypergeom") or "hypergeom").lower()
+
             go_analyzer = create_gene_ontology(
                 species=self.ctx.species,
                 organism_type=self.ctx.organism_type,
                 key_type=self.ctx.source.lower(),
                 taxid=getattr(self.ctx, "taxid", None),
-                gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
+                gff=self.ctx.feature_file,
                 gaf_file=getattr(self.ctx, "gaf_file", None),
                 gmt_file=getattr(self.ctx, "gmt_file", None),
                 obo_file=getattr(self.ctx, "go_obo_file", None),
+                ensembl_assembly=getattr(self.ctx, "ensembl_assembly", None),
+                ensembl_version=getattr(self.ctx, "ensembl_version", "default"),
+                xref_file=getattr(self.ctx, "xref_file", None),
+                go_evidence=getattr(self.ctx, "go_evidence", "all"),
                 cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
                 add_gene_names=getattr(self.ctx, "add_gene_names", True),
                 dryrun=self.ctx.dryrun,
@@ -281,6 +356,7 @@ class AnnotationRunner:
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
                             simplify_cutoff=simplify_cutoff,
+                            test_method=go_test_method,
                             plot=True,
                             plotType="all",
                             nrows=20,
@@ -417,6 +493,12 @@ class AnnotationRunner:
             return False
 
     def run_pathway_enrichment(self) -> bool:
+        """
+        Run KEGG Pathway ORA, directional Up/Down dotplots, and optional Preranked GSEA.
+
+        Returns:
+            bool: True if KEGG pathway stage completes successfully, False otherwise.
+        """
         try:
             if self.ctx.skip_functional_annotation or not self.ctx.kegg_pathway:
                 self.ctx.logger.info("Skipping KEGG pathway enrichment analysis")
@@ -480,9 +562,12 @@ class AnnotationRunner:
                 species=self.ctx.species,
                 organism_type=self.ctx.organism_type,
                 key_type=self.ctx.source.lower(),
-                gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
+                gff=self.ctx.feature_file,
                 kegg_species=getattr(self.ctx, "kegg_species", None),
                 gmt_file=getattr(self.ctx, "gmt_file", None),
+                ensembl_assembly=getattr(self.ctx, "ensembl_assembly", None),
+                ensembl_version=getattr(self.ctx, "ensembl_version", "default"),
+                xref_file=getattr(self.ctx, "xref_file", None),
                 cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
                 add_gene_names=getattr(self.ctx, "add_gene_names", True),
                 dryrun=self.ctx.dryrun,
@@ -643,3 +728,162 @@ class AnnotationRunner:
         except Exception as e:
             self.ctx.logger.error(f"KEGG pathway enrichment failed: {e}")
             return False
+
+    def run_xref_enrichment(self, category: str, subdir_name: str, stage_name: str) -> bool:
+        """Run ORA, directional Up/Down dotplots, and optional GSEA for Reactome, InterPro, or Anatomy sets."""
+        try:
+            if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete(stage_name):
+                if self.ctx.checkpoint_manager.get_stage_metadata(stage_name):
+                    self.ctx.logger.info(f"{subdir_name} enrichment already completed")
+                    return True
+
+            diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
+            if not diffexp_dir.exists():
+                return True
+
+            deg_files = self.ctx._find_annotation_deg_files(diffexp_dir)
+            run_gsea = bool(getattr(self.ctx, "run_gsea", False))
+            if not deg_files and self.ctx.dryrun and self.ctx.comparisons:
+                deg_files = [diffexp_dir / "diff_genes" / f"{c}.txt" for c in self.ctx.comparisons]
+            elif not deg_files and not run_gsea:
+                return True
+
+            out_dir = Path(self.ctx.output_dir) / "6.Functional_Annotation" / subdir_name
+            self.ctx._clean_and_create_directory(out_dir, subdir_name.lower())
+
+            if self.ctx.dryrun:
+                self.ctx.checkpoint_manager.mark_stage_complete(
+                    stage_name,
+                    metadata={"deg_files_processed": len(deg_files), "output_directory": str(out_dir)},
+                    dry_run=True,
+                )
+                return True
+
+            universe, ranks_by_comp, _ = self._load_de_universe_and_ranks(diffexp_dir)
+            direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
+            fdr_cutoff = float(getattr(self.ctx, "go_fdr_threshold", 0.05))
+            pval_cutoff = float(getattr(self.ctx, "go_pvalue_threshold", 0.05))
+            min_gs = int(getattr(self.ctx, "min_geneset_size", 5))
+            max_gs = int(getattr(self.ctx, "max_geneset_size", 500))
+
+            enricher = create_xref_enricher(
+                category=category,
+                species=self.ctx.species,
+                organism_type=self.ctx.organism_type,
+                taxid=getattr(self.ctx, "taxid", None),
+                ensembl_assembly=getattr(self.ctx, "ensembl_assembly", None),
+                ensembl_version=getattr(self.ctx, "ensembl_version", "default"),
+                xref_file=getattr(self.ctx, "xref_file", None),
+                gff=self.ctx.feature_file,
+                gmt_file=getattr(self.ctx, "gmt_file", None),
+                cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
+                add_gene_names=getattr(self.ctx, "add_gene_names", True),
+                dryrun=self.ctx.dryrun,
+                logger=self.ctx.logger,
+                dry_run_manager=self.ctx.dry_run_manager,
+            )
+            if not enricher.available:
+                self.ctx.logger.info(f"No {subdir_name} terms available for '{self.ctx.species}'; skipping.")
+                return True
+
+            summary_frames: Dict[str, pd.DataFrame] = {}
+            plotter = XrefEnrichmentPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
+            success_count = 0
+
+            for deg_file in deg_files:
+                comp_stem = deg_file.stem
+                hit = False
+                if direction_mode in {"all", "both"}:
+                    res = enricher.enrich(
+                        file=str(deg_file),
+                        pvalueCutoff=pval_cutoff,
+                        fdrCutoff=fdr_cutoff,
+                        background_genes=universe,
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                        outdir=str(out_dir),
+                        sample_name=comp_stem,
+                    )
+                    if res and not res.empty:
+                        summary_frames[comp_stem] = res.df
+                        hit = True
+
+                if direction_mode in {"up_down", "both"}:
+                    up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                    down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                    up_df = None
+                    down_df = None
+                    if up_file.exists() and up_file.stat().st_size > 0:
+                        r_up = enricher.enrich(
+                            file=str(up_file),
+                            pvalueCutoff=pval_cutoff,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                            plotType="dotplot",
+                            outdir=str(out_dir),
+                            sample_name=f"{comp_stem}_up",
+                        )
+                        if r_up and not r_up.empty:
+                            up_df = r_up.df
+                            summary_frames[f"{comp_stem}_up"] = up_df
+                            hit = True
+                    if down_file.exists() and down_file.stat().st_size > 0:
+                        r_dn = enricher.enrich(
+                            file=str(down_file),
+                            pvalueCutoff=pval_cutoff,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                            plotType="dotplot",
+                            outdir=str(out_dir),
+                            sample_name=f"{comp_stem}_down",
+                        )
+                        if r_dn and not r_dn.empty:
+                            down_df = r_dn.df
+                            summary_frames[f"{comp_stem}_down"] = down_df
+                            hit = True
+                    if up_df is not None or down_df is not None:
+                        plotter.render_directional_dotplot(
+                            up_df=up_df,
+                            down_df=down_df,
+                            term_col=enricher.term_col,
+                            output_png=str(out_dir / f"{comp_stem}_{category.capitalize()}_directional_dotplot.png"),
+                            title=f"{enricher.title_label} Directional Enrichment ({comp_stem})",
+                        )
+                if hit:
+                    success_count += 1
+
+            if run_gsea and ranks_by_comp:
+                gsea_dir = out_dir / "GSEA"
+                for comp_name, rank_series in ranks_by_comp.items():
+                    r_gsea = enricher.run_gsea(
+                        ranked_input=rank_series,
+                        outdir=str(gsea_dir),
+                        prefix=f"{comp_name}_{category.capitalize()}",
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                    )
+                    if r_gsea and not r_gsea.empty:
+                        summary_frames[f"{comp_name}_GSEA"] = r_gsea.df
+
+            summary_files = self._write_summary_tables(summary_frames, out_dir, category.capitalize())
+            self.ctx.checkpoint_manager.mark_stage_complete(
+                stage_name,
+                metadata={
+                    "deg_files_processed": success_count,
+                    "total_deg_files": len(deg_files),
+                    "output_directory": str(out_dir),
+                    "summary_files": summary_files,
+                    "provenance": enricher.provenance,
+                },
+            )
+            return True
+        except Exception as exc:
+            self.ctx.logger.error(f"{subdir_name} enrichment failed: {exc}")
+            return False
+
+
+__author__ = "Naveen Duhan"

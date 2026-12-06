@@ -2,10 +2,55 @@
 # -*- coding: utf-8 -*-
 
 """
-Shared Statistical, Caching, GSEA, DAG, and ID-Mapping Engine for Functional Enrichment
+Functional Enrichment Statistical, Caching, GSEA, DAG, and ID-Mapping Engine
 
-Provides a unified, vectorized foundation for Gene Ontology (GO), KEGG Pathway,
-and custom gene-set (GMT/GAF) enrichment analyses in PySeqRNA.
+This module provides the shared vectorized statistical and data-processing foundation
+for Gene Ontology (GO), KEGG Pathway, Reactome, InterPro domain, Anatomy/Plant Ontology,
+and custom GMT/GAF functional enrichment analyses in PySeqRNA.
+
+Features:
+    - Exact set-based and version-aware gene identifier normalization and matching
+    - Pre-cutoff monotonic Benjamini-Hochberg (FDR), Bonferroni, BY, and Holm p-value adjustment
+    - Vectorized Over-Representation Analysis (ORA) supporting Hypergeometric and Wallenius length-bias tests
+    - Fast vectorized Preranked Gene Set Enrichment Analysis (GSEA) grouped by gene-set size
+    - Gene Ontology OBO (``.obo``) True-Path ancestor propagation and Jaccard redundancy simplification
+    - Parsers for GFF/GTF ID mappings, GMT gene-set files, and GAF 2.x annotation files
+    - Persistent TTL-managed local disk caching and HTTP retry sessions
+
+Configuration:
+    Configured via parameters passed to ``AnnotationCache``, ``run_ora_enrichment``,
+    ``run_preranked_gsea``, and file parser functions, as well as the optional
+    ``PYSEQRNA_ANNOTATION_CACHE`` environment variable.
+
+Dependencies:
+    - numpy
+    - pandas
+    - scipy
+    - statsmodels
+    - requests
+    - urllib3
+
+Classes / Functions / Exceptions:
+    - EnrichmentResult: Structured return container for ORA and GSEA enrichment runs.
+    - AnnotationCache: Persistent local disk cache for functional annotation tables.
+    - create_http_session: Construct a retry-enabled requests Session.
+    - normalize_gene_id: Canonicalize versioned and prefixed gene identifiers.
+    - resolve_query_genes_against_universe: Version-aware gene matching against an annotation universe.
+    - adjust_pvalues: Monotonic multiple-testing p-value correction.
+    - parse_gff_id_mapping: Extract Gene-to-Entrez and symbol mappings from GFF3/GTF files.
+    - read_gmt_file: Parse GMT gene-set files.
+    - read_gaf_file: Parse Gene Ontology GAF 2.x files.
+    - parse_go_obo: Parse ``go-basic.obo`` terms, namespaces, and ancestor closures.
+    - propagate_go_annotations: Propagate direct GO annotations up ``is_a`` and ``part_of`` ancestors.
+    - simplify_go_dataframe: Prune redundant enriched GO terms by Jaccard overlap similarity.
+    - run_ora_enrichment: Execute Over-Representation Analysis across gene sets.
+    - run_preranked_gsea: Execute Preranked Gene Set Enrichment Analysis.
+    - build_kegg_pathway_url: Construct interactive KEGG Pathway Viewer URLs with Up/Down coloring.
+
+:Created: December 5, 2026
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -55,6 +100,7 @@ class EnrichmentResult:
 
     @property
     def empty(self) -> bool:
+        """Return True when the enrichment result DataFrame is None or has zero rows."""
         return self.df is None or self.df.empty
 
     def __bool__(self) -> bool:
@@ -72,6 +118,7 @@ class EnrichmentResult:
         raise KeyError(key)
 
     def get(self, key: str, default: Any = None) -> Any:
+        """Retrieve a legacy dict key (e.g. ``'result'``) with fallback ``default``."""
         try:
             return self[key]
         except KeyError:
@@ -97,9 +144,24 @@ def create_http_session(retries: int = 3, backoff_factor: float = 1.0) -> reques
 
 
 class AnnotationCache:
-    """Persistent local disk cache for BioMart, KEGG, and NCBI GO term annotations."""
+    """
+    Persistent local disk cache for Ensembl xref, GO, KEGG, and OBO annotations.
+
+    Attributes:
+        enabled (bool): Whether disk caching is active.
+        ttl_seconds (int): Cache time-to-live in seconds.
+        cache_dir (Path): Resolved writable directory on disk.
+    """
 
     def __init__(self, cache_dir: Optional[Union[str, Path]] = None, enabled: bool = True, ttl_days: int = 30):
+        """
+        Initialize the persistent annotation cache.
+
+        Args:
+            cache_dir: Custom directory for cached files (defaults to ``~/.cache/pyseqrna/annotations``).
+            enabled: Whether reading and writing cache entries is enabled.
+            ttl_days: Number of days before cached entries expire.
+        """
         self.enabled = enabled
         self.ttl_seconds = max(0, int(ttl_days)) * 86400
         self.cache_dir = self._resolve_dir(cache_dir)
@@ -133,6 +195,7 @@ class AnnotationCache:
         return self.cache_dir / f"{stem}.json", self.cache_dir / f"{stem}.meta.json"
 
     def load(self, namespace: str, key: str) -> Optional[Tuple[pd.DataFrame, int, Dict[str, Any]]]:
+        """Load a non-expired cached ``(DataFrame, background_count, metadata)`` tuple if available."""
         if not self.enabled:
             return None
         data_path, meta_path = self._paths(namespace, key)
@@ -160,6 +223,7 @@ class AnnotationCache:
         background_count: int,
         provenance: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """Persist an annotation ``DataFrame`` and provenance metadata to the local disk cache."""
         if not self.enabled or df is None or df.empty:
             return
         data_path, meta_path = self._paths(namespace, key)

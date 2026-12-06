@@ -56,7 +56,8 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
 from ...utils.file_manager import FileManager
-from ..annotation import create_gene_annotator
+from ..annotation import create_gene_annotator, parse_gff_gene_features, summarize_deg_biotypes
+from ..annotation.gene_description import RICH_DE_METADATA_COLUMNS
 
 
 class DifferentialExpressionError(Exception):
@@ -156,6 +157,15 @@ class BaseDiffExp(ABC):
 
         # Store additional kwargs
         self.kwargs = kwargs
+        self.feature_file = kwargs.get("feature_file")
+        self.source = kwargs.get("source", "ENSEMBL")
+        self.ensembl_assembly = kwargs.get("ensembl_assembly")
+        self.ensembl_version = kwargs.get("ensembl_version", "default")
+        self.xref_file = kwargs.get("xref_file")
+        self.annotation_cache_dir = kwargs.get("annotation_cache_dir")
+        self.include_rich_metadata = bool(
+            kwargs.get("include_rich_metadata", bool(self.feature_file or self.xref_file))
+        )
 
         # Initialize managers
         self.file_manager = FileManager(logger=self.logger)
@@ -163,11 +173,22 @@ class BaseDiffExp(ABC):
         # Set tool name (to be overridden by subclasses)
         self.tool_name = "base_diffexp"
 
-        # Initialize gene annotator if gene names should be added
-        if self.add_gene_names and self.species:
+        # Initialize gene annotator if gene names or local GFF/xref annotations should be added
+        if self.add_gene_names and (self.species or self.feature_file or self.xref_file):
             try:
-                self.gene_annotator = create_gene_annotator(self.species, self.organism_type)
-                self.logger.info(f"Gene annotator initialized for {self.species} ({self.organism_type})")
+                self.gene_annotator = create_gene_annotator(
+                    species=self.species,
+                    organism_type=self.organism_type,
+                    cache_dir=self.annotation_cache_dir,
+                    ensembl_assembly=self.ensembl_assembly,
+                    ensembl_version=self.ensembl_version,
+                    xref_file=self.xref_file,
+                    gff_file=self.feature_file,
+                    source=self.source,
+                )
+                self.logger.info(
+                    f"Gene annotator initialized for {self.species or 'custom'} ({self.organism_type}, source={self.source})"
+                )
             except Exception as e:
                 self.logger.warning(f"Failed to initialize gene annotator: {str(e)}")
                 self.add_gene_names = False
@@ -619,8 +640,8 @@ class BaseDiffExp(ABC):
         try:
             from .deg_filter import DEGFilter
 
-            # Check if we have annotation columns (Name, Description) in combined_results
-            has_annotations = all(col in combined_results.columns for col in ["Name", "Description"])
+            # Check if we have annotation metadata columns in combined_results
+            has_annotations = any(col in combined_results.columns for col in RICH_DE_METADATA_COLUMNS)
 
             # Initialize DEGFilter with current settings
             deg_filter = DEGFilter(
@@ -839,12 +860,7 @@ class BaseDiffExp(ABC):
                     for comparison in self.comparisons:
                         comparison_cols = [col for col in combined_results.columns if f"({comparison})" in col]
                         if comparison_cols:
-                            # Check if Name and Description columns exist in combined_results
-                            annotation_cols = []
-                            if "Name" in combined_results.columns:
-                                annotation_cols.append("Name")
-                            if "Description" in combined_results.columns:
-                                annotation_cols.append("Description")
+                            annotation_cols = [c for c in RICH_DE_METADATA_COLUMNS if c in combined_results.columns]
 
                             # Include gene column, annotation columns, and comparison columns
                             selected_cols = [self.gene_column] + annotation_cols + comparison_cols
@@ -906,6 +922,31 @@ class BaseDiffExp(ABC):
                         # Create individual gene files for annotation purposes
                         gene_files = self.create_gene_files_for_annotation(filtered_results=filtered_results)
                         output_files.extend(gene_files)
+
+                        # Export Gene_Master_Annotation table and DEG Biotype Summary when GFF/xref metadata exist
+                        if self.gene_annotator is not None and (self.feature_file or self.xref_file):
+                            try:
+                                tested_genes = combined_results[self.gene_column].astype(str).tolist()
+                                master_files = self.gene_annotator.export_gene_master_table(
+                                    out_dir=self.out_dir,
+                                    genes=tested_genes,
+                                )
+                                output_files.extend(master_files)
+                            except Exception as master_exc:
+                                self.logger.debug(f"Skipping optional Gene_Master_Annotation export: {master_exc}")
+
+                        if self.feature_file and Path(self.feature_file).exists():
+                            try:
+                                gff_features_df = parse_gff_gene_features(self.feature_file)
+                                biotype_files = summarize_deg_biotypes(
+                                    filtered_results=filtered_results,
+                                    gff_df=gff_features_df,
+                                    out_dir=self.out_dir,
+                                    gene_column=self.gene_column,
+                                )
+                                output_files.extend(biotype_files)
+                            except Exception as bt_exc:
+                                self.logger.debug(f"Skipping optional DEG biotype summary: {bt_exc}")
                     else:
                         total_degs = 0
                 # All tools now return combined results format - no fallback needed
@@ -1004,7 +1045,10 @@ class BaseDiffExp(ABC):
         try:
             self.logger.info("Adding gene names and descriptions to results")
             annotated_df = self.gene_annotator.add_descriptions_to_dataframe(
-                results_df, gene_column=self.gene_column, insert_position=1
+                results_df,
+                gene_column=self.gene_column,
+                insert_position=1,
+                include_rich_metadata=self.include_rich_metadata,
             )
             self.logger.info("Gene names and descriptions added successfully")
             return annotated_df

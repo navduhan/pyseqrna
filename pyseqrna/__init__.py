@@ -1,8 +1,19 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA Package
 
 A Python-based RNA-seq data analysis package with comprehensive
-quality control, trimming, alignment, quantification, and analysis tools.
+quality control, trimming, alignment, quantification, differential expression,
+and functional annotation tools.
+
+Features:
+    - Pipeline orchestration and stage-resumable execution
+    - Command-line interface utilities and standalone subcommands
+    - Quality control, trimming, alignment, and quantification modules
+    - Expression count normalization, differential expression, and Ensembl FTP / KEGG enrichment
+    - Lazy PEP 562 attribute loading for fast CLI startup
 
 :Created: May 20, 2021
 :Updated: December 5, 2026

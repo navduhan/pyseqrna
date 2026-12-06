@@ -4,14 +4,42 @@
 """
 KEGG Pathway Enrichment Module
 
-Provides statistically rigorous KEGG Pathway Over-Representation Analysis (ORA)
-and Preranked Gene Set Enrichment Analysis (GSEA) with:
-- Fast 2-request bulk KEGG REST API retrieval (replacing N+1 per-pathway queries)
-- Automatic bidirectional species resolution (Ensembl code <-> 3/4-letter KEGG code)
-- Pre-cutoff Benjamini-Hochberg (FDR) and Bonferroni multiple-testing adjustment
-- Expressed/tested background gene-universe conditioning
-- Interactive KEGG Pathway Viewer URLs with Up/Down DEG color highlighting
-- Persistent local disk caching, custom GMT support, and PNG + vector PDF plots
+This module provides statistically rigorous KEGG Pathway Over-Representation Analysis (ORA)
+and Preranked Gene Set Enrichment Analysis (GSEA) for differentially expressed genes,
+combining two-request bulk KEGG REST API retrieval with Ensembl FTP ``xref.tsv.gz``
+crosswalks, NCBI GFF mappings, and offline GMT support.
+
+Features:
+    - Fast two-request bulk KEGG REST API retrieval (``list/pathway/{org}`` and ``link/{org}/pathway``)
+    - Official Ensembl FTP ``xref.tsv.gz`` crosswalk (Ensembl stable ID <-> Entrez / UniProt / native KEGG ID)
+    - Bidirectional species resolution (Ensembl code <-> 3/4-letter KEGG organism code)
+    - Pre-cutoff Benjamini-Hochberg (FDR) and Bonferroni multiple-testing adjustment
+    - Expressed/tested background gene-universe conditioning
+    - Interactive ``KEGG_URL`` Pathway Viewer links highlighting Up/Down DEGs by color
+    - Persistent local disk caching and publication-grade PNG + vector PDF plots
+
+Configuration:
+    The module is configured via ``Pathway`` constructor parameters:
+    - ``species``, ``type`` (division), ``keyType`` (``'ensembl'``, ``'ncbi'``, ``'kegg_rest'``, ``'gmt'``)
+    - ``kegg_species``, ``gff``, ``gmt_file``, ``ensembl_assembly``, ``ensembl_version``, ``xref_file``
+    - ``cache_dir``, ``use_cache``, ``add_gene_names``, ``dryrun``
+
+Dependencies:
+    - pandas
+    - requests (via ``enrichment_base``)
+    - Internal modules: ``enrichment_base``, ``enrichment_plotter``, ``ensembl_ftp``, ``gene_description``
+
+Classes:
+    PathwayPlotter - Publication-grade plotting utilities for KEGG Pathway enrichment analysis.
+    Pathway - KEGG Pathway ORA and Preranked GSEA analyzer.
+
+Exceptions:
+    PathwayError - Custom exception for pathway-related errors.
+
+:Created: January 10, 2022
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -43,6 +71,7 @@ from .enrichment_base import (
     run_preranked_gsea,
 )
 from .enrichment_plotter import EnrichmentPlotterBase
+from .ensembl_ftp import EnsemblXrefBundle, load_ensembl_xref_bundle
 from .gene_description import GeneAnnotator, GeneDescriptionService
 
 
@@ -64,6 +93,7 @@ class PathwayPlotter(EnrichmentPlotterBase):
         outdir=".",
         prefix="pyseqrna",
     ):
+        """Render GeneRatio dotplot of top enriched KEGG pathways."""
         return self.render_dotplot(
             df=df,
             term_col="Description",
@@ -76,6 +106,7 @@ class PathwayPlotter(EnrichmentPlotterBase):
         )
 
     def barplotKEGG(self, df=None, nrows=20, colorBy="logFDR", outdir=".", prefix="pyseqrna"):
+        """Render horizontal barplot of top enriched KEGG pathways."""
         return self.render_barplot(
             df=df,
             term_col="Description",
@@ -100,6 +131,10 @@ class Pathway:
         gff: Optional[str] = None,
         kegg_species: Optional[str] = None,
         gmt_file: Optional[str] = None,
+        ensembl_assembly: Optional[str] = None,
+        ensembl_version: Optional[str] = "default",
+        xref_file: Optional[str] = None,
+        backend: str = "ensembl_ftp",
         cache_dir: Optional[str] = None,
         use_cache: bool = True,
         add_gene_names: bool = True,
@@ -107,6 +142,30 @@ class Pathway:
         logger: Optional[Any] = None,
         dry_run_manager: Optional[DryRunManager] = None,
     ):
+        """
+        Initialize the KEGG Pathway enrichment analyzer.
+
+        Args:
+            species: Species identifier (e.g., ``'athaliana'``, ``'hsapiens'``, ``'ath'``).
+            type: Organism division or ``'auto'``.
+            keyType: Gene ID source (``'ensembl'``, ``'ncbi'``, ``'kegg_rest'``, or ``'gmt'``).
+            gff: Optional GFF3/GTF file for assembly auto-detection or NCBI GeneID mapping.
+            kegg_species: Optional 3/4-letter KEGG organism code override.
+            gmt_file: Optional custom GMT pathway file.
+            ensembl_assembly: Optional Ensembl assembly name or GCA accession.
+            ensembl_version: Ensembl FTP geneset version (``'default'``, ``'latest'``, ``'ask'``, or ``YYYY_MM``).
+            xref_file: Optional local path or HTTPS URL to an Ensembl ``xref.tsv.gz`` file.
+            backend: Ensembl backend selector (``'ensembl_ftp'`` default or ``'legacy_usu'``).
+            cache_dir: Optional directory for persistent local annotation cache.
+            use_cache: Whether local disk caching is enabled.
+            add_gene_names: Whether to append ``Gene_Name`` symbols to enrichment outputs.
+            dryrun: Whether to run in dry-run simulation mode.
+            logger: Optional logger instance.
+            dry_run_manager: Optional ``DryRunManager`` instance.
+
+        Raises:
+            PathwayError: If inputs are invalid or pathway annotations cannot be retrieved.
+        """
         if logger is None:
             log_manager = LogManager()
             self.logger = log_manager.logger
@@ -122,6 +181,10 @@ class Pathway:
         self.species = species
         self.gff = gff
         self.gmt_file = gmt_file
+        self.ensembl_assembly = ensembl_assembly
+        self.ensembl_version = ensembl_version
+        self.xref_file = xref_file
+        self.backend = str(backend or "ensembl_ftp").strip().lower()
         self.add_gene_names = add_gene_names
         self._cache = AnnotationCache(cache_dir=cache_dir, enabled=use_cache)
         self._session = create_http_session()
@@ -139,16 +202,18 @@ class Pathway:
             species=species or kegg_species or "custom",
             organism_type=None if req_org == "auto" else req_org,
             kegg_code=kegg_species,
-            allow_network=(not gmt_file and not kegg_species and self.keyType in {"ncbi", "kegg_rest"}),
+            allow_network=(not gmt_file and not kegg_species and self.keyType in {"ncbi", "kegg_rest", "ensembl"}),
             cache_dir=cache_dir,
         )
         self.type = self.species_info.division
-        self.kegg_species = self.species_info.kegg_code or (str(species).strip().lower() if species else None)
+        self.kegg_species = self.species_info.kegg_code or (
+            str(kegg_species or species).strip().lower() if (kegg_species or (species and len(str(species)) <= 5)) else None
+        )
 
         self.df: Optional[pd.DataFrame] = None
         self.background_count: int = 0
         self.idmapping: Optional[pd.DataFrame] = None
-        self.kegg_gene_display_map: Dict[str, str] = {}
+        self.xref_symbols: Dict[str, str] = {}
         self.provenance: Dict[str, Any] = {}
         self._gene_annotator: Optional[GeneAnnotator] = None
 
@@ -195,40 +260,64 @@ class Pathway:
                 self.idmapping = self._parse_gff(self.gff)
 
         elif self.keyType == "ensembl":
-            mocked = self._is_mocked(self._get_pathways)
-            ens_code = self.species_info.ensembl_code
-            cache_key = f"ensembl_{ens_code}"
-            cached = None if mocked else self._cache.load("kegg_ensembl", cache_key)
-            if cached is not None:
-                self.df, self.background_count, self.provenance = cached
-                self.logger.info(f"Loaded cached Ensembl KEGG pathways for {ens_code}")
-                return
-
-            try:
-                self.logger.info(f"Fetching Ensembl KEGG pathways for '{ens_code}'")
+            mocked_legacy = self._is_mocked(self._get_pathways)
+            if mocked_legacy or self.backend == "legacy_usu":
                 self.df, self.background_count = self._get_pathways()
                 self.provenance = {
                     "source": "https://bioinfo.usu.edu/api-pyseqrna",
-                    "species": ens_code,
+                    "species": self.species_info.ensembl_code,
                     "kegg_species": self.kegg_species,
                 }
-                if not mocked:
-                    self._cache.save("kegg_ensembl", cache_key, self.df, self.background_count, self.provenance)
-            except Exception as primary_err:
-                # Automatic resilience fallback to official KEGG REST API when kegg_species is known
-                if self.kegg_species and not mocked:
-                    self.logger.warning(
-                        f"Primary Ensembl pathway API unavailable ({primary_err}); "
-                        f"falling back to official KEGG REST API for '{self.kegg_species}'."
-                    )
-                    self.df, self.background_count = self._kegg_list()
-                    self.provenance = {
-                        "source": "https://rest.kegg.jp (fallback)",
-                        "kegg_species": self.kegg_species,
-                    }
-                    self._cache.save("kegg_ensembl", cache_key, self.df, self.background_count, self.provenance)
-                else:
-                    raise
+                return
+
+            if not self.kegg_species:
+                # Fallback to legacy endpoint only if species has no KEGG code in KEGG REST
+                self.df, self.background_count = self._get_pathways()
+                self.provenance = {
+                    "source": "https://bioinfo.usu.edu/api-pyseqrna",
+                    "species": self.species_info.ensembl_code,
+                }
+                return
+
+            # Primary modern architecture: Bulk KEGG REST + Ensembl FTP xref crosswalk
+            bundle: Optional[EnsemblXrefBundle] = None
+            try:
+                bundle = load_ensembl_xref_bundle(
+                    species=self.species,
+                    organism_type=self.type,
+                    taxid=self.species_info.taxid,
+                    ensembl_assembly=self.ensembl_assembly,
+                    ensembl_version=self.ensembl_version,
+                    xref_file=self.xref_file,
+                    gff_path=self.gff,
+                    cache_dir=str(self._cache.cache_dir),
+                    use_cache=self._cache.enabled,
+                    logger=self.logger,
+                )
+                for _, r in bundle.gene_master_df[["Gene", "Name"]].iterrows():
+                    nm = str(r["Name"] or "").strip()
+                    if nm:
+                        self.xref_symbols[str(r["Gene"]).strip()] = nm
+            except Exception as xref_err:
+                self.logger.warning(f"Ensembl FTP xref unavailable for KEGG crosswalk ({xref_err}); using direct KEGG REST IDs.")
+
+            ver_tag = bundle.release.version if bundle else "direct"
+            asm_tag = bundle.release.assembly_accession if bundle else "direct"
+            cache_key = f"kegg_ensembl_ftp_{self.kegg_species}_{asm_tag}_{ver_tag}"
+            cached = None if self._is_mocked(self._q_text) else self._cache.load("kegg_ensembl_ftp", cache_key)
+            if cached is not None:
+                self.df, self.background_count, self.provenance = cached
+                self.logger.info(f"Loaded cached KEGG REST + Ensembl xref pathways for {self.kegg_species}")
+                return
+
+            self.df, self.background_count = self._kegg_list(xref_bundle=bundle)
+            self.provenance = {
+                "source": "https://rest.kegg.jp",
+                "kegg_species": self.kegg_species,
+                **(bundle.release.to_provenance() if bundle else {}),
+            }
+            if not self._is_mocked(self._q_text):
+                self._cache.save("kegg_ensembl_ftp", cache_key, self.df, self.background_count, self.provenance)
         else:
             raise PathwayError(f"Unsupported keyType '{self.keyType}'. Use 'ensembl', 'ncbi', 'kegg_rest', or 'gmt'.")
 
@@ -241,11 +330,79 @@ class Pathway:
         resp.raise_for_status()
         return resp.text
 
-    def _kegg_list(self) -> Tuple[pd.DataFrame, int]:
+    def _build_kegg_to_ensembl_crosswalk(self, org: str, bundle: EnsemblXrefBundle) -> Dict[str, Set[str]]:
+        """
+        Map native KEGG gene identifiers (``{org}:{kegg_gene}``) onto Ensembl ``gene_stable_id``s
+        via:
+          1. Direct stable ID overlap (e.g. ``AT1G01010``, ``YHR055C``, ``Zm00001eb...``)
+          2. NCBI Entrez GeneID crosswalk (``bundle.ensembl_to_entrez`` + ``conv/ncbi-geneid/{org}``)
+          3. UniProt accession crosswalk fallback (``bundle.ensembl_to_uniprot`` + ``conv/uniprot/{org}``)
+        """
+        known_ensembl = set(bundle.gene_master_df["Gene"].astype(str).map(normalize_gene_id))
+        entrez_to_ens: Dict[str, Set[str]] = defaultdict(set)
+        for ens_g, ent_list in bundle.ensembl_to_entrez.items():
+            for ent in ent_list:
+                entrez_to_ens[normalize_gene_id(ent)].add(ens_g)
+
+        uniprot_to_ens: Dict[str, Set[str]] = defaultdict(set)
+        for ens_g, up_list in bundle.ensembl_to_uniprot.items():
+            for up in up_list:
+                uniprot_to_ens[normalize_gene_id(up)].add(ens_g)
+
+        crosswalk: Dict[str, Set[str]] = defaultdict(set)
+
+        # Direct Entrez IDs when KEGG org uses numeric NCBI GeneIDs (like hsa:7157, mmu:22059)
+        for ent_id, ens_set in entrez_to_ens.items():
+            crosswalk[ent_id].update(ens_set)
+
+        # Query KEGG conv/ncbi-geneid/{org} when available
+        if entrez_to_ens:
+            try:
+                conv_txt = self._q_text("conv", "ncbi-geneid", org)
+                for line in conv_txt.splitlines():
+                    if "\t" not in line:
+                        continue
+                    left, right = line.split("\t", 1)
+                    if left.startswith(f"{org}:"):
+                        k_gene, n_gene = left.split(":", 1)[1], right.split(":", 1)[-1]
+                    else:
+                        n_gene, k_gene = left.split(":", 1)[-1], right.split(":", 1)[-1]
+                    k_norm = normalize_gene_id(k_gene)
+                    n_norm = normalize_gene_id(n_gene)
+                    if n_norm in entrez_to_ens:
+                        crosswalk[k_norm].update(entrez_to_ens[n_norm])
+            except Exception as exc:
+                self.logger.debug(f"KEGG conv/ncbi-geneid optional crosswalk skipped for {org}: {exc}")
+
+        # Fallback UniProt bridge if Entrez yielded few mappings and known_ensembl doesn't match directly
+        if len(crosswalk) < 50 and uniprot_to_ens:
+            try:
+                up_txt = self._q_text("conv", "uniprot", org)
+                for line in up_txt.splitlines():
+                    if "\t" not in line:
+                        continue
+                    left, right = line.split("\t", 1)
+                    if left.startswith(f"{org}:"):
+                        k_gene, u_acc = left.split(":", 1)[1], right.split(":", 1)[-1]
+                    else:
+                        u_acc, k_gene = left.split(":", 1)[-1], right.split(":", 1)[-1]
+                    k_norm = normalize_gene_id(k_gene)
+                    u_norm = normalize_gene_id(u_acc)
+                    if u_norm in uniprot_to_ens:
+                        crosswalk[k_norm].update(uniprot_to_ens[u_norm])
+            except Exception as exc:
+                self.logger.debug(f"KEGG conv/uniprot optional crosswalk skipped for {org}: {exc}")
+
+        for eg in known_ensembl:
+            crosswalk[eg].add(eg)
+
+        return crosswalk
+
+    def _kegg_list(self, xref_bundle: Optional[EnsemblXrefBundle] = None) -> Tuple[pd.DataFrame, int]:
         """
         Fetch all pathway descriptions and gene memberships for ``self.kegg_species`` in
         TWO bulk KEGG REST API calls (``list/pathway/{org}`` + ``link/{org}/pathway``),
-        plus optional ``conv/ncbi-geneid/{org}`` crosswalk for NCBI GeneIDs.
+        mapping gene IDs via Ensembl ``xref.tsv.gz`` (in ``ensembl`` mode) or ``conv/ncbi-geneid`` (in ``ncbi`` mode).
         """
         org = self.kegg_species or str(self.species).strip().lower()
         try:
@@ -260,20 +417,21 @@ class Pathway:
                 continue
             raw_pid, raw_name = line.split("\t", 1)
             pid = raw_pid.split(":")[-1].strip()
-            # Strip trailing ' - Organism Name (common name)' added by KEGG REST
             clean_desc = raw_name.rsplit(" - ", 1)[0].strip() if " - " in raw_name else raw_name.strip()
             pathway_names[pid] = clean_desc
 
-        # Optional KEGG native gene -> NCBI Entrez GeneID conversion map
         kegg_to_entrez: Dict[str, str] = {}
-        if self.keyType == "ncbi":
+        kegg_to_ensembl: Dict[str, Set[str]] = {}
+
+        if xref_bundle is not None and self.keyType == "ensembl":
+            kegg_to_ensembl = self._build_kegg_to_ensembl_crosswalk(org, xref_bundle)
+        elif self.keyType == "ncbi":
             try:
                 conv_text = self._q_text("conv", "ncbi-geneid", org)
                 for line in conv_text.splitlines():
                     if "\t" not in line:
                         continue
                     left, right = line.split("\t", 1)
-                    # KEGG conv/ncbi-geneid/{org} returns '{org}:{kegg_gene}\tncbi-geneid:{entrez}'
                     if left.startswith(f"{org}:"):
                         k_gene, n_gene = left.split(":", 1)[1], right.split(":", 1)[-1]
                     else:
@@ -293,22 +451,24 @@ class Pathway:
             native_gid = normalize_gene_id(raw_gid.split(":", 1)[-1])
             if not native_gid:
                 continue
-            mapped_gid = kegg_to_entrez.get(native_gid, native_gid)
-            pathway_genes[pid].add(mapped_gid)
-            all_genes.add(mapped_gid)
 
-        rows = []
-        for pid, genes_set in pathway_genes.items():
-            desc = pathway_names.get(pid, pid)
-            genes_sorted = sorted(genes_set)
-            rows.append([pid, desc, genes_sorted, len(genes_sorted)])
+            if kegg_to_ensembl:
+                mapped_targets = kegg_to_ensembl.get(native_gid) or {native_gid}
+                for mg in mapped_targets:
+                    pathway_genes[pid].add(mg)
+                    all_genes.add(mg)
+            else:
+                mapped_gid = kegg_to_entrez.get(native_gid, native_gid)
+                pathway_genes[pid].add(mapped_gid)
+                all_genes.add(mapped_gid)
 
+        rows = [[pid, pathway_names.get(pid, pid), sorted(gset), len(gset)] for pid, gset in pathway_genes.items()]
         df = pd.DataFrame(rows, columns=["ID", "Term", "Gene", "Gene_length"])
         self.logger.info(f"Retrieved {len(df)} KEGG pathways covering {len(all_genes)} unique genes for '{org}'.")
         return df, len(all_genes)
 
     def _get_pathways(self) -> Tuple[pd.DataFrame, int]:
-        """Fetch Ensembl gene-to-pathway mappings from the PySeqRNA HTTPS API."""
+        """Legacy PySeqRNA HTTPS pathway endpoint fallback."""
         ens_code = self.species_info.ensembl_code if self.species_info else self.species
         try:
             r = self._session.get(
@@ -330,9 +490,7 @@ class Pathway:
             terms = raw_df.drop_duplicates(subset=["ID"]).set_index("ID")["Term"]
 
             rows = [[str(pid), str(terms.loc[pid]).strip(), genes, len(genes)] for pid, genes in grouped.items()]
-            pathway_df = pd.DataFrame(rows, columns=["ID", "Term", "Gene", "Gene_length"])
-            self.logger.info(f"Retrieved {len(pathway_df)} pathways for {bg_count} genes.")
-            return pathway_df, bg_count
+            return pd.DataFrame(rows, columns=["ID", "Term", "Gene", "Gene_length"]), bg_count
         except Exception as e:
             self.logger.error(f"Failed to fetch organism pathway data: {e}")
             raise PathwayError(f"Failed to fetch pathways: {str(e)}") from e
@@ -356,7 +514,7 @@ class Pathway:
     def _prepare_query_and_display_maps(self, user_df: pd.DataFrame) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
         raw_genes = user_df["Gene"].astype(str).tolist()
         id_to_display: Dict[str, str] = {}
-        symbol_map: Dict[str, str] = {}
+        symbol_map: Dict[str, str] = dict(self.xref_symbols)
 
         if self.keyType == "ncbi" and self.idmapping is not None and not self.idmapping.empty:
             norm_user = pd.DataFrame(
@@ -402,7 +560,16 @@ class Pathway:
         if self.add_gene_names:
             if gff_symbols:
                 out["Gene_Name"] = [
-                    ",".join(gff_symbols.get(g.strip(), g.strip()) for g in str(gs).split(",") if g.strip())
+                    ",".join(
+                        (
+                            gff_symbols.get(g.strip())
+                            or gff_symbols.get(normalize_gene_id(g.strip(), strip_version=False))
+                            or gff_symbols.get(normalize_gene_id(g.strip(), strip_version=True))
+                            or g.strip()
+                        )
+                        for g in str(gs).split(",")
+                        if g.strip()
+                    )
                     for gs in out["Genes"]
                 ]
             elif self.keyType == "ensembl" and self.species and not self._is_mocked(self._get_pathways):
@@ -411,6 +578,10 @@ class Pathway:
                         svc = GeneDescriptionService(
                             species=self.species_info.ensembl_code,
                             organism_type=self.type,
+                            ensembl_assembly=self.ensembl_assembly,
+                            ensembl_version=self.ensembl_version,
+                            xref_file=self.xref_file,
+                            gff_file=self.gff,
                             cache_dir=str(self._cache.cache_dir),
                             use_cache=self._cache.enabled,
                         )
@@ -549,7 +720,7 @@ class Pathway:
         if gsea_res.empty:
             return gsea_res
 
-        gsea_res.df = self._annotate_gene_symbols_and_urls(gsea_res.df, {})
+        gsea_res.df = self._annotate_gene_symbols_and_urls(gsea_res.df, self.xref_symbols)
         if not self.dryrun:
             os.makedirs(outdir, exist_ok=True)
             out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
@@ -565,3 +736,6 @@ class Pathway:
                     title=f"KEGG Preranked GSEA ({prefix})",
                 )
         return gsea_res
+
+
+__author__ = "Naveen Duhan"

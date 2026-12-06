@@ -2,11 +2,42 @@
 # -*- coding: utf-8 -*-
 
 """
-Typed Pipeline Configuration Dataclasses
+Typed Pipeline Configuration Module
 
-Centralizes structured configuration sections for PySeqRNA so CLI parsing,
-programmatic Pipeline construction, and stage runners share consistent defaults
-without duplicating 80+ individual keyword arguments.
+This module centralizes structured configuration dataclasses for PySeqRNA so command-line
+argument parsing, INI run-config files, programmatic Pipeline construction, and stage
+runners share consistent defaults without duplicating 80+ individual keyword parameters.
+
+Features:
+    - Domain-grouped configuration dataclasses covering Species, Quality/Trimming, Alignment,
+      Quantification, Clustering/Co-expression, Differential Expression, Functional Annotation,
+      Visualization/Reporting, and Execution/SLURM settings
+    - Automatic conversion of parsed CLI namespaces into typed PipelineConfig objects
+    - Lossless flattening to Pipeline.__init__ keyword dictionaries for backward compatibility
+
+Configuration:
+    Constructed directly via ``PipelineConfig(...)`` or parsed from an ``argparse.Namespace``
+    via ``PipelineConfig.from_namespace(args)``.
+
+Dependencies:
+    - Python standard library: dataclasses, math, typing
+
+Classes / Functions / Exceptions:
+    - SpeciesConfig: Organism, source, Ensembl assembly/version, KEGG, and TaxID settings.
+    - QualityTrimConfig: Read quality control and adapter trimming settings.
+    - AlignmentAssemblyConfig: Read alignment and StringTie transcript assembly settings.
+    - QuantificationConfig: Gene quantification, MMG, and count normalization settings.
+    - ClusteringCoexpressionConfig: Sample clustering and gene co-expression settings.
+    - DiffExpConfig: Differential expression backend, statistical test, and cutoff settings.
+    - AnnotationConfig: GO, KEGG, Reactome, InterPro, Anatomy ORA/GSEA, and offline file settings.
+    - VisualizationReportConfig: Diagnostic plot and multi-format report settings.
+    - ExecutionConfig: Threads, memory, resume policy, dry-run, and SLURM settings.
+    - PipelineConfig: Top-level composite configuration container for PySeqRNA runs.
+
+:Created: December 5, 2026
+:Updated: December 5, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from __future__ import annotations
@@ -18,15 +49,22 @@ from typing import Any, Dict, Optional
 
 @dataclass
 class SpeciesConfig:
+    """Species, annotation source, and Ensembl assembly/version settings."""
+
     species: Optional[str] = None
     organism_type: str = "auto"
     source: str = "ENSEMBL"
     taxid: Optional[str] = None
     kegg_species: Optional[str] = None
+    ensembl_assembly: Optional[str] = None
+    ensembl_version: str = "default"
+    xref_file: Optional[str] = None
 
 
 @dataclass
 class QualityTrimConfig:
+    """Read quality control and adapter trimming configuration."""
+
     skip_quality: bool = False
     quality_tool: str = "fastqc"
     quality_trim: bool = True
@@ -36,6 +74,8 @@ class QualityTrimConfig:
 
 @dataclass
 class AlignmentAssemblyConfig:
+    """Read alignment and StringTie reference-guided transcript assembly configuration."""
+
     skip_alignment: bool = False
     alignment_tool: str = "star"
     alignment_stats: bool = True
@@ -49,6 +89,8 @@ class AlignmentAssemblyConfig:
 
 @dataclass
 class QuantificationConfig:
+    """Gene quantification, multimapped gene groups (MMG), and normalization configuration."""
+
     skip_quantification: bool = False
     quant_method: str = "genomic_overlaps"
     quantification_annotation: str = "reference"
@@ -68,6 +110,8 @@ class QuantificationConfig:
 
 @dataclass
 class ClusteringCoexpressionConfig:
+    """Sample similarity clustering and gene co-expression configuration."""
+
     run_clustering: bool = True
     cluster_target: str = "samples"
     cluster_method: str = "hierarchical"
@@ -91,6 +135,8 @@ class ClusteringCoexpressionConfig:
 
 @dataclass
 class DiffExpConfig:
+    """Differential expression backend, statistical model, and cutoff configuration."""
+
     skip_diffexp: bool = False
     diffexp_tool: str = "pydiffexpress"
     diffexp_normalization: str = "median_ratio"
@@ -106,13 +152,20 @@ class DiffExpConfig:
 
 @dataclass
 class AnnotationConfig:
+    """Functional enrichment (GO, KEGG, Reactome, InterPro, Anatomy) configuration."""
+
     skip_functional_annotation: bool = False
     gene_ontology: bool = False
     kegg_pathway: bool = False
+    reactome_pathway: bool = False
+    interpro_domains: bool = False
+    anatomy_ontology: bool = False
     go_pvalue_threshold: float = 0.05
     kegg_pvalue_threshold: float = 0.05
     go_fdr_threshold: float = 0.05
     kegg_fdr_threshold: float = 0.05
+    go_evidence: str = "all"
+    go_test_method: str = "hypergeom"
     enrichment_direction: str = "both"
     run_gsea: bool = False
     go_simplify: Optional[float] = None
@@ -128,6 +181,8 @@ class AnnotationConfig:
 
 @dataclass
 class VisualizationReportConfig:
+    """Diagnostic visualization and multi-format report configuration."""
+
     pca_plot: bool = True
     tsne_plot: bool = True
     volcano_plot: bool = True
@@ -152,6 +207,8 @@ class VisualizationReportConfig:
 
 @dataclass
 class ExecutionConfig:
+    """Computational resource, checkpoint resume, dry-run, and SLURM execution configuration."""
+
     threads: Optional[int] = 1
     memory: Optional[int] = 8
     local_jobs: int = 1
@@ -177,6 +234,8 @@ class ExecutionConfig:
 
 @dataclass
 class PipelineConfig:
+    """Composite typed configuration container for full PySeqRNA pipeline runs."""
+
     input_file: str
     samples_path: str
     reference_genome: str
@@ -209,6 +268,9 @@ class PipelineConfig:
                 source=getattr(args, "source", "ENSEMBL"),
                 taxid=getattr(args, "taxid", None),
                 kegg_species=getattr(args, "kegg_species", None),
+                ensembl_assembly=getattr(args, "ensembl_assembly", None),
+                ensembl_version=getattr(args, "ensembl_version", "default"),
+                xref_file=getattr(args, "xref_file", None),
             ),
             quality_trim=QualityTrimConfig(
                 skip_quality=getattr(args, "skip_quality", False),
@@ -283,10 +345,15 @@ class PipelineConfig:
                 skip_functional_annotation=getattr(args, "skip_functional_annotation", False),
                 gene_ontology=getattr(args, "gene_ontology", False),
                 kegg_pathway=getattr(args, "kegg_pathway", False),
+                reactome_pathway=getattr(args, "reactome_pathway", False),
+                interpro_domains=getattr(args, "interpro_domains", False),
+                anatomy_ontology=getattr(args, "anatomy_ontology", False),
                 go_pvalue_threshold=getattr(args, "go_pvalue_threshold", 0.05),
                 kegg_pvalue_threshold=getattr(args, "kegg_pvalue_threshold", 0.05),
                 go_fdr_threshold=getattr(args, "go_fdr_threshold", 0.05),
                 kegg_fdr_threshold=getattr(args, "kegg_fdr_threshold", 0.05),
+                go_evidence=getattr(args, "go_evidence", "all"),
+                go_test_method=getattr(args, "go_test_method", "hypergeom"),
                 enrichment_direction=getattr(args, "enrichment_direction", "both"),
                 run_gsea=getattr(args, "run_gsea", False),
                 go_simplify=getattr(args, "go_simplify", None),
@@ -347,7 +414,12 @@ class PipelineConfig:
         )
 
     def to_pipeline_kwargs(self) -> Dict[str, Any]:
-        """Flatten structured config into Pipeline.__init__ keyword arguments."""
+        """
+        Flatten structured configuration sections into ``Pipeline.__init__`` keyword arguments.
+
+        Returns:
+            Dict[str, Any]: Flat dictionary of pipeline initialization parameters.
+        """
         flat: Dict[str, Any] = {
             "input_file": self.input_file,
             "samples_path": self.samples_path,
@@ -368,3 +440,6 @@ class PipelineConfig:
         ):
             flat.update(asdict(section))
         return flat
+
+
+__author__ = "Naveen Duhan"

@@ -121,8 +121,25 @@ class DEGFilter:
 
             deg_df_indexed = deg_df.copy()
 
-            if self.extra_columns:
-                deg_df_indexed = deg_df_indexed.set_index(["Gene", "Name", "Description"])
+            candidate_meta_cols = [
+                c
+                for c in (
+                    "Name",
+                    "Description",
+                    "Biotype",
+                    "Locus",
+                    "Exon_Length_bp",
+                    "Isoform_Count",
+                    "Entrez_ID",
+                    "UniProt_SwissProt",
+                )
+                if c in deg_df_indexed.columns
+            ]
+
+            if self.extra_columns and candidate_meta_cols:
+                for mc in candidate_meta_cols:
+                    deg_df_indexed[mc] = deg_df_indexed[mc].fillna("")
+                deg_df_indexed = deg_df_indexed.set_index(["Gene"] + candidate_meta_cols)
             elif self.mmg:
                 deg_df_indexed = deg_df_indexed.set_index(["MMG", "Gene"])
             else:
