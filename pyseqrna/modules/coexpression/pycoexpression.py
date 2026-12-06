@@ -7,25 +7,26 @@ Built-in PyCoexpression Clustering Tool
 This module implements a native Python-based gene co-expression clustering algorithm that
 groups genes with similar profiles across samples/conditions. It provides automatic selection
 of the number of clusters (K), replicate collapsing, row Z-score normalization,
-flat-profile filtering, and outlier detection based on correlation and distance.
+flat-profile filtering, vectorized outlier detection based on Pearson correlation and
+Euclidean distance, and headless-safe profile plotting.
 
 Features:
-    - Automatic selection of the optimal cluster count (K) using KMeans and Silhouette scores
+    - Layered parameter resolution: explicit ``run()`` overrides -> ``coexpression.ini`` -> built-in defaults
+    - Automatic selection of the optimal cluster count (K) using K-Means and Silhouette scores
     - Row Z-score normalization and filtering of flat/non-responsive gene profiles
     - Flexible replicate collapsing based on prefix naming patterns
-    - Outlier detection within clusters using Pearson correlation and Euclidean distance thresholds
-    - Automated creation of high-quality cluster profile plots with centroids
-    - Exports detailed cluster membership TSV files and unclustered lists
+    - Vectorized outlier detection within clusters using Pearson correlation and Euclidean distance
+    - Fast headless-safe ``LineCollection`` cluster profile plots with centroids
+    - Exports detailed cluster membership TSV files and unclustered gene lists
 
 Configuration:
-    Configured via parameters passed to the run method (tightness, k_values, outlier,
-    cluster_size, replicates, preprocessing) and via the constructor arguments.
+    Configured via parameters passed to ``run()`` (tightness, k_values, outlier,
+    cluster_size, replicates, preprocessing) with automatic fallback to ``coexpression.ini``.
 
 Dependencies:
     - numpy
     - pandas
     - matplotlib
-    - scipy
     - scikit-learn (KMeans, silhouette_score)
     - pyseqrna.modules.coexpression.base (BaseCoexpression, CoexpressionError)
 
@@ -33,19 +34,21 @@ Classes / Functions / Exceptions:
     - PyCoexpression: Built-in gene co-expression clustering using K-Means and Silhouette scores.
 
 :Created: May 21, 2026
-:Updated: May 21, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
 
+from collections import Counter
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.collections import LineCollection
+from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import scipy.stats as stats
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 
@@ -55,21 +58,179 @@ from .base import BaseCoexpression, CoexpressionError
 class PyCoexpression(BaseCoexpression):
     """Built-in gene co-expression clustering using K-Means and Silhouette scores."""
 
+    DEFAULT_TIGHTNESS: float = 1.0
+    DEFAULT_K_VALUES: str = "4"
+    DEFAULT_OUTLIER: float = 3.0
+    DEFAULT_CLUSTER_SIZE: int = 11
+    DEFAULT_REPLICATES: bool = False
+    DEFAULT_PREPROCESSING: bool = False
+
     def __init__(
         self,
         matrix_file: str,
         out_dir: str = ".",
+        param_dir: Optional[str] = None,
         logger: Optional[Any] = None,
         dryrun: bool = False,
         dry_run_manager: Optional[Any] = None,
-    ):
+    ) -> None:
+        """Initialize PyCoexpression and load defaults from ``coexpression.ini``."""
         super().__init__(
             matrix_file=matrix_file,
             out_dir=out_dir,
+            param_dir=param_dir,
             logger=logger,
             dryrun=dryrun,
             dry_run_manager=dry_run_manager,
         )
+        self.config = self.load_config("coexpression.ini")
+
+    def _config_section(self) -> Dict[str, str]:
+        """Return the ``[coexpression]`` section from loaded INI configuration, case-insensitively."""
+        if not self.config:
+            return {}
+        for section_name, section_values in self.config.items():
+            if section_name.strip().lower() == "coexpression":
+                return {str(k).strip().lower(): str(v).strip() for k, v in section_values.items()}
+        return {}
+
+    @staticmethod
+    def _parse_bool(value: Any, default: bool) -> bool:
+        """Convert a boolean or INI string representation into a ``bool``."""
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, np.integer)):
+            return bool(value)
+        text = str(value).strip().lower()
+        if text in {"1", "true", "yes", "y", "on"}:
+            return True
+        if text in {"0", "false", "no", "n", "off", "none", ""}:
+            return False
+        raise CoexpressionError(f"Invalid boolean value in co-expression settings: {value!r}")
+
+    @staticmethod
+    def _parse_float(value: Any, default: float, name: str) -> float:
+        """Convert a numeric or INI string representation into a finite ``float``."""
+        if value is None or str(value).strip() == "":
+            return default
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError) as exc:
+            raise CoexpressionError(f"Invalid float value for co-expression '{name}': {value!r}") from exc
+        if not np.isfinite(parsed):
+            raise CoexpressionError(f"Non-finite float value for co-expression '{name}': {value!r}")
+        return parsed
+
+    @staticmethod
+    def _parse_int(value: Any, default: int, name: str) -> int:
+        """Convert an integer or INI string representation into an ``int``."""
+        if value is None or str(value).strip() == "":
+            return default
+        try:
+            return int(float(str(value).strip()))
+        except (TypeError, ValueError) as exc:
+            raise CoexpressionError(f"Invalid integer value for co-expression '{name}': {value!r}") from exc
+
+    @staticmethod
+    def _parse_k_values(raw_k: Union[str, int, Sequence[int], None]) -> List[int]:
+        """Parse single, list, comma/space-separated, or range ``k_values`` into unique integers >= 2."""
+        if raw_k is None:
+            return []
+        if isinstance(raw_k, (int, np.integer)):
+            return [int(raw_k)] if int(raw_k) >= 2 else []
+        if isinstance(raw_k, (list, tuple, set)):
+            parsed_seq: List[int] = []
+            for item in raw_k:
+                try:
+                    val = int(item)
+                    if val >= 2 and val not in parsed_seq:
+                        parsed_seq.append(val)
+                except (TypeError, ValueError):
+                    continue
+            return parsed_seq
+
+        text = str(raw_k).strip()
+        if not text or text.lower() == "none":
+            return []
+
+        k_list: List[int] = []
+        for token in re.split(r"[\s,]+", text):
+            if not token:
+                continue
+            range_match = re.match(r"^(\d+)-(\d+)$", token)
+            if range_match:
+                start_k = int(range_match.group(1))
+                end_k = int(range_match.group(2))
+                step = 1 if end_k >= start_k else -1
+                for val in range(start_k, end_k + step, step):
+                    if val >= 2 and val not in k_list:
+                        k_list.append(val)
+            elif token.isdigit():
+                val = int(token)
+                if val >= 2 and val not in k_list:
+                    k_list.append(val)
+        return k_list
+
+    def _resolve_parameters(
+        self,
+        tightness: Optional[float],
+        k_values: Optional[Union[str, int, Sequence[int]]],
+        outlier: Optional[float],
+        cluster_size: Optional[int],
+        replicates: Optional[bool],
+        preprocessing: Optional[bool],
+    ) -> Dict[str, Any]:
+        """Resolve effective co-expression parameters from explicit args, ``coexpression.ini``, and defaults."""
+        ini = self._config_section()
+
+        eff_tightness = (
+            self._parse_float(tightness, self.DEFAULT_TIGHTNESS, "tightness")
+            if tightness is not None
+            else self._parse_float(ini.get("tightness"), self.DEFAULT_TIGHTNESS, "tightness")
+        )
+        eff_outlier = (
+            self._parse_float(outlier, self.DEFAULT_OUTLIER, "outlier")
+            if outlier is not None
+            else self._parse_float(ini.get("outlier"), self.DEFAULT_OUTLIER, "outlier")
+        )
+        if eff_outlier < 0.0:
+            raise CoexpressionError(f"Co-expression 'outlier' threshold must be >= 0, got {eff_outlier}")
+
+        eff_cluster_size = (
+            self._parse_int(cluster_size, self.DEFAULT_CLUSTER_SIZE, "cluster_size")
+            if cluster_size is not None
+            else self._parse_int(ini.get("cluster_size"), self.DEFAULT_CLUSTER_SIZE, "cluster_size")
+        )
+        if eff_cluster_size < 1:
+            raise CoexpressionError(f"Co-expression 'cluster_size' must be >= 1, got {eff_cluster_size}")
+
+        eff_replicates = (
+            self._parse_bool(replicates, self.DEFAULT_REPLICATES)
+            if replicates is not None
+            else self._parse_bool(ini.get("replicates"), self.DEFAULT_REPLICATES)
+        )
+        eff_preprocessing = (
+            self._parse_bool(preprocessing, self.DEFAULT_PREPROCESSING)
+            if preprocessing is not None
+            else self._parse_bool(ini.get("preprocessing"), self.DEFAULT_PREPROCESSING)
+        )
+
+        raw_k: Any = k_values if k_values is not None else ini.get("k_values", self.DEFAULT_K_VALUES)
+        k_range = self._parse_k_values(raw_k)
+        if not k_range:
+            k_range = [2, 3, 4, 5, 6, 7, 8]
+
+        return {
+            "tightness": eff_tightness,
+            "k_values": ",".join(str(k) for k in k_range),
+            "k_range": k_range,
+            "outlier": eff_outlier,
+            "cluster_size": eff_cluster_size,
+            "replicates": eff_replicates,
+            "preprocessing": eff_preprocessing,
+        }
 
     def _load_matrix(self) -> pd.DataFrame:
         """Load expression matrix from Excel, CSV, or TSV."""
@@ -87,91 +248,124 @@ class PyCoexpression(BaseCoexpression):
                 df = pd.read_csv(path, sep="\t")
             else:
                 raise CoexpressionError(f"Unsupported matrix file format: {suffix}")
+        except CoexpressionError:
+            raise
         except Exception as exc:
             raise CoexpressionError(f"Failed to read expression matrix {path}: {exc}") from exc
 
         if df.empty:
             raise CoexpressionError(f"Expression matrix is empty: {path}")
 
-        # Assume first column contains Gene IDs
         gene_col = df.columns[0]
         df = df.rename(columns={gene_col: "Gene"})
+        df["Gene"] = df["Gene"].astype(str)
         return df
 
     def _collapse_replicates(self, df: pd.DataFrame) -> pd.DataFrame:
         """Collapse replicate columns by averaging them based on common prefix patterns."""
         cols = df.columns
-        group_map = {}
+        group_map: Dict[Any, str] = {}
         for col in cols:
             col_str = str(col)
-            # Match common replicate suffix patterns:
-            # 1. Sample_R1, Sample-R2, Sample_r3
             m1 = re.match(r"^(.*?)[_-][Rr]?\d+$", col_str)
-            if m1:
+            if m1 and m1.group(1):
                 group_map[col] = m1.group(1)
                 continue
-            # 2. Sample_1, Sample-2
             m2 = re.match(r"^(.*?)[_-]\d+$", col_str)
-            if m2:
+            if m2 and m2.group(1):
                 group_map[col] = m2.group(1)
                 continue
-            # 3. Sample1, Sample2 (trailing digits)
             m3 = re.match(r"^(.*?)\d+$", col_str)
-            if m3:
+            if m3 and m3.group(1):
                 group_map[col] = m3.group(1)
                 continue
-            # 4. Sample_A, Sample-B (separator followed by trailing letter)
             m4 = re.match(r"^(.*?)[_-][a-zA-Z]$", col_str)
-            if m4:
+            if m4 and m4.group(1):
                 group_map[col] = m4.group(1)
                 continue
-            # 5. M1A, M1B (trailing single letter preceded by digit)
             m5 = re.match(r"^([a-zA-Z0-9_-]*\d)[a-zA-Z]$", col_str)
-            if m5:
+            if m5 and m5.group(1):
                 group_map[col] = m5.group(1)
                 continue
             group_map[col] = col_str
 
         self._log("info", "Collapsing replicates using grouping: %s", str(group_map))
 
-        # Collapse columns (transpose, group by index, average, transpose back)
         collapsed = df.T.groupby(group_map).mean().T
 
-        # Preserve the original condition order
-        unique_groups = []
+        unique_groups: List[str] = []
         for col in cols:
             g = group_map[col]
             if g not in unique_groups:
                 unique_groups.append(g)
-        collapsed = collapsed[unique_groups]
-        return collapsed
+        return collapsed[unique_groups]
+
+    @staticmethod
+    def _compute_cluster_metrics(cluster_matrix: np.ndarray, centroid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Compute vectorized Pearson correlations and Euclidean distances to a cluster centroid."""
+        diffs = cluster_matrix - centroid[np.newaxis, :]
+        dists = np.linalg.norm(diffs, axis=1)
+
+        centered_rows = cluster_matrix - cluster_matrix.mean(axis=1, keepdims=True)
+        centered_centroid = centroid - float(centroid.mean())
+
+        row_norms = np.linalg.norm(centered_rows, axis=1)
+        centroid_norm = float(np.linalg.norm(centered_centroid))
+
+        corrs = np.zeros(cluster_matrix.shape[0], dtype=float)
+        if centroid_norm > 1e-12:
+            valid = row_norms > 1e-12
+            if np.any(valid):
+                raw_corr = (centered_rows[valid] @ centered_centroid) / (row_norms[valid] * centroid_norm)
+                corrs[valid] = np.clip(raw_corr, -1.0, 1.0)
+
+        return corrs, dists
 
     def _plot_cluster_profile(
         self,
         cluster_id: int,
-        cluster_data: pd.DataFrame,
-        centroid: pd.Series,
+        cluster_matrix: np.ndarray,
+        sample_labels: Sequence[str],
+        centroid: np.ndarray,
         output_path: Path,
     ) -> None:
-        """Plot and save a high-quality co-expression cluster profile plot."""
-        fig, ax = plt.subplots(figsize=(8, 5), dpi=300)
-        samples = cluster_data.columns
+        """Plot and save a headless-safe co-expression cluster profile figure using LineCollection."""
+        fig = Figure(figsize=(8, 5), dpi=300)
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
 
-        # Plot individual gene lines
-        for _, row in cluster_data.iterrows():
-            ax.plot(samples, row.values, color="#1f77b4", alpha=0.15, linewidth=1.2)
+        n_cols = len(sample_labels)
+        x_coords = np.arange(n_cols, dtype=float)
 
-        # Plot cluster mean profile (centroid)
+        if cluster_matrix.shape[0] > 0:
+            segments = np.empty((cluster_matrix.shape[0], n_cols, 2), dtype=float)
+            segments[:, :, 0] = x_coords[np.newaxis, :]
+            segments[:, :, 1] = cluster_matrix
+            line_collection = LineCollection(segments, colors="#1f77b4", linewidths=1.0, alpha=0.15)
+            ax.add_collection(line_collection)
+
         ax.plot(
-            samples,
-            centroid.values,
+            x_coords,
+            centroid,
             color="#d62728",
             linewidth=3.2,
             label="Centroid",
         )
 
+        ax.set_xlim(0.0, float(max(n_cols - 1, 1)))
+        y_min = float(min(cluster_matrix.min(), centroid.min())) if cluster_matrix.size else -1.0
+        y_max = float(max(cluster_matrix.max(), centroid.max())) if cluster_matrix.size else 1.0
+        y_pad = max(0.15 * (y_max - y_min), 0.25)
+        ax.set_ylim(y_min - y_pad, y_max + y_pad)
+
+        ax.set_xticks(x_coords)
+        if n_cols > 5:
+            ax.set_xticklabels([str(s) for s in sample_labels], rotation=45, ha="right")
+        else:
+            ax.set_xticklabels([str(s) for s in sample_labels])
+
         ax.set_title(
-            f"Cluster {cluster_id} (N = {len(cluster_data)} genes)",
+            f"Cluster {cluster_id} (N = {cluster_matrix.shape[0]} genes)",
             fontsize=14,
             fontweight="bold",
             pad=15,
@@ -179,97 +373,119 @@ class PyCoexpression(BaseCoexpression):
         ax.set_xlabel("Samples / Conditions", fontsize=12, labelpad=10)
         ax.set_ylabel("Z-score Normalized Expression", fontsize=12, labelpad=10)
 
-        if len(samples) > 5:
-            plt.xticks(rotation=45, ha="right")
-
         ax.grid(True, linestyle="--", alpha=0.5)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
-        plt.tight_layout()
+        fig.tight_layout()
         fig.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
 
     def run(
         self,
-        tightness: float = 1.0,
-        k_values: str = "4",
-        outlier: float = 3.0,
-        cluster_size: int = 11,
-        replicates: bool = False,
-        preprocessing: bool = False,
+        tightness: Optional[float] = None,
+        k_values: Optional[Union[str, int, Sequence[int]]] = None,
+        outlier: Optional[float] = None,
+        cluster_size: Optional[int] = None,
+        replicates: Optional[bool] = None,
+        preprocessing: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run the built-in PyCoexpression clustering tool."""
-        # 1. Handle dry-run mode
-        if self.dryrun:
-            self._log("info", "DRYRUN: Running built-in PyCoexpression clustering on matrix: %s", self.matrix_file)
-            return {"command": "pycoexpression_native_run", "out_dir": str(self.out_dir)}
+        params = self._resolve_parameters(
+            tightness=tightness,
+            k_values=k_values,
+            outlier=outlier,
+            cluster_size=cluster_size,
+            replicates=replicates,
+            preprocessing=preprocessing,
+        )
+        eff_tightness: float = params["tightness"]
+        k_range: List[int] = params["k_range"]
+        eff_outlier: float = params["outlier"]
+        eff_cluster_size: int = params["cluster_size"]
+        eff_replicates: bool = params["replicates"]
+        eff_preprocessing: bool = params["preprocessing"]
 
-        # 2. Load count matrix
+        public_params = {k: v for k, v in params.items() if k != "k_range"}
+
+        if self.dryrun:
+            self._log(
+                "info",
+                "DRYRUN: Running built-in PyCoexpression clustering on matrix: %s (params=%s)",
+                self.matrix_file,
+                public_params,
+            )
+            return {
+                "command": "pycoexpression_native_run",
+                "out_dir": str(self.out_dir),
+                "parameters": public_params,
+            }
+
         df_raw = self._load_matrix()
-        genes = df_raw["Gene"].values
+        genes = df_raw["Gene"].to_numpy(dtype=str)
         expression_df = df_raw.drop(columns=["Gene"])
 
-        # Convert everything to numeric, fill NaNs
+        if expression_df.shape[1] < 2:
+            raise CoexpressionError("At least 2 sample columns are required for co-expression clustering.")
+
         expression_df = expression_df.apply(pd.to_numeric, errors="coerce").fillna(0.0)
 
-        # 3. Optional log preprocessing
-        if preprocessing:
-            expression_df = np.log2(expression_df + 1.0)
+        if eff_preprocessing:
+            expression_df = np.log2(np.clip(expression_df, a_min=0.0, a_max=None) + 1.0)
 
-        # 4. Collapse replicates if requested
-        if replicates:
+        if eff_replicates:
             expression_df = self._collapse_replicates(expression_df)
+            if expression_df.shape[1] < 2:
+                raise CoexpressionError(
+                    "Replicate collapsing reduced the matrix to fewer than 2 conditions; "
+                    "disable --coexpression-replicates or supply >= 2 conditions."
+                )
 
-        # 5. Row Z-score normalization and flat-profile filtering
-        row_stds = expression_df.std(axis=1)
-        # Identify non-flat genes (variation SD >= 0.1)
-        non_flat_mask = row_stds >= 0.1
-        flat_count = np.sum(~non_flat_mask)
+        sample_labels = [str(col) for col in expression_df.columns]
+
+        row_stds = expression_df.std(axis=1).to_numpy(dtype=float)
+        non_flat_mask = np.isfinite(row_stds) & (row_stds >= 0.1)
+        flat_count = int(np.sum(~non_flat_mask))
         self._log("info", "Filtered out %d flat/non-responsive genes (SD < 0.1)", flat_count)
 
-        if np.sum(non_flat_mask) < 2:
+        n_non_flat = int(np.sum(non_flat_mask))
+        if n_non_flat < 2:
             raise CoexpressionError("Not enough non-flat genes available for clustering.")
 
-        filtered_expr = expression_df[non_flat_mask]
+        filtered_expr = expression_df.iloc[np.flatnonzero(non_flat_mask)]
         filtered_genes = genes[non_flat_mask]
 
-        # Calculate Z-score
         mean_profiles = filtered_expr.mean(axis=1)
-        std_profiles = filtered_expr.std(axis=1).replace(0, 1.0)
-        scaled_values = filtered_expr.sub(mean_profiles, axis=0).div(std_profiles, axis=0).values
-        scaled_df = pd.DataFrame(scaled_values, index=filtered_genes, columns=expression_df.columns)
+        std_profiles = filtered_expr.std(axis=1).replace(0.0, 1.0)
+        scaled_values = filtered_expr.sub(mean_profiles, axis=0).div(std_profiles, axis=0).to_numpy(dtype=float)
 
-        # 6. Parse K values and select optimal K
-        try:
-            parts = re.split(r"[\s,]+", str(k_values).strip())
-            k_range = [int(p) for p in parts if p.isdigit()]
-        except Exception:
-            k_range = []
+        valid_k_candidates = [k for k in k_range if 2 <= k < n_non_flat]
+        if not valid_k_candidates:
+            fallback_k = max(2, n_non_flat - 1) if n_non_flat > 2 else 1
+            if fallback_k < 2:
+                raise CoexpressionError(
+                    f"Need at least 3 non-flat genes for K >= 2 clustering (found {n_non_flat})."
+                )
+            valid_k_candidates = [fallback_k]
 
-        if not k_range:
-            k_range = [2, 3, 4, 5, 6, 7, 8]
-
-        # Estimate optimal K if range is provided
-        if len(k_range) > 1:
-            best_k = k_range[0]
+        if len(valid_k_candidates) > 1:
+            best_k = valid_k_candidates[0]
             best_score = -1.0
-            n_samples = scaled_df.shape[0]
 
-            # Subsample up to 2000 genes for fast silhouette evaluation
-            if n_samples > 2000:
-                np.random.seed(42)
-                sub_indices = np.random.choice(n_samples, 2000, replace=False)
-                sub_data = scaled_df.iloc[sub_indices].values
+            if n_non_flat > 2000:
+                rng = np.random.default_rng(42)
+                sub_indices = rng.choice(n_non_flat, size=2000, replace=False)
+                sub_data = scaled_values[sub_indices]
             else:
-                sub_data = scaled_df.values
+                sub_data = scaled_values
 
-            for k in k_range:
-                if k >= n_samples or k < 2:
+            for k in valid_k_candidates:
+                if k >= sub_data.shape[0]:
                     continue
                 kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
                 labels = kmeans.fit_predict(sub_data)
-                score = silhouette_score(sub_data, labels)
+                if len(np.unique(labels)) < 2:
+                    continue
+                score = float(silhouette_score(sub_data, labels))
                 self._log("info", "Silhouette score for K=%d: %.4f", k, score)
                 if score > best_score:
                     best_score = score
@@ -277,111 +493,94 @@ class PyCoexpression(BaseCoexpression):
             k_opt = best_k
             self._log("info", "Selected optimal K = %d with Silhouette score %.4f", k_opt, best_score)
         else:
-            k_opt = k_range[0]
+            k_opt = valid_k_candidates[0]
             self._log("info", "Using specified K = %d", k_opt)
 
-        # 7. Run KMeans clustering
         kmeans = KMeans(n_clusters=k_opt, random_state=42, n_init=20)
-        initial_labels = kmeans.fit_predict(scaled_df.values) + 1  # 1-indexed clusters
+        initial_labels = kmeans.fit_predict(scaled_values) + 1
 
-        # 8. Outlier filtering (distance and correlation)
-        filtered_assignments = []
-        min_corr = 0.5 + 0.2 * tightness  # default tightness=1.0 -> min_corr=0.7
+        filtered_assignments: List[Dict[str, Any]] = []
+        min_corr = 0.5 + 0.2 * eff_tightness
 
         for c in range(1, k_opt + 1):
-            cluster_mask = initial_labels == c
-            c_genes = filtered_genes[cluster_mask]
-            c_data = scaled_df.loc[c_genes]
-
-            if len(c_genes) == 0:
+            cluster_indices = np.flatnonzero(initial_labels == c)
+            if cluster_indices.size == 0:
                 continue
 
-            centroid = c_data.mean(axis=0)
+            c_values = scaled_values[cluster_indices]
+            centroid = c_values.mean(axis=0)
+            corrs, dists = self._compute_cluster_metrics(c_values, centroid)
 
-            # Compute correlation and distance for each gene in cluster
-            corrs = []
-            dists = []
-            for gene, row in c_data.iterrows():
-                r, _ = stats.pearsonr(row.values, centroid.values)
-                corrs.append(r)
-                d = np.linalg.norm(row.values - centroid.values)
-                dists.append(d)
+            mean_d = float(dists.mean())
+            std_d = float(dists.std())
+            dist_threshold = mean_d + eff_outlier * std_d if std_d > 1e-5 else float("inf")
 
-            dists = np.array(dists)
-            mean_d = dists.mean()
-            std_d = dists.std()
-            dist_threshold = mean_d + outlier * std_d if std_d > 1e-5 else float("inf")
-
-            for idx, gene in enumerate(c_genes):
-                r = corrs[idx]
-                d = dists[idx]
-                is_outlier = (r < min_corr) or (d > dist_threshold)
-
+            outlier_mask = (corrs < min_corr) | (dists > dist_threshold)
+            for local_i, filt_idx in enumerate(cluster_indices):
                 filtered_assignments.append(
                     {
-                        "Gene": gene,
-                        "Cluster": -1 if is_outlier else c,
-                        "Correlation": r,
-                        "Distance": d,
+                        "filtered_idx": int(filt_idx),
+                        "Gene": str(filtered_genes[filt_idx]),
+                        "Cluster": -1 if bool(outlier_mask[local_i]) else c,
+                        "Correlation": float(corrs[local_i]),
+                        "Distance": float(dists[local_i]),
                     }
                 )
 
-        # 9. Enforce minimum cluster size constraint
-        from collections import Counter
-
         sizes = Counter(item["Cluster"] for item in filtered_assignments if item["Cluster"] != -1)
-        valid_clusters = {c for c, size in sizes.items() if size >= cluster_size}
+        valid_clusters = {c for c, size in sizes.items() if size >= eff_cluster_size}
 
-        # Save final assignments, marking discarded cluster genes as unclustered (-1)
-        final_assignments = []
+        final_assignments: List[Dict[str, Any]] = []
         for item in filtered_assignments:
             c = item["Cluster"]
             if c != -1 and c not in valid_clusters:
-                final_assignments.append(
-                    {
-                        "Gene": item["Gene"],
-                        "Cluster": -1,
-                        "Correlation": item["Correlation"],
-                        "Distance": item["Distance"],
-                    }
-                )
+                final_assignments.append({**item, "Cluster": -1})
             else:
                 final_assignments.append(item)
 
-        # 10. Write results to files
-        # Create a full map from all input genes to final clusters
-        full_assign_map = {g: -1 for g in genes}
+        row_cluster_labels = np.full(len(genes), -1, dtype=int)
+        non_flat_row_positions = np.flatnonzero(non_flat_mask)
         for item in final_assignments:
-            full_assign_map[item["Gene"]] = item["Cluster"]
+            orig_row = non_flat_row_positions[item["filtered_idx"]]
+            row_cluster_labels[orig_row] = item["Cluster"]
 
-        # Master assignment file
-        master_df = pd.DataFrame(
-            {
-                "Gene": genes,
-                "Cluster": [full_assign_map[g] for g in genes],
-            }
-        )
+        master_df = pd.DataFrame({"Gene": genes, "Cluster": row_cluster_labels})
         master_file = self.out_dir / "coexpression_clusters.tsv"
         master_df.to_csv(master_file, sep="\t", index=False)
 
-        # Write cluster files and generate profile plots
         for c in sorted(valid_clusters):
-            c_genes = [item["Gene"] for item in final_assignments if item["Cluster"] == c]
-            c_data = scaled_df.loc[c_genes]
-            centroid = c_data.mean(axis=0)
+            member_filt_indices = [item["filtered_idx"] for item in final_assignments if item["Cluster"] == c]
+            c_genes = [str(filtered_genes[idx]) for idx in member_filt_indices]
+            c_matrix = scaled_values[member_filt_indices]
+            centroid = c_matrix.mean(axis=0)
 
-            # Gene list file
             c_file = self.out_dir / f"Cluster_{c}.tsv"
             pd.DataFrame({"Gene": c_genes}).to_csv(c_file, sep="\t", index=False)
 
-            # Plot profile
             plot_file = self.out_dir / f"Cluster_{c}.png"
-            self._plot_cluster_profile(c, c_data, centroid, plot_file)
+            self._plot_cluster_profile(c, c_matrix, sample_labels, centroid, plot_file)
 
-        # Write unclustered genes list
-        unclustered_genes = [g for g in genes if full_assign_map[g] == -1]
+        unclustered_genes = genes[row_cluster_labels == -1].tolist()
         unclustered_file = self.out_dir / "Unclustered_genes.tsv"
         pd.DataFrame({"Gene": unclustered_genes}).to_csv(unclustered_file, sep="\t", index=False)
 
-        self._log("info", "Finished built-in co-expression clustering. Created %d valid clusters.", len(valid_clusters))
-        return {"command": "pycoexpression_native_run", "out_dir": str(self.out_dir)}
+        n_clustered = int(np.sum(row_cluster_labels != -1))
+        self._log(
+            "info",
+            "Finished built-in co-expression clustering: %d valid clusters, %d clustered genes, %d unclustered genes.",
+            len(valid_clusters),
+            n_clustered,
+            len(unclustered_genes),
+        )
+        return {
+            "command": "pycoexpression_native_run",
+            "out_dir": str(self.out_dir),
+            "k_selected": int(k_opt),
+            "valid_clusters": len(valid_clusters),
+            "clustered_genes": n_clustered,
+            "unclustered_genes": len(unclustered_genes),
+            "parameters": public_params,
+        }
+
+
+__author__ = "Naveen Duhan"

@@ -41,8 +41,36 @@ from ...modules.reporting import ReportGenerator, ReportGenerationError
 
 
 class DownstreamRunner:
+    """Coordinate sample clustering, gene co-expression clustering, and summary reporting."""
+
     def __init__(self, pipeline_context):
+        """Initialize the downstream runner with a shared Pipeline context."""
         self.ctx = pipeline_context
+
+    def _resolve_normalized_counts_file(self) -> Path:
+        """Resolve the normalized counts Excel file from standard output or checkpoint state."""
+        default_file = (
+            Path(self.ctx.output_dir)
+            / "4.Normalization"
+            / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx"
+        )
+        if default_file.exists():
+            return default_file
+
+        norm_results = getattr(self.ctx, "normalization_results", None)
+        if isinstance(norm_results, dict):
+            candidate = norm_results.get("normalized_counts_file")
+            if candidate and Path(candidate).exists():
+                return Path(candidate)
+
+        ckpt = getattr(self.ctx, "checkpoint_manager", None)
+        if ckpt is not None and hasattr(ckpt, "get_stage_metadata"):
+            norm_meta = ckpt.get_stage_metadata("normalization") or {}
+            candidate = norm_meta.get("output_file")
+            if candidate and Path(candidate).exists():
+                return Path(candidate)
+
+        return default_file
 
     def run_coexpression_analysis(self) -> bool:
         """Run gene co-expression analysis from normalized counts."""
@@ -58,11 +86,7 @@ class DownstreamRunner:
             coexpression_dir = Path(self.ctx.output_dir) / "5.Coexpression"
             self.ctx._clean_and_create_directory(coexpression_dir, "co-expression analysis")
 
-            normalized_file = (
-                Path(self.ctx.output_dir)
-                / "4.Normalization"
-                / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx"
-            )
+            normalized_file = self._resolve_normalized_counts_file()
             if not normalized_file.exists() and not self.ctx.dryrun:
                 self.ctx.logger.error(f"Normalized counts file not found for co-expression analysis: {normalized_file}")
                 return False
@@ -71,6 +95,7 @@ class DownstreamRunner:
             runner = PyCoexpression(
                 matrix_file=str(normalized_file),
                 out_dir=str(coexpression_dir),
+                param_dir=getattr(self.ctx, "param_dir", None),
                 logger=self.ctx.logger.logger,
                 dryrun=self.ctx.dryrun,
                 dry_run_manager=self.ctx.dry_run_manager,
@@ -89,6 +114,11 @@ class DownstreamRunner:
                 "input_file": str(normalized_file),
                 "output_directory": str(coexpression_dir),
                 "command": result.get("command"),
+                "parameters": result.get("parameters"),
+                "k_selected": result.get("k_selected"),
+                "valid_clusters": result.get("valid_clusters"),
+                "clustered_genes": result.get("clustered_genes"),
+                "unclustered_genes": result.get("unclustered_genes"),
                 "execution_time": datetime.now().isoformat(),
             }
             self.ctx.checkpoint_manager.mark_stage_complete("coexpression", metadata=metadata, dry_run=self.ctx.dryrun)
@@ -109,11 +139,7 @@ class DownstreamRunner:
             clustering_dir = Path(self.ctx.output_dir) / "5.Clustering"
             self.ctx._clean_and_create_directory(clustering_dir, "sample clustering")
 
-            normalized_file = (
-                Path(self.ctx.output_dir)
-                / "4.Normalization"
-                / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx"
-            )
+            normalized_file = self._resolve_normalized_counts_file()
             if not normalized_file.exists() and not self.ctx.dryrun:
                 self.ctx.logger.error(f"Normalized counts file not found for clustering: {normalized_file}")
                 return False
@@ -185,3 +211,6 @@ class DownstreamRunner:
         except Exception as exc:
             self.ctx.logger.error(f"Unexpected report generation failure: {exc}")
             return False
+
+
+__author__ = "Naveen Duhan"
