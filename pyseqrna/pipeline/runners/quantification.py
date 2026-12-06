@@ -27,7 +27,7 @@ Classes / Functions / Exceptions:
     - QuantificationRunner: Coordinates expression quantification, count normalization, and multimapped groups analyses.
 
 :Created: May 20, 2021
-:Updated: May 12, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -45,7 +45,15 @@ from ...modules.multimapped_groups import create_multimapped_groups_analyzer
 
 
 class QuantificationRunner:
+    """Coordinate expression quantification, count normalization, and multimapped groups analyses."""
+
     def __init__(self, pipeline_context):
+        """
+        Initialize the quantification runner with a pipeline context.
+
+        Args:
+            pipeline_context: Active ``Pipeline`` context instance.
+        """
         self.ctx = pipeline_context
 
     def run_multimapped_groups(self) -> bool:
@@ -115,10 +123,13 @@ class QuantificationRunner:
             mmg_analyzer = create_multimapped_groups_analyzer(
                 bam_files=bam_files,
                 gff_file=self.ctx.feature_file,
+                reference_genome=self.ctx.reference_genome,
                 out_dir=str(mmg_dir),
                 feature=self.ctx.mmg_feature,
                 min_count=self.ctx.mmg_min_count,
                 percent_sample=self.ctx.mmg_percent_sample,
+                stranded=getattr(self.ctx, "mmg_stranded", "no"),
+                export_fasta=getattr(self.ctx, "mmg_export_fasta", True),
                 logger=self.ctx.logger.logger,
                 dryrun=self.ctx.dryrun,
                 dry_run_manager=self.ctx.dry_run_manager,
@@ -583,3 +594,6 @@ class QuantificationRunner:
         except Exception as e:
             self.ctx.logger.error(f"Count normalization failed: {str(e)}")
             return False
+
+
+__author__ = "Naveen Duhan"

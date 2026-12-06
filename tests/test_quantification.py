@@ -14,13 +14,18 @@ sequential and multi-process ``ProcessPoolExecutor`` execution for
 :Version: 1.0.0
 """
 
+from collections import Counter
 from pathlib import Path
+import time
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
-from pyseqrna.modules.multimapped_groups.analyzer import MultimappedGroupsAnalyzer
+from pyseqrna.modules.multimapped_groups import (
+    MultimappedGroupsAnalyzer,
+    filter_mmg_fasta_by_ids,
+)
 from pyseqrna.modules.quantification.featurecounts import FeatureCountsQuantifier as FeatureCounts
 from pyseqrna.modules.quantification.genomic_overlaps import GenomicOverlapsQuantifier, OverlapMode
 
@@ -154,7 +159,7 @@ def _create_mini_gff_and_bams(base_dir: Path) -> tuple[Path, dict[str, str]]:
             seg2 = pysam.AlignedSegment()
             seg2.query_name = qname
             seg2.query_sequence = "G" * 50
-            seg2.flag = 0
+            seg2.flag = 0x100  # Secondary alignment at paralog locus AT1G01020!
             seg2.reference_id = 0
             seg2.reference_start = 520
             seg2.mapping_quality = 3
@@ -209,35 +214,181 @@ def test_genomic_overlaps_parallel_matches_sequential(tmp_path):
 
 
 def test_multimapped_groups_parallel_matches_sequential(tmp_path):
-    """Verify ProcessPoolExecutor MultimappedGroupsAnalyzer matches sequential MMG counts."""
+    """Verify ProcessPoolExecutor MultimappedGroupsAnalyzer captures 0x100 secondary paralogs and matches sequential."""
     gff_path, bam_dict = _create_mini_gff_and_bams(tmp_path)
+    genome_fa = tmp_path / "mini_genome.fa"
+    genome_fa.write_text(">chr1\n" + ("ACGT" * 500) + "\n", encoding="utf-8")
 
     seq_mmg = MultimappedGroupsAnalyzer(
         bam_files=bam_dict,
         gff_file=str(gff_path),
+        reference_genome=str(genome_fa),
         out_dir=str(tmp_path / "mmg_seq"),
         min_count=1,
         percent_sample=0.5,
         cpu_threads=1,
     )
-    res_seq = seq_mmg.run(save_results=False)
+    res_seq = seq_mmg.run(save_results=True)
 
     par_mmg = MultimappedGroupsAnalyzer(
         bam_files=bam_dict,
         gff_file=str(gff_path),
+        reference_genome=str(genome_fa),
         out_dir=str(tmp_path / "mmg_par"),
         min_count=1,
         percent_sample=0.5,
         cpu_threads=3,
     )
-    res_par = par_mmg.run(save_results=False)
+    res_par = par_mmg.run(save_results=True)
 
     pd.testing.assert_frame_equal(res_par["results"], res_seq["results"])
     assert par_mmg.sample_summaries == seq_mmg.sample_summaries
     assert len(res_par["results"]) == 1
     row = res_par["results"].iloc[0]
-    assert row["Gene"] == "AT1G01010-AT1G01020"
+    assert row["Gene"] == "AT1G01010;AT1G01020"
     assert (int(row["S1"]), int(row["S2"]), int(row["S3"])) == (3, 4, 5)
+    assert (tmp_path / "mmg_par" / "sequences" / "mmg_representatives.fa").is_file()
+    assert (tmp_path / "mmg_par" / "sequences" / "mmg_shared_footprints.fa").is_file()
+
+
+def test_mmg_support_gated_inverted_index_collapse_and_hyphenated_genes(tmp_path):
+    """Verify support-gated O(G*d) collapsing preserves hyphenated IDs and ignores 1-read artifacts."""
+    gff_path = tmp_path / "genes.gff3"
+    gff_path.write_text(
+        "##gff-version 3\nchr1\t.\tgene\t1\t200\t.\t+\t.\tID=HLA-A\nchr2\t.\tgene\t1\t200\t.\t+\t.\tID=HLA-B\n",
+        encoding="utf-8",
+    )
+    analyzer = MultimappedGroupsAnalyzer(
+        bam_files={"S1": "a.bam", "S2": "b.bam"},
+        gff_file=str(gff_path),
+        out_dir=str(tmp_path / "out"),
+        min_count=50,
+        percent_sample=0.5,
+        dryrun=True,
+    )
+
+    # 1) Supported 3-gene family HLA-A;HLA-B;HLA-C absorbs HLA-A;HLA-B cleanly
+    # 2) Unsupported 1-read artifact AT1G01010;AT1G01020;AT9G99999 MUST NOT absorb 500-read AT1G01010;AT1G01020!
+    counts_s1 = Counter(
+        {
+            ("HLA-A", "HLA-B"): 40,
+            ("HLA-A", "HLA-B", "HLA-C"): 80,
+            ("AT1G01010", "AT1G01020"): 500,
+            ("AT1G01010", "AT1G01020", "AT9G99999"): 1,
+        }
+    )
+    counts_s2 = Counter(
+        {
+            ("HLA-A", "HLA-B"): 30,
+            ("HLA-A", "HLA-B", "HLA-C"): 90,
+            ("AT1G01010", "AT1G01020"): 480,
+        }
+    )
+    # Add 2,000 synthetic 1-read noise pairs to verify sub-second inverted index speed
+    for k in range(2000):
+        counts_s1[(f"NOISE_A_{k}", f"NOISE_B_{k}")] = 1
+
+    t0 = time.perf_counter()
+    collapsed = analyzer._collapse_groups({"S1": counts_s1, "S2": counts_s2})
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.0
+
+    # HLA-A;HLA-B merged into supported HLA-A;HLA-B;HLA-C (40+80=120, 30+90=120)
+    assert collapsed["S1"][("HLA-A", "HLA-B", "HLA-C")] == 120
+    assert collapsed["S2"][("HLA-A", "HLA-B", "HLA-C")] == 120
+    assert ("HLA-A", "HLA-B") not in collapsed["S1"]
+
+    # Real 500-read pair AT1G01010;AT1G01020 was NOT swallowed into 1-read AT9G99999 artifact!
+    assert collapsed["S1"][("AT1G01010", "AT1G01020")] == 500
+    assert collapsed["S2"][("AT1G01010", "AT1G01020")] == 480
+
+
+def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
+    """Verify spliced member/representative/footprint FASTA generation, reverse-complementing, and DEG subsetting."""
+    from pyseqrna.modules.multimapped_groups.analyzer import _reverse_complement
+
+    exon1_seq = "ATGGCCATTGTAATGGGCCGCTGAAAGGGTGCCCGATAG"  # 39 bp
+    intron_seq = "GTAAGT" + ("T" * 30) + "TTGCAG"  # 42 bp
+    exon2_seq = "CCGGTTAACCGGTTAACCGGTTAACCGGTTAA"  # 32 bp
+    spliced_expected = exon1_seq + exon2_seq
+
+    # chr1 (+) has AT1G01010; chr2 (-) has reverse-complement paralog AT2G02020 (with 1 SNP)
+    paralog_spliced = exon1_seq[:-1] + "A" + exon2_seq
+    chr1_seq = ("N" * 20) + exon1_seq + intron_seq + exon2_seq + ("N" * 20)
+    # On '-' strand, genomic forward carries revcomp(exon2) + revcomp(intron) + revcomp(exon1_mut)
+    chr2_seq = (
+        ("N" * 30)
+        + _reverse_complement(exon2_seq)
+        + _reverse_complement(intron_seq)
+        + _reverse_complement(paralog_spliced[: len(exon1_seq)])
+        + ("N" * 30)
+    )
+
+    genome_fa = tmp_path / "genome.fa"
+    genome_fa.write_text(f">chr1\n{chr1_seq}\n>chr2\n{chr2_seq}\n", encoding="utf-8")
+
+    # 1-based inclusive coordinates for GFF3
+    c1_e1_s, c1_e1_e = 21, 20 + len(exon1_seq)
+    c1_e2_s = c1_e1_e + len(intron_seq) + 1
+    c1_e2_e = c1_e2_s + len(exon2_seq) - 1
+
+    c2_e2_s, c2_e2_e = 31, 30 + len(exon2_seq)
+    c2_e1_s = c2_e2_e + len(intron_seq) + 1
+    c2_e1_e = c2_e1_s + len(exon1_seq) - 1
+
+    gff_path = tmp_path / "paralog.gff3"
+    gff_path.write_text(
+        "\n".join(
+            [
+                "##gff-version 3",
+                f"chr1\t.\tgene\t{c1_e1_s}\t{c1_e2_e}\t.\t+\t.\tID=gene:AT1G01010",
+                f"chr1\t.\tmRNA\t{c1_e1_s}\t{c1_e2_e}\t.\t+\t.\tID=transcript:AT1G01010.1;Parent=gene:AT1G01010",
+                f"chr1\t.\texon\t{c1_e1_s}\t{c1_e1_e}\t.\t+\t.\tParent=transcript:AT1G01010.1",
+                f"chr1\t.\texon\t{c1_e2_s}\t{c1_e2_e}\t.\t+\t.\tParent=transcript:AT1G01010.1",
+                f"chr2\t.\tgene\t{c2_e2_s}\t{c2_e1_e}\t.\t-\t.\tID=gene:AT2G02020",
+                f"chr2\t.\tmRNA\t{c2_e2_s}\t{c2_e1_e}\t.\t-\t.\tID=transcript:AT2G02020.1;Parent=gene:AT2G02020",
+                f"chr2\t.\texon\t{c2_e2_s}\t{c2_e2_e}\t.\t-\t.\tParent=transcript:AT2G02020.1",
+                f"chr2\t.\texon\t{c2_e1_s}\t{c2_e1_e}\t.\t-\t.\tParent=transcript:AT2G02020.1",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "mmg_out"
+    analyzer = MultimappedGroupsAnalyzer(
+        bam_files={"S1": str(tmp_path / "S1.bam"), "S2": str(tmp_path / "S2.bam")},
+        gff_file=str(gff_path),
+        reference_genome=str(genome_fa),
+        out_dir=str(out_dir),
+        feature="exon",
+        export_fasta=True,
+    )
+    analyzer._load_gene_intervals()
+
+    results_df = pd.DataFrame(
+        [{"MMG": "MMG_1", "Gene": "AT1G01010;AT2G02020", "S1": 250, "S2": 310}]
+    )
+    created = analyzer._export_mmg_sequences_and_metadata(results_df)
+    assert len(created) == 5
+
+    meta_df = analyzer.metadata_df
+    assert len(meta_df) == 1
+    assert meta_df.iloc[0]["Group_Class"] == "trans_paralog"
+    assert meta_df.iloc[0]["Group_Size"] == 2
+    assert float(meta_df.iloc[0]["Mean_Seq_Identity_Pct"]) > 95.0
+
+    member_fa = (out_dir / "sequences" / "mmg_member_transcripts.fa").read_text(encoding="utf-8")
+    assert spliced_expected in member_fa.replace("\n", "")
+    assert paralog_spliced in member_fa.replace("\n", "")
+
+    rep_fa_path = out_dir / "sequences" / "mmg_representatives.fa"
+    deg_fa_path = tmp_path / "Filtered_DEG_MMGs_representatives.fa"
+    written = filter_mmg_fasta_by_ids(rep_fa_path, deg_fa_path, {"MMG_1": ["A6-M6", "V6-M6"]})
+    assert written == deg_fa_path
+    deg_text = deg_fa_path.read_text(encoding="utf-8")
+    assert ">MMG_1|" in deg_text
+    assert "|deg_comparisons=A6-M6,V6-M6" in deg_text
 
 
 __author__ = "Naveen Duhan"

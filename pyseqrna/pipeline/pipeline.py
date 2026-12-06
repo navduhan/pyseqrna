@@ -30,7 +30,7 @@ Classes / Functions / Exceptions:
     - _RawLoggerAdapter: Internal logger adapter class to wrap standard logging into LogManager.
 
 :Created: May 20, 2021
-:Updated: May 12, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -40,6 +40,7 @@ import sys
 import logging
 import json
 import platform
+import re
 import subprocess
 import pandas as pd
 from typing import Dict, List, Optional, Any, Tuple
@@ -207,11 +208,13 @@ class Pipeline:
         run_multimapped_groups: bool = False,
         mmg_min_count: int = 100,
         mmg_percent_sample: float = 0.5,
-        mmg_feature: str = "gene",
+        mmg_feature: str = "exon",
         mmg_min_overlap: int = 1,
         mmg_fraction_overlap: float = 0.0,
         mmg_include_ambiguous_unique: bool = True,
         mmg_collapse_contained_groups: bool = True,
+        mmg_stranded: str = "no",
+        mmg_export_fasta: bool = True,
         normalize_counts: bool = False,
         normalization_method: str = "rpkm",
         skip_normalization_plots: bool = False,
@@ -459,6 +462,8 @@ class Pipeline:
         self.mmg_fraction_overlap = mmg_fraction_overlap
         self.mmg_include_ambiguous_unique = mmg_include_ambiguous_unique
         self.mmg_collapse_contained_groups = mmg_collapse_contained_groups
+        self.mmg_stranded = mmg_stranded
+        self.mmg_export_fasta = bool(mmg_export_fasta)
         self.normalize_counts = normalize_counts
         self.normalization_method = normalization_method
         self.skip_normalization_plots = skip_normalization_plots
@@ -1663,13 +1668,46 @@ class Pipeline:
         """
         return self.diffexp.run_differential_expression()
 
+    def _load_unique_gene_counts_for_mmg(self, sample_cols: List[str]) -> Optional[pd.DataFrame]:
+        """
+        Load the primary unique-gene count matrix so MMG differential expression estimates
+        library size factors and dispersions jointly across the full transcriptome.
+
+        Args:
+            sample_cols: Ordered sample column names from ``Raw_MMGcounts``.
+
+        Returns:
+            Optional[pd.DataFrame]: Unique-gene count DataFrame matching ``['Gene'] + sample_cols``,
+            or ``None`` if unavailable.
+        """
+        candidates: List[Any] = []
+        if self.quantification_results is not None:
+            candidates.append(self.quantification_results)
+        quant_dir = Path(self.output_dir) / "3.Quantification"
+        candidates.extend([quant_dir / "Raw_Counts.tsv", quant_dir / "Raw_Counts.xlsx"])
+
+        for cand in candidates:
+            try:
+                if isinstance(cand, pd.DataFrame):
+                    df = cand.copy()
+                else:
+                    p = Path(str(cand))
+                    if not p.is_file():
+                        continue
+                    df = pd.read_csv(p, sep="\t") if p.suffix.lower() == ".tsv" else pd.read_excel(p)
+                if "Gene" in df.columns and all(col in df.columns for col in sample_cols):
+                    return df[["Gene"] + sample_cols].copy()
+            except Exception:
+                continue
+        return None
+
     def _run_mmg_differential_expression(
         self,
         diffexp_dir: Path,
         processed_targets: pd.DataFrame,
         actual_combinations: List[str],
     ) -> Optional[Dict[str, Any]]:
-        """Run differential expression and filtering for multimapped gene groups."""
+        """Run differential expression, filtering, and DEG-MMG FASTA subsetting for multimapped gene groups."""
         raw_mmg_tsv = Path(self.output_dir) / "3.Quantification" / "Raw_MMGcounts.tsv"
         raw_mmg_file = (
             raw_mmg_tsv if raw_mmg_tsv.exists() else Path(self.output_dir) / "3.Quantification" / "Raw_MMGcounts.xlsx"
@@ -1682,7 +1720,8 @@ class Pipeline:
             return None
 
         try:
-            from ..modules.diffexp import create_diffexp_analyzer, create_deg_filter
+            from ..modules.annotation.enrichment_base import adjust_pvalues
+            from ..modules.diffexp import create_deg_filter, create_diffexp_analyzer
 
             self.logger.info(
                 "Starting MMG differential expression analysis with %s",
@@ -1697,12 +1736,32 @@ class Pipeline:
                 )
                 return None
 
+            sample_cols = [c for c in raw_mmg_counts.columns if c not in {"MMG", "Gene"}]
             mmg_gene_map = raw_mmg_counts[["MMG", "Gene"]].drop_duplicates()
-            mmg_count_matrix = raw_mmg_counts.drop(columns=["Gene"]).rename(columns={"MMG": "Gene"})
+            mmg_count_matrix = raw_mmg_counts[["MMG"] + sample_cols].rename(columns={"MMG": "Gene"})
+            mmg_id_set = set(mmg_count_matrix["Gene"].astype(str))
+
+            # Jointly include unique-gene counts so size factors (TMM / median-of-ratios) and
+            # dispersion trends reflect full library depth rather than only ~1-2% MMG reads.
+            base_gene_counts = self._load_unique_gene_counts_for_mmg(sample_cols)
+            used_joint_library = False
+            if base_gene_counts is not None and not base_gene_counts.empty:
+                base_filtered = base_gene_counts[~base_gene_counts["Gene"].astype(str).isin(mmg_id_set)].copy()
+                if not base_filtered.empty:
+                    de_input_matrix = pd.concat([base_filtered, mmg_count_matrix], ignore_index=True)
+                    used_joint_library = True
+                    self.logger.info(
+                        "Estimating MMG library size factors and dispersions jointly with %d unique genes",
+                        len(base_filtered),
+                    )
+                else:
+                    de_input_matrix = mmg_count_matrix
+            else:
+                de_input_matrix = mmg_count_matrix
 
             mmg_module = create_diffexp_analyzer(
                 tool_name=self.diffexp_tool,
-                count_matrix_file=mmg_count_matrix,
+                count_matrix_file=de_input_matrix,
                 sample_info_file=processed_targets,
                 comparisons=actual_combinations,
                 out_dir=str(diffexp_dir),
@@ -1729,9 +1788,45 @@ class Pipeline:
                 self.logger.warning("MMG differential expression produced no combined results")
                 return None
 
+            if used_joint_library:
+                combined_results = combined_results[combined_results["Gene"].astype(str).isin(mmg_id_set)].copy()
+                # Re-adjust Benjamini-Hochberg FDR across the tested MMG family per comparison
+                for comp in actual_combinations:
+                    for p_prefix, fdr_prefix in (("PValue", "FDR"), ("pvalue", "padj"), ("P.Value", "adj.P.Val")):
+                        p_col = f"{p_prefix}({comp})"
+                        f_col = f"{fdr_prefix}({comp})"
+                        if p_col in combined_results.columns and f_col in combined_results.columns:
+                            p_vals = pd.to_numeric(combined_results[p_col], errors="coerce").to_numpy()
+                            combined_results[f_col] = adjust_pvalues(p_vals, method="fdr_bh")
+
+            if combined_results.empty:
+                self.logger.warning("No MMG rows found in differential expression output")
+                return None
+
             combined_results = combined_results.rename(columns={"Gene": "MMG"})
             combined_results = combined_results.merge(mmg_gene_map, on="MMG", how="left")
-            ordered_columns = ["MMG", "Gene"] + [col for col in combined_results.columns if col not in {"MMG", "Gene"}]
+
+            # Attach structural/sequence metadata if generated during quantification stage
+            mmg_meta_tsv = (
+                Path(self.output_dir) / "3.Quantification" / "multimapped_groups" / "multimapped_groups_metadata.tsv"
+            )
+            extra_meta_cols: List[str] = []
+            if mmg_meta_tsv.is_file():
+                try:
+                    meta_df = pd.read_csv(mmg_meta_tsv, sep="\t")
+                    keep_meta = [
+                        c
+                        for c in ("MMG", "Group_Size", "Group_Class", "Chromosomes", "Mean_Seq_Identity_Pct", "Representative_Gene")
+                        if c in meta_df.columns
+                    ]
+                    if "MMG" in keep_meta and len(keep_meta) > 1:
+                        combined_results = combined_results.merge(meta_df[keep_meta], on="MMG", how="left")
+                        extra_meta_cols = [c for c in keep_meta if c != "MMG"]
+                except Exception:
+                    extra_meta_cols = []
+
+            front_cols = ["MMG", "Gene"] + extra_meta_cols
+            ordered_columns = front_cols + [col for col in combined_results.columns if col not in set(front_cols)]
             combined_results = combined_results[ordered_columns]
 
             output_files: List[str] = []
@@ -1813,13 +1908,29 @@ class Pipeline:
 
         diff_genes_dir = diffexp_dir / "diff_genes"
         diff_genes_dir.mkdir(parents=True, exist_ok=True)
+        mmg_to_comparisons: Dict[str, List[str]] = {}
+
+        def _split_mmg_genes(val: str) -> List[str]:
+            """Split a delimiter-joined MMG member list while preserving hyphenated gene symbols."""
+            cleaned = str(val).replace("gene:", "").strip()
+            if ";" in cleaned or "|" in cleaned:
+                return [tok.strip() for tok in re.split(r"[;|]", cleaned) if tok.strip()]
+            return [tok.strip() for tok in cleaned.split("-") if tok.strip()]
+
         for comparison in comparisons:
             df = filtered_mmg.get("filtered", {}).get(comparison)
             if df is None or df.empty or "Gene" not in df.columns:
                 self.logger.warning(f"No filtered MMGs for comparison {comparison}; skipping MMG gene-list creation")
                 continue
 
-            genes = df["Gene"].dropna().astype(str).str.replace("gene:", "", regex=False).str.split("-").explode().str.strip()
+            if "MMG" in df.columns:
+                for mmg_id in df["MMG"].dropna().astype(str):
+                    mmg_to_comparisons.setdefault(mmg_id.strip(), []).append(comparison)
+
+            expanded: List[str] = []
+            for raw_val in df["Gene"].dropna().astype(str):
+                expanded.extend(_split_mmg_genes(raw_val))
+            genes = pd.Series(expanded, dtype=str)
             genes = genes[genes.astype(bool)].drop_duplicates().str.upper()
             if genes.empty:
                 continue
@@ -1828,6 +1939,32 @@ class Pipeline:
             genes.to_csv(gene_file, sep="\t", index=False, header=False)
             output_files.append(str(gene_file))
             self.logger.info(f"Created MMG gene file: {gene_file} ({len(genes)} genes)")
+
+        # Export subsetted FASTA files for differentially expressed MMGs when sequence files exist
+        if mmg_to_comparisons:
+            from ..modules.multimapped_groups import filter_mmg_fasta_by_ids
+
+            mmg_seq_dir = Path(self.output_dir) / "3.Quantification" / "multimapped_groups" / "sequences"
+            rep_src = mmg_seq_dir / "mmg_representatives.fa"
+            mem_src = mmg_seq_dir / "mmg_member_transcripts.fa"
+            if rep_src.is_file():
+                written_rep = filter_mmg_fasta_by_ids(
+                    rep_src,
+                    diffexp_dir / "Filtered_DEG_MMGs_representatives.fa",
+                    mmg_to_comparisons,
+                )
+                if written_rep:
+                    output_files.append(str(written_rep))
+                    self.logger.info(f"Saved differentially expressed MMG representative FASTA to: {written_rep}")
+            if mem_src.is_file():
+                written_mem = filter_mmg_fasta_by_ids(
+                    mem_src,
+                    diffexp_dir / "Filtered_DEG_MMGs_members.fa",
+                    mmg_to_comparisons,
+                )
+                if written_mem:
+                    output_files.append(str(written_mem))
+                    self.logger.info(f"Saved differentially expressed MMG member transcript FASTA to: {written_mem}")
 
         return output_files
 
@@ -2221,10 +2358,19 @@ class Pipeline:
                         self.logger.info("Skipping normalization as requested (--skip-normalization)")
                         continue
                     elif self.quantification_results is None:
-                        if not inputs_missing("normalization", "quantification results", ("quantification",)):
-                            return False
-                        skipped_stages.add(stage_name)
-                        continue
+                        if self.checkpoint_manager.is_stage_complete("quantification"):
+                            quantification_metadata = self.checkpoint_manager.get_stage_metadata("quantification")
+                            if quantification_metadata and "output_file" in quantification_metadata:
+                                self.quantification_results = quantification_metadata["output_file"]
+                                self.quantification_annotation_file = quantification_metadata.get(
+                                    "annotation_file", self.feature_file
+                                )
+                                self.logger.info("Loaded quantification results from checkpoint for normalization")
+                        if self.quantification_results is None:
+                            if not inputs_missing("normalization", "quantification results", ("quantification",)):
+                                return False
+                            skipped_stages.add(stage_name)
+                            continue
 
                 elif stage_name == "sample_clustering":
                     if not self.run_clustering:
@@ -2697,3 +2843,6 @@ class Pipeline:
             initial_delay=initial_delay,
             max_wait_seconds=max_wait_seconds,
         )
+
+
+__author__ = "Naveen Duhan"

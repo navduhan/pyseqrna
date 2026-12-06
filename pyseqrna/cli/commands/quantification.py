@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Gene Expression Quantification Command
 
@@ -23,7 +26,7 @@ Classes / Functions / Exceptions:
     - run_quantification_subcommand: Standard entry point function for running standalone gene quantification and optional MMG analysis.
 
 :Created: May 20, 2021
-:Updated: May 18, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -153,10 +156,13 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
         mmg_analyzer = create_multimapped_groups_analyzer(
             bam_files=bam_files,
             gff_file=str(feature_path),
+            reference_genome=getattr(args, "reference_genome", None),
             out_dir=str(mmg_dir),
             feature=args.mmg_feature,
             min_count=args.mmg_min_count,
             percent_sample=args.mmg_percent_sample,
+            stranded=getattr(args, "mmg_stranded", "no"),
+            export_fasta=getattr(args, "mmg_export_fasta", True),
             logger=pyseqrna_logger.logger,
             dryrun=args.dryrun,
             dry_run_manager=dry_run_manager,
@@ -174,3 +180,6 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
 
     pyseqrna_logger.info("Standalone quantification completed successfully")
     return 0
+
+
+__author__ = "Naveen Duhan"

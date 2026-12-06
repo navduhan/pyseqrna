@@ -371,8 +371,20 @@ class ArgumentManager:
         quant.add_argument(
             "--mmg-feature",
             type=str,
-            default="gene",
-            help="Feature type to extract from GFF/GTF for multimapped groups analysis [default: %(default)s]",
+            default="exon",
+            help="Feature interval granularity from GFF/GTF for multimapped groups ('exon' or 'gene') [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--mmg-stranded",
+            choices=["no", "yes", "reverse"],
+            default="no",
+            help="Library strand specificity for multimapped groups ('no', 'yes', or 'reverse') [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--mmg-export-fasta",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Export MMG member transcript, representative, and shared footprint FASTA/BED files [default: %(default)s]",
         )
         quant.add_argument(
             "--mmg-min-overlap",
@@ -906,10 +918,12 @@ class ArgumentManager:
                 "alignment_stats",
                 "transcript_assembly",
                 "quantification",
+                "multimapped_groups",
                 "normalization",
                 "sample_clustering",
                 "coexpression",
                 "differential",
+                "visualization",
                 "annotation",
             ],
             default="all",
@@ -1532,9 +1546,26 @@ class ArgumentManager:
             help="Minimum fraction of samples that must meet min_count for multimapped groups [default: %(default)s]",
         )
         quant.add_argument(
+            "--reference-genome",
+            default=None,
+            help="Optional reference genome FASTA for MMG sequence/FASTA extraction [default: %(default)s]",
+        )
+        quant.add_argument(
             "--mmg-feature",
-            default="gene",
-            help="Feature type to extract from GFF/GTF for multimapped groups [default: %(default)s]",
+            default="exon",
+            help="Feature interval granularity from GFF/GTF for multimapped groups ('exon' or 'gene') [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--mmg-stranded",
+            choices=["no", "yes", "reverse"],
+            default="no",
+            help="Library strand specificity for multimapped groups ('no', 'yes', or 'reverse') [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--mmg-export-fasta",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Export MMG member transcript, representative, and shared footprint FASTA/BED files [default: %(default)s]",
         )
         quant.add_argument(
             "--mmg-min-overlap",
