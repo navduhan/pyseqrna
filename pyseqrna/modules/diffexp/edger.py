@@ -131,8 +131,9 @@ class EdgeRDiffExp(BaseDiffExp):
             edgeR = importr("edgeR")
             limma = importr("limma")
 
-            # Parse comparison (format: group1-group2)
-            c1, c2 = comparison.split("-")
+            # Parse comparison safely (supports hyphenated condition names when present in sample_df)
+            valid_conditions = sample_df["condition"].astype(str).unique().tolist()
+            c1, c2 = self.parse_comparison_groups(comparison, valid_conditions)
 
             self._record_internal_operation(
                 "edger_analysis_start",
@@ -145,14 +146,9 @@ class EdgeRDiffExp(BaseDiffExp):
             countDF = count_df.set_index(self.gene_column)
             targetFile = sample_df.copy()
 
-            # Use the original subset approach with regex filtering
+            # Exact condition/sample subsetting (avoids regex collisions)
             if self.subset:
-                # Original working code approach
-                subDF = countDF.filter(regex="|".join([c1, c2]))
-                subTF = targetFile[targetFile["condition"].str.contains("|".join([c1, c2]))]
-
-                # Get gene IDs for the subsetted data
-                subDF.index.values.reshape(-1, 1)
+                subDF, subTF = self.subset_for_comparison(countDF, targetFile, c1, c2)
 
                 self.logger.info(
                     "Subset for %s: Count matrix %s, Target file %s",
@@ -164,7 +160,7 @@ class EdgeRDiffExp(BaseDiffExp):
                 # Convert to R using exact original approach
                 with localconverter(converter):
                     count_matrix = robjects.conversion.py2rpy(subDF)
-                    group = robjects.conversion.py2rpy(subTF["condition"])  # Use sample column for groups
+                    group = robjects.conversion.py2rpy(subTF["condition"])  # Use condition column for groups
             else:
                 # Use all data
                 with localconverter(converter):
@@ -213,7 +209,7 @@ class EdgeRDiffExp(BaseDiffExp):
             result = pd.DataFrame(result)
 
             result.columns = ["logFC", "logCPM", "LR", "pvalue", "FDR"]
-            result.reset_index(drop=True, inplace=True)
+            result = result.reset_index(drop=True)
 
             # Add comparison names to column names exactly like original
             result.columns = [s + "(" + comparison + ")" for s in result.columns]
@@ -266,10 +262,10 @@ class EdgeRDiffExp(BaseDiffExp):
 
                     # The result_df already has comparison names added to columns
                     # Just reset index and concatenate directly
-                    result_df.reset_index(drop=True, inplace=True)
+                    result_df = result_df.reset_index(drop=True)
 
                     # Concatenate with main results exactly like original
-                    edger_results.reset_index(drop=True, inplace=True)
+                    edger_results = edger_results.reset_index(drop=True)
                     edger_results = pd.concat([edger_results, result_df], axis=1)
                     successful_comparisons.append(comparison)
 

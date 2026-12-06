@@ -25,4 +25,3 @@ pySeqRNA_results/
 pyseqrna_*_run/
 *_checkpoint.json
 pyseqrna_run_record.json
-docs/_build/

@@ -40,12 +40,18 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import shlex
 import shutil
 import sys
-import pysam
+
+try:
+    import pysam
+except ImportError:
+    pysam = None
 import pandas as pd
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
@@ -339,13 +345,10 @@ class GenomicOverlapsQuantifier(BaseQuantifier):
 
     def check_tool_availability(self) -> bool:
         """Check if required tools are available."""
-        try:
-            import pysam
-
-            return True
-        except ImportError:
+        if pysam is None:
             self.logger.error("pysam is required for GenomicOverlaps quantifier")
             return False
+        return True
 
     def _record_internal_operation(self, operation_type: str, details: str, sample_id: str = None) -> None:
         """

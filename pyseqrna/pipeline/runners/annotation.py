@@ -4,64 +4,166 @@
 """
 PySeqRNA Pipeline Annotation Runner
 
-This module coordinates functional annotation steps, specifically Gene Ontology (GO)
-enrichment and KEGG pathway enrichment, on differential expression outputs.
-It manages execution flow, input checks, result directories, and checkpoint recording.
-
-Features:
-    - Gene Ontology (GO) enrichment analysis on identified DEGs
-    - KEGG pathway enrichment analysis on identified DEGs
-    - Automatic search and identification of comparison-specific DEG lists
-    - Annotation output directory organization and management
-    - Detailed checkpointing to support step-by-step pipeline recovery
-
-Configuration:
-    - Configured via Pipeline context properties (species, organism_type, source, gene_ontology, kegg_pathway, go_pvalue_threshold, kegg_pvalue_threshold, skip_functional_annotation).
-
-Dependencies:
-    - Python packages: pathlib
-    - External R packages: clusterProfiler, pathview (loaded via underlying modules)
-
-Classes / Functions / Exceptions:
-    - AnnotationRunner: Runner class for functional annotation steps including GO and KEGG pathway enrichment.
-
-:Created: May 20, 2021
-:Updated: May 12, 2026
-:Author: Naveen Duhan
-:Version: 1.0.0
+Coordinates Gene Ontology (GO) and KEGG Pathway functional enrichment analyses:
+- Over-Representation Analysis (ORA) conditioned on the expressed/tested gene universe
+- Directional Up-regulated vs Down-regulated ORA + side-by-side comparison dotplots
+- Optional Preranked Gene Set Enrichment Analysis (GSEA) from full DE statistics
+- Optional enrichment across Co-expression gene clusters and Multimapped Gene Groups (MMGs)
+- Custom offline GMT / GAF / OBO support, consolidated summary workbooks, and provenance logging
 """
 
-from pathlib import Path
+from __future__ import annotations
 
-from ...modules.annotation import create_gene_ontology, create_pathway
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+from ...modules.annotation import (
+    GeneOntologyPlotter,
+    PathwayPlotter,
+    create_gene_ontology,
+    create_pathway,
+)
 
 
 class AnnotationRunner:
     def __init__(self, pipeline_context):
         self.ctx = pipeline_context
 
-    def run_annotation(self) -> bool:
-        """
-        Run functional annotation stages enabled by the user.
+    def _has_annotation_source(self) -> bool:
+        return bool(
+            getattr(self.ctx, "species", None) or getattr(self.ctx, "gmt_file", None) or getattr(self.ctx, "gaf_file", None)
+        )
 
-        Returns:
-            True if all requested annotation stages complete successfully, False otherwise
+    def _load_de_universe_and_ranks(
+        self, diffexp_dir: Path
+    ) -> Tuple[Optional[List[str]], Dict[str, pd.Series], Dict[str, Dict[str, str]]]:
         """
+        Extract the expressed/tested background gene universe, per-comparison GSEA rank
+        series, and per-comparison Up/Down gene direction maps from ``All_gene_expression``.
+        """
+        tsv_path = diffexp_dir / "All_gene_expression.tsv"
+        xlsx_path = diffexp_dir / "All_gene_expression.xlsx"
+        df: Optional[pd.DataFrame] = None
+        try:
+            if tsv_path.exists():
+                df = pd.read_csv(tsv_path, sep="\t")
+            elif xlsx_path.exists():
+                df = pd.read_excel(xlsx_path)
+        except Exception as exc:
+            self.ctx.logger.debug(f"Could not read All_gene_expression for background universe: {exc}")
+            return None, {}, {}
+
+        if df is None or df.empty or "Gene" not in df.columns:
+            return None, {}, {}
+
+        genes = df["Gene"].dropna().astype(str).str.strip()
+        universe = genes[genes != ""].drop_duplicates().tolist()
+
+        ranks_by_comp: Dict[str, pd.Series] = {}
+        dirs_by_comp: Dict[str, Dict[str, str]] = {}
+
+        # Identify comparison suffixes from logFC(...) columns
+        comparisons = []
+        for col in df.columns:
+            s = str(col)
+            if s.startswith("logFC(") and s.endswith(")"):
+                comparisons.append(s[6:-1])
+            elif s.startswith("log2FoldChange(") and s.endswith(")"):
+                comparisons.append(s[len("log2FoldChange(") : -1])
+
+        for comp in dict.fromkeys(comparisons):
+            lfc_col = f"logFC({comp})" if f"logFC({comp})" in df.columns else f"log2FoldChange({comp})"
+            stat_col = f"stat({comp})" if f"stat({comp})" in df.columns else None
+            pval_col = f"pvalue({comp})" if f"pvalue({comp})" in df.columns else None
+
+            lfc_vals = pd.to_numeric(df[lfc_col], errors="coerce") if lfc_col in df.columns else None
+            if lfc_vals is not None:
+                dir_map: Dict[str, str] = {}
+                for g_raw, lfc_v in zip(df["Gene"].astype(str), lfc_vals):
+                    if pd.notna(lfc_v) and lfc_v != 0:
+                        dir_map[g_raw.strip().upper()] = "up" if lfc_v > 0 else "down"
+                dirs_by_comp[comp] = dir_map
+
+            if stat_col and stat_col in df.columns:
+                stat_vals = pd.to_numeric(df[stat_col], errors="coerce")
+                ranks_by_comp[comp] = pd.Series(stat_vals.values, index=df["Gene"].astype(str)).dropna()
+            elif lfc_vals is not None and pval_col and pval_col in df.columns:
+                p_vals = pd.to_numeric(df[pval_col], errors="coerce").clip(lower=1e-300, upper=1.0)
+                signed = -np.log10(p_vals) * np.sign(lfc_vals)
+                ranks_by_comp[comp] = pd.Series(signed.values, index=df["Gene"].astype(str)).dropna()
+
+        return universe, ranks_by_comp, dirs_by_comp
+
+    @staticmethod
+    def _write_summary_tables(summary_frames: Dict[str, pd.DataFrame], out_dir: Path, stem: str) -> List[str]:
+        written: List[str] = []
+        non_empty = {name: frame for name, frame in summary_frames.items() if frame is not None and not frame.empty}
+        if not non_empty:
+            return written
+
+        combined_rows = []
+        for comp_label, frame in non_empty.items():
+            sub = frame.copy()
+            sub.insert(0, "Group", comp_label)
+            combined_rows.append(sub)
+        merged_df = pd.concat(combined_rows, ignore_index=True)
+
+        tsv_path = out_dir / f"{stem}_Summary.tsv"
+        merged_df.to_csv(tsv_path, sep="\t", index=False)
+        written.append(str(tsv_path))
+
+        xlsx_path = out_dir / f"{stem}_Summary.xlsx"
+        try:
+            with pd.ExcelWriter(xlsx_path, engine="openpyxl") as writer:
+                merged_df.to_excel(writer, sheet_name="All_Comparisons", index=False)
+                for sheet_label, frame in list(non_empty.items())[:25]:
+                    safe_sheet = str(sheet_label).replace("/", "_")[:31]
+                    frame.to_excel(writer, sheet_name=safe_sheet, index=False)
+            written.append(str(xlsx_path))
+        except Exception:
+            pass
+        return written
+
+    def _collect_coexpression_files(self) -> List[Path]:
+        if not getattr(self.ctx, "enrich_coexpression", False):
+            return []
+        coexp_dir = Path(self.ctx.output_dir) / "5.Coexpression"
+        if not coexp_dir.exists():
+            return []
+        return sorted(p for p in coexp_dir.rglob("Cluster_*.tsv") if p.is_file() and p.stat().st_size > 0)
+
+    def _collect_mmg_files(self, diffexp_dir: Path) -> List[Path]:
+        if not getattr(self.ctx, "enrich_mmg", False):
+            return []
+        diff_genes_dir = diffexp_dir / "diff_genes"
+        if not diff_genes_dir.exists():
+            return []
+        return sorted(p for p in diff_genes_dir.glob("*_mmg.txt") if p.is_file() and p.stat().st_size > 0)
+
+    def run_annotation(self) -> bool:
         if self.ctx.skip_functional_annotation:
             self.ctx.logger.info("Skipping functional annotation as requested")
             return True
-        if self.ctx.downstream_count_source == "stringtie":
+
+        has_custom_offline = bool(getattr(self.ctx, "gmt_file", None) or getattr(self.ctx, "gaf_file", None))
+        if self.ctx.downstream_count_source == "stringtie" and not has_custom_offline:
             self.ctx.logger.warning(
                 "Skipping GO and KEGG enrichment because StringTie-derived counts may use novel transcript/gene IDs "
-                "without stable functional annotation. Select reference as downstream_count_source to run enrichment."
+                "without stable functional annotation. Supply --gmt-file/--gaf-file or select reference as downstream_count_source."
             )
             return True
+
         if not self.ctx.gene_ontology and not self.ctx.kegg_pathway:
             self.ctx.logger.info("No functional annotation analyses requested")
             return True
-        if not self.ctx.species:
-            self.ctx.logger.warning("Skipping functional annotation: species not specified")
+
+        if not self._has_annotation_source():
+            self.ctx.logger.warning("Skipping functional annotation: neither species nor custom GMT/GAF specified")
             return True
+
         if not self.ctx.checkpoint_manager.is_stage_complete("differential"):
             recovered = self.ctx._discover_differential_results()
             if recovered:
@@ -86,78 +188,46 @@ class AnnotationRunner:
         return success
 
     def run_gene_ontology(self) -> bool:
-        """
-        Run Gene Ontology enrichment analysis on DEG files.
-
-        Returns:
-            True if successful, False otherwise
-        """
         try:
-            # Check if gene ontology should be skipped
             if self.ctx.skip_functional_annotation or not self.ctx.gene_ontology:
                 self.ctx.logger.info("Skipping Gene Ontology enrichment analysis")
                 return True
 
-            # Check if stage is already complete (resume logic)
             if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("gene_ontology"):
                 go_metadata = self.ctx.checkpoint_manager.get_stage_metadata("gene_ontology")
                 if go_metadata:
                     self.ctx.logger.info("Gene Ontology enrichment already completed")
-                    self.ctx.logger.info(
-                        f"  - Processed {go_metadata.get('deg_files_processed', 'N/A')}/{go_metadata.get('total_deg_files', 'N/A')} DEG files"
-                    )
-                    self.ctx.logger.info(f"  - Output directory: {go_metadata.get('output_directory', 'N/A')}")
                     return True
 
-            # Check for required parameters
-            if not self.ctx.species:
-                self.ctx.logger.warning("Species not specified. Skipping Gene Ontology analysis.")
+            if not self._has_annotation_source():
+                self.ctx.logger.warning("No species or custom GAF/GMT specified. Skipping Gene Ontology analysis.")
                 return True
 
-            # Record operation
-            self.ctx._record_internal_operation(
-                "gene_ontology_start",
-                f"Starting Gene Ontology enrichment for species: {self.ctx.species}",
-            )
-
-            self.ctx.logger.info(f"Running Gene Ontology enrichment analysis for {self.ctx.species}")
-
-            # Find DEG files from differential expression analysis
             diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
             if not diffexp_dir.exists():
                 self.ctx.logger.warning("Differential expression directory not found. Skipping Gene Ontology analysis.")
                 return True
 
             deg_files = self.ctx._find_annotation_deg_files(diffexp_dir)
+            run_gsea = bool(getattr(self.ctx, "run_gsea", False))
             if not deg_files and self.ctx.dryrun and self.ctx.comparisons:
                 deg_files = [diffexp_dir / "diff_genes" / f"{comparison}.txt" for comparison in self.ctx.comparisons]
-                self.ctx.logger.info(
-                    "DRYRUN: Would process %d simulated DEG file(s) for Gene Ontology analysis.",
-                    len(deg_files),
-                )
-            elif not deg_files:
+            elif not deg_files and not run_gsea:
                 self.ctx.logger.warning(
                     "No annotation-ready DEG gene-list files found in %s. Skipping Gene Ontology analysis.",
                     diffexp_dir / "diff_genes",
                 )
                 return True
 
-            # Create Gene Ontology output directory
             go_dir = Path(self.ctx.output_dir) / "6.Functional_Annotation" / "Gene_Ontology"
             self.ctx._clean_and_create_directory(go_dir, "gene ontology")
 
             if self.ctx.dryrun:
                 for deg_file in deg_files:
-                    self.ctx.logger.info(
-                        "DRYRUN: Would run Gene Ontology enrichment for %s and save results to %s",
-                        deg_file.name,
-                        go_dir,
-                    )
                     self.ctx._record_internal_operation(
                         "gene_ontology_dryrun",
                         f"Would enrich Gene Ontology for {deg_file.name}",
                     )
-
                 self.ctx.checkpoint_manager.mark_stage_complete(
                     "gene_ontology",
                     metadata={
@@ -167,77 +237,179 @@ class AnnotationRunner:
                         "species": self.ctx.species,
                         "organism_type": self.ctx.organism_type,
                     },
-                    dry_run=self.ctx.dryrun,
-                )
-                self.ctx.logger.info(
-                    "DRYRUN: Gene Ontology enrichment would process %d/%d DEG files",
-                    len(deg_files),
-                    len(deg_files),
+                    dry_run=True,
                 )
                 return True
 
-            # Create Gene Ontology analyzer
-            try:
-                go_analyzer = create_gene_ontology(
-                    species=self.ctx.species,
-                    organism_type=self.ctx.organism_type,
-                    key_type=self.ctx.source.lower(),
-                    gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
-                    dryrun=self.ctx.dryrun,
-                    logger=self.ctx.logger,
-                    dry_run_manager=self.ctx.dry_run_manager,
-                )
-            except Exception as e:
-                self.ctx.logger.error(f"Failed to create Gene Ontology analyzer: {e}")
-                return False
+            universe, ranks_by_comp, _ = self._load_de_universe_and_ranks(diffexp_dir)
+            direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
+            fdr_cutoff = float(getattr(self.ctx, "go_fdr_threshold", 0.05))
+            min_gs = int(getattr(self.ctx, "min_geneset_size", 5))
+            max_gs = int(getattr(self.ctx, "max_geneset_size", 500))
+            simplify_cutoff = getattr(self.ctx, "go_simplify", None)
 
-            # Process each DEG file
-            success_count = 0
-            for deg_file in deg_files:
-                try:
-                    self.ctx.logger.info(f"Processing DEG file: {deg_file.name}")
-
-                    # Run enrichment analysis
-                    result = go_analyzer.enrichGO(
-                        file=str(deg_file),
-                        pvalueCutoff=self.ctx.go_pvalue_threshold,
-                        plot=True,
-                        plotType="all",
-                        nrows=20,
-                        outdir=str(go_dir),
-                        colorBy="logPvalues",
-                    )
-
-                    if result != "No Gene Ontology results.":
-                        self.ctx.logger.info(f"Gene Ontology enrichment completed for {deg_file.name}")
-                        success_count += 1
-                    else:
-                        self.ctx.logger.warning(f"No Gene Ontology results for {deg_file.name}")
-
-                except Exception as e:
-                    self.ctx.logger.error(f"Error processing {deg_file.name}: {e}")
-                    continue
-
-            # Record completion
-            self.ctx._record_internal_operation(
-                "gene_ontology_complete",
-                f"Processed {success_count}/{len(deg_files)} DEG files successfully",
+            go_analyzer = create_gene_ontology(
+                species=self.ctx.species,
+                organism_type=self.ctx.organism_type,
+                key_type=self.ctx.source.lower(),
+                taxid=getattr(self.ctx, "taxid", None),
+                gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
+                gaf_file=getattr(self.ctx, "gaf_file", None),
+                gmt_file=getattr(self.ctx, "gmt_file", None),
+                obo_file=getattr(self.ctx, "go_obo_file", None),
+                cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
+                add_gene_names=getattr(self.ctx, "add_gene_names", True),
+                dryrun=self.ctx.dryrun,
+                logger=self.ctx.logger,
+                dry_run_manager=self.ctx.dry_run_manager,
             )
 
-            # Mark stage as complete
-            if not self.ctx.dryrun:
-                self.ctx.checkpoint_manager.mark_stage_complete(
-                    "gene_ontology",
-                    metadata={
-                        "deg_files_processed": success_count,
-                        "total_deg_files": len(deg_files),
-                        "output_directory": str(go_dir),
-                        "species": self.ctx.species,
-                        "organism_type": self.ctx.organism_type,
-                    },
-                )
+            success_count = 0
+            summary_frames: Dict[str, pd.DataFrame] = {}
+            plotter = GeneOntologyPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
 
-            self.ctx.logger.info(f"Gene Ontology enrichment completed for {success_count}/{len(deg_files)} DEG files")
+            for deg_file in deg_files:
+                comp_stem = deg_file.stem
+                comp_had_hit = False
+                try:
+                    if direction_mode in {"all", "both"}:
+                        res_all = go_analyzer.enrichGO(
+                            file=str(deg_file),
+                            pvalueCutoff=self.ctx.go_pvalue_threshold,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                            simplify_cutoff=simplify_cutoff,
+                            plot=True,
+                            plotType="all",
+                            nrows=20,
+                            outdir=str(go_dir),
+                            colorBy="logFDR",
+                        )
+                        if res_all and not res_all.empty:
+                            summary_frames[comp_stem] = res_all.df
+                            comp_had_hit = True
+
+                    if direction_mode in {"up_down", "both"}:
+                        up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                        down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                        up_df = None
+                        down_df = None
+                        if up_file.exists() and up_file.stat().st_size > 0:
+                            res_up = go_analyzer.enrichGO(
+                                file=str(up_file),
+                                pvalueCutoff=self.ctx.go_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                simplify_cutoff=simplify_cutoff,
+                                plot=True,
+                                plotType="dotplot",
+                                nrows=15,
+                                outdir=str(go_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_up and not res_up.empty:
+                                up_df = res_up.df
+                                summary_frames[f"{comp_stem}_up"] = up_df
+                                comp_had_hit = True
+                        if down_file.exists() and down_file.stat().st_size > 0:
+                            res_down = go_analyzer.enrichGO(
+                                file=str(down_file),
+                                pvalueCutoff=self.ctx.go_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                simplify_cutoff=simplify_cutoff,
+                                plot=True,
+                                plotType="dotplot",
+                                nrows=15,
+                                outdir=str(go_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_down and not res_down.empty:
+                                down_df = res_down.df
+                                summary_frames[f"{comp_stem}_down"] = down_df
+                                comp_had_hit = True
+                        if up_df is not None or down_df is not None:
+                            plotter.render_directional_dotplot(
+                                up_df=up_df,
+                                down_df=down_df,
+                                term_col="GO Term",
+                                output_png=str(go_dir / f"{comp_stem}_GO_directional_dotplot.png"),
+                                title=f"GO Directional Enrichment ({comp_stem})",
+                            )
+
+                    if comp_had_hit:
+                        success_count += 1
+                except Exception as exc:
+                    self.ctx.logger.error(f"Error processing GO for {deg_file.name}: {exc}")
+
+            if run_gsea and ranks_by_comp:
+                gsea_dir = go_dir / "GSEA"
+                for comp_name, rank_series in ranks_by_comp.items():
+                    try:
+                        res_gsea = go_analyzer.run_gsea(
+                            ranked_input=rank_series,
+                            outdir=str(gsea_dir),
+                            prefix=f"{comp_name}_GO",
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                        )
+                        if res_gsea and not res_gsea.empty:
+                            summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                    except Exception as exc:
+                        self.ctx.logger.warning(f"GO GSEA skipped for {comp_name}: {exc}")
+
+            for cluster_file in self._collect_coexpression_files():
+                try:
+                    res_cl = go_analyzer.enrichGO(
+                        file=str(cluster_file),
+                        pvalueCutoff=self.ctx.go_pvalue_threshold,
+                        fdrCutoff=fdr_cutoff,
+                        background_genes=universe,
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                        outdir=str(go_dir / "coexpression"),
+                    )
+                    if res_cl and not res_cl.empty:
+                        summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
+                except Exception as exc:
+                    self.ctx.logger.warning(f"Co-expression GO enrichment failed for {cluster_file.name}: {exc}")
+
+            for mmg_file in self._collect_mmg_files(diffexp_dir):
+                try:
+                    res_mmg = go_analyzer.enrichGO(
+                        file=str(mmg_file),
+                        pvalueCutoff=self.ctx.go_pvalue_threshold,
+                        fdrCutoff=fdr_cutoff,
+                        background_genes=universe,
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                        outdir=str(go_dir / "mmg"),
+                    )
+                    if res_mmg and not res_mmg.empty:
+                        summary_frames[mmg_file.stem] = res_mmg.df
+                except Exception as exc:
+                    self.ctx.logger.warning(f"MMG GO enrichment failed for {mmg_file.name}: {exc}")
+
+            summary_files = self._write_summary_tables(summary_frames, go_dir, "GO")
+
+            self.ctx.checkpoint_manager.mark_stage_complete(
+                "gene_ontology",
+                metadata={
+                    "deg_files_processed": success_count,
+                    "total_deg_files": len(deg_files),
+                    "output_directory": str(go_dir),
+                    "summary_files": summary_files,
+                    "species": self.ctx.species,
+                    "organism_type": go_analyzer.organism_type,
+                    "provenance": go_analyzer.provenance,
+                },
+            )
             return True
 
         except Exception as e:
@@ -245,78 +417,46 @@ class AnnotationRunner:
             return False
 
     def run_pathway_enrichment(self) -> bool:
-        """
-        Run KEGG pathway enrichment analysis on DEG files.
-
-        Returns:
-            True if successful, False otherwise
-        """
         try:
-            # Check if pathway enrichment should be skipped
             if self.ctx.skip_functional_annotation or not self.ctx.kegg_pathway:
                 self.ctx.logger.info("Skipping KEGG pathway enrichment analysis")
                 return True
 
-            # Check if stage is already complete (resume logic)
             if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("pathway_enrichment"):
                 pathway_metadata = self.ctx.checkpoint_manager.get_stage_metadata("pathway_enrichment")
                 if pathway_metadata:
                     self.ctx.logger.info("KEGG pathway enrichment already completed")
-                    self.ctx.logger.info(
-                        f"  - Processed {pathway_metadata.get('deg_files_processed', 'N/A')}/{pathway_metadata.get('total_deg_files', 'N/A')} DEG files"
-                    )
-                    self.ctx.logger.info(f"  - Output directory: {pathway_metadata.get('output_directory', 'N/A')}")
                     return True
 
-            # Check for required parameters
-            if not self.ctx.species:
-                self.ctx.logger.warning("Species not specified. Skipping KEGG pathway analysis.")
+            if not self._has_annotation_source():
+                self.ctx.logger.warning("No species or custom GMT specified. Skipping KEGG pathway analysis.")
                 return True
 
-            # Record operation
-            self.ctx._record_internal_operation(
-                "pathway_enrichment_start",
-                f"Starting KEGG pathway enrichment for species: {self.ctx.species}",
-            )
-
-            self.ctx.logger.info(f"Running KEGG pathway enrichment analysis for {self.ctx.species}")
-
-            # Find DEG files from differential expression analysis
             diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
             if not diffexp_dir.exists():
                 self.ctx.logger.warning("Differential expression directory not found. Skipping KEGG pathway analysis.")
                 return True
 
             deg_files = self.ctx._find_annotation_deg_files(diffexp_dir)
+            run_gsea = bool(getattr(self.ctx, "run_gsea", False))
             if not deg_files and self.ctx.dryrun and self.ctx.comparisons:
                 deg_files = [diffexp_dir / "diff_genes" / f"{comparison}.txt" for comparison in self.ctx.comparisons]
-                self.ctx.logger.info(
-                    "DRYRUN: Would process %d simulated DEG file(s) for KEGG pathway analysis.",
-                    len(deg_files),
-                )
-            elif not deg_files:
+            elif not deg_files and not run_gsea:
                 self.ctx.logger.warning(
                     "No annotation-ready DEG gene-list files found in %s. Skipping KEGG pathway analysis.",
                     diffexp_dir / "diff_genes",
                 )
                 return True
 
-            # Create pathway output directory
             pathway_dir = Path(self.ctx.output_dir) / "6.Functional_Annotation" / "KEGG_Pathway"
             self.ctx._clean_and_create_directory(pathway_dir, "kegg pathway")
 
             if self.ctx.dryrun:
                 for deg_file in deg_files:
-                    self.ctx.logger.info(
-                        "DRYRUN: Would run KEGG pathway enrichment for %s and save results to %s",
-                        deg_file.name,
-                        pathway_dir,
-                    )
                     self.ctx._record_internal_operation(
                         "pathway_enrichment_dryrun",
                         f"Would enrich KEGG pathways for {deg_file.name}",
                     )
-
                 self.ctx.checkpoint_manager.mark_stage_complete(
                     "pathway_enrichment",
                     metadata={
@@ -326,77 +466,178 @@ class AnnotationRunner:
                         "species": self.ctx.species,
                         "organism_type": self.ctx.organism_type,
                     },
-                    dry_run=self.ctx.dryrun,
-                )
-                self.ctx.logger.info(
-                    "DRYRUN: KEGG pathway enrichment would process %d/%d DEG files",
-                    len(deg_files),
-                    len(deg_files),
+                    dry_run=True,
                 )
                 return True
 
-            # Create Pathway analyzer
-            try:
-                pathway_analyzer = create_pathway(
-                    species=self.ctx.species,
-                    organism_type=self.ctx.organism_type,
-                    key_type=self.ctx.source.lower(),
-                    gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
-                    dryrun=self.ctx.dryrun,
-                    logger=self.ctx.logger,
-                    dry_run_manager=self.ctx.dry_run_manager,
-                )
-            except Exception as e:
-                self.ctx.logger.error(f"Failed to create Pathway analyzer: {e}")
-                return False
+            universe, ranks_by_comp, dirs_by_comp = self._load_de_universe_and_ranks(diffexp_dir)
+            direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
+            fdr_cutoff = float(getattr(self.ctx, "kegg_fdr_threshold", 0.05))
+            min_gs = int(getattr(self.ctx, "min_geneset_size", 5))
+            max_gs = int(getattr(self.ctx, "max_geneset_size", 500))
 
-            # Process each DEG file
-            success_count = 0
-            for deg_file in deg_files:
-                try:
-                    self.ctx.logger.info(f"Processing DEG file: {deg_file.name}")
-
-                    # Run enrichment analysis
-                    result = pathway_analyzer.enrichKEGG(
-                        file=str(deg_file),
-                        pvalueCutoff=self.ctx.kegg_pvalue_threshold,
-                        plot=True,
-                        plotType="all",
-                        nrows=20,
-                        outdir=str(pathway_dir),
-                        colorBy="logPvalues",
-                    )
-
-                    if result != "No Pathways results.":
-                        self.ctx.logger.info(f"KEGG pathway enrichment completed for {deg_file.name}")
-                        success_count += 1
-                    else:
-                        self.ctx.logger.warning(f"No KEGG pathway results for {deg_file.name}")
-
-                except Exception as e:
-                    self.ctx.logger.error(f"Error processing {deg_file.name}: {e}")
-                    continue
-
-            # Record completion
-            self.ctx._record_internal_operation(
-                "pathway_enrichment_complete",
-                f"Processed {success_count}/{len(deg_files)} DEG files successfully",
+            pathway_analyzer = create_pathway(
+                species=self.ctx.species,
+                organism_type=self.ctx.organism_type,
+                key_type=self.ctx.source.lower(),
+                gff=self.ctx.feature_file if self.ctx.source.lower() == "ncbi" else None,
+                kegg_species=getattr(self.ctx, "kegg_species", None),
+                gmt_file=getattr(self.ctx, "gmt_file", None),
+                cache_dir=getattr(self.ctx, "annotation_cache_dir", None),
+                add_gene_names=getattr(self.ctx, "add_gene_names", True),
+                dryrun=self.ctx.dryrun,
+                logger=self.ctx.logger,
+                dry_run_manager=self.ctx.dry_run_manager,
             )
 
-            # Mark stage as complete
-            if not self.ctx.dryrun:
-                self.ctx.checkpoint_manager.mark_stage_complete(
-                    "pathway_enrichment",
-                    metadata={
-                        "deg_files_processed": success_count,
-                        "total_deg_files": len(deg_files),
-                        "output_directory": str(pathway_dir),
-                        "species": self.ctx.species,
-                        "organism_type": self.ctx.organism_type,
-                    },
-                )
+            success_count = 0
+            summary_frames: Dict[str, pd.DataFrame] = {}
+            plotter = PathwayPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
 
-            self.ctx.logger.info(f"KEGG pathway enrichment completed for {success_count}/{len(deg_files)} DEG files")
+            for deg_file in deg_files:
+                comp_stem = deg_file.stem
+                comp_dirs = dirs_by_comp.get(comp_stem)
+                comp_had_hit = False
+                try:
+                    if direction_mode in {"all", "both"}:
+                        res_all = pathway_analyzer.enrichKEGG(
+                            file=str(deg_file),
+                            pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                            gene_directions=comp_dirs,
+                            plot=True,
+                            plotType="all",
+                            nrows=20,
+                            outdir=str(pathway_dir),
+                            colorBy="logFDR",
+                        )
+                        if res_all and not res_all.empty:
+                            summary_frames[comp_stem] = res_all.df
+                            comp_had_hit = True
+
+                    if direction_mode in {"up_down", "both"}:
+                        up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                        down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                        up_df = None
+                        down_df = None
+                        if up_file.exists() and up_file.stat().st_size > 0:
+                            res_up = pathway_analyzer.enrichKEGG(
+                                file=str(up_file),
+                                pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                gene_directions=comp_dirs,
+                                plot=True,
+                                plotType="dotplot",
+                                nrows=15,
+                                outdir=str(pathway_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_up and not res_up.empty:
+                                up_df = res_up.df
+                                summary_frames[f"{comp_stem}_up"] = up_df
+                                comp_had_hit = True
+                        if down_file.exists() and down_file.stat().st_size > 0:
+                            res_down = pathway_analyzer.enrichKEGG(
+                                file=str(down_file),
+                                pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                gene_directions=comp_dirs,
+                                plot=True,
+                                plotType="dotplot",
+                                nrows=15,
+                                outdir=str(pathway_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_down and not res_down.empty:
+                                down_df = res_down.df
+                                summary_frames[f"{comp_stem}_down"] = down_df
+                                comp_had_hit = True
+                        if up_df is not None or down_df is not None:
+                            plotter.render_directional_dotplot(
+                                up_df=up_df,
+                                down_df=down_df,
+                                term_col="Description",
+                                output_png=str(pathway_dir / f"{comp_stem}_KEGG_directional_dotplot.png"),
+                                title=f"KEGG Directional Enrichment ({comp_stem})",
+                            )
+
+                    if comp_had_hit:
+                        success_count += 1
+                except Exception as exc:
+                    self.ctx.logger.error(f"Error processing KEGG for {deg_file.name}: {exc}")
+
+            if run_gsea and ranks_by_comp:
+                gsea_dir = pathway_dir / "GSEA"
+                for comp_name, rank_series in ranks_by_comp.items():
+                    try:
+                        res_gsea = pathway_analyzer.run_gsea(
+                            ranked_input=rank_series,
+                            outdir=str(gsea_dir),
+                            prefix=f"{comp_name}_KEGG",
+                            minGSSize=min_gs,
+                            maxGSSize=max_gs,
+                        )
+                        if res_gsea and not res_gsea.empty:
+                            summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                    except Exception as exc:
+                        self.ctx.logger.warning(f"KEGG GSEA skipped for {comp_name}: {exc}")
+
+            for cluster_file in self._collect_coexpression_files():
+                try:
+                    res_cl = pathway_analyzer.enrichKEGG(
+                        file=str(cluster_file),
+                        pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                        fdrCutoff=fdr_cutoff,
+                        background_genes=universe,
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                        outdir=str(pathway_dir / "coexpression"),
+                    )
+                    if res_cl and not res_cl.empty:
+                        summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
+                except Exception as exc:
+                    self.ctx.logger.warning(f"Co-expression KEGG enrichment failed for {cluster_file.name}: {exc}")
+
+            for mmg_file in self._collect_mmg_files(diffexp_dir):
+                try:
+                    res_mmg = pathway_analyzer.enrichKEGG(
+                        file=str(mmg_file),
+                        pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                        fdrCutoff=fdr_cutoff,
+                        background_genes=universe,
+                        minGSSize=min_gs,
+                        maxGSSize=max_gs,
+                        outdir=str(pathway_dir / "mmg"),
+                    )
+                    if res_mmg and not res_mmg.empty:
+                        summary_frames[mmg_file.stem] = res_mmg.df
+                except Exception as exc:
+                    self.ctx.logger.warning(f"MMG KEGG enrichment failed for {mmg_file.name}: {exc}")
+
+            summary_files = self._write_summary_tables(summary_frames, pathway_dir, "KEGG")
+
+            self.ctx.checkpoint_manager.mark_stage_complete(
+                "pathway_enrichment",
+                metadata={
+                    "deg_files_processed": success_count,
+                    "total_deg_files": len(deg_files),
+                    "output_directory": str(pathway_dir),
+                    "summary_files": summary_files,
+                    "species": self.ctx.species,
+                    "kegg_species": pathway_analyzer.kegg_species,
+                    "organism_type": pathway_analyzer.type,
+                    "provenance": pathway_analyzer.provenance,
+                },
+            )
             return True
 
         except Exception as e:

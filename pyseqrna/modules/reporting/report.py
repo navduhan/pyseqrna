@@ -124,11 +124,12 @@ STAGE_NARRATIVES = {
         "figures when the required input files are available."
     ),
     "gene_ontology": (
-        "Gene Ontology enrichment identifies over-represented biological "
-        "processes, molecular functions, and cellular components among DEG lists."
+        "Gene Ontology enrichment identifies over-represented (ORA) and/or coordinated rank-shifted (GSEA) "
+        "biological processes, molecular functions, and cellular components among expressed genes."
     ),
     "pathway_enrichment": (
-        "Pathway enrichment identifies over-represented KEGG pathways among DEG lists for supported Ensembl gene identifiers."
+        "Pathway enrichment identifies over-represented (ORA) and/or coordinated rank-shifted (GSEA) "
+        "KEGG pathways across Ensembl, NCBI, KEGG REST, and custom GMT annotations, with interactive pathway map links."
     ),
 }
 
@@ -248,9 +249,18 @@ COLUMN_GLOSSARY = {
     "Ontology": "Ontology category.",
     "GeneRatio": "Ratio of input genes annotated to the term.",
     "BgRatio": "Ratio of background genes annotated to the term.",
+    "RichFactor": "Fraction of annotated background term genes present in the query DEG set (k/K).",
+    "FoldEnrichment": "Observed-to-expected enrichment ratio (GeneRatio / BgRatio).",
     "Counts": "Number of genes associated with the result row.",
     "Genes": "Gene identifiers contributing to the result row.",
+    "Gene_Name": "Human-readable gene symbols corresponding to the contributing genes.",
+    "KEGG_URL": "Interactive KEGG Pathway Viewer URL highlighting query DEGs.",
+    "SetSize": "Number of ranked genes belonging to the gene set in GSEA.",
+    "ES": "Kolmogorov-Smirnov running-sum Enrichment Score in Preranked GSEA.",
+    "NES": "Normalized Enrichment Score accounting for gene-set size in Preranked GSEA.",
+    "LeadingEdge": "Core leading-edge genes driving the GSEA enrichment signal.",
     "logPvalues": "Enrichment score calculated from p-values.",
+    "logFDR": "Minus log10 of the multiple-testing adjusted FDR.",
     "condition": "Experimental condition or treatment group.",
     "replicate": "Biological or technical replicate identifier.",
     "Identifier": "Short condition identifier used for comparisons.",
@@ -478,6 +488,38 @@ class ReportGenerator:
                 previews[item["relative_path"]] = preview
         return previews
 
+    @staticmethod
+    def _dataframe_to_html(df: pd.DataFrame) -> str:
+        """Render a DataFrame to an HTML table, turning validated KEGG_URL and GO ID values into safe links."""
+        if df.empty:
+            return df.to_html(index=False, classes="data-table", border=0)
+        has_special = any(c in df.columns for c in ("KEGG_URL", "GO ID", "GO_ID"))
+        if not has_special:
+            return df.to_html(index=False, classes="data-table", border=0)
+
+        headers = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
+        body_rows = []
+        for _, row in df.iterrows():
+            cells = []
+            for col in df.columns:
+                val = row[col]
+                text = "" if pd.isna(val) else str(val).strip()
+                if col == "KEGG_URL" and text.startswith("https://www.kegg.jp/"):
+                    safe_url = html.escape(text, quote=True)
+                    cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open KEGG Map ↗</a></td>')
+                elif col in {"GO ID", "GO_ID"} and text.startswith("GO:") and text[3:].isdigit():
+                    safe_go = html.escape(text, quote=True)
+                    cells.append(
+                        f'<td><a href="https://www.ebi.ac.uk/QuickGO/term/{safe_go}" '
+                        f'target="_blank" rel="noopener">{safe_go}</a></td>'
+                    )
+                else:
+                    cells.append(f"<td>{html.escape(text)}</td>")
+            body_rows.append("<tr>" + "".join(cells) + "</tr>")
+        return (
+            f'<table class="dataframe data-table"><thead><tr>{headers}</tr></thead><tbody>{"".join(body_rows)}</tbody></table>'
+        )
+
     def _preview_table(self, path: Path) -> Optional[Dict[str, Any]]:
         try:
             suffix = path.suffix.lower()
@@ -492,7 +534,7 @@ class ReportGenerator:
                     "columns": [str(col) for col in df.columns],
                     "rows_previewed": len(df),
                     "estimated_rows": int(total_rows),
-                    "html": df.to_html(index=False, classes="data-table", border=0),
+                    "html": self._dataframe_to_html(df),
                     "markdown": df.to_markdown(index=False),
                     "column_descriptions": self._column_descriptions(df.columns),
                 }
@@ -506,7 +548,7 @@ class ReportGenerator:
             return {
                 "columns": [str(col) for col in df.columns],
                 "rows_previewed": len(df),
-                "html": df.to_html(index=False, classes="data-table", border=0),
+                "html": self._dataframe_to_html(df),
                 "markdown": df.to_markdown(index=False),
                 "column_descriptions": self._column_descriptions(df.columns),
             }

@@ -48,7 +48,15 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 import seaborn as sns
 import matplotlib.patches as patches
-from adjustText import adjust_text
+
+try:
+    from adjustText import adjust_text
+except ImportError:
+
+    def adjust_text(*_args, **_kwargs):
+        return []
+
+
 from itertools import chain
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
@@ -1299,7 +1307,7 @@ class Visualization:
 
         # Ensure Gene column is handled
         if "Gene" in ncountdf.columns:
-            ncountdf.set_index("Gene", inplace=True)
+            ncountdf = ncountdf.set_index("Gene")
 
         # Transpose: PCA needs samples as rows, genes as columns
         ndf = ncountdf.T

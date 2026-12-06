@@ -132,21 +132,23 @@ class DEGFilter:
                 if self.logger:
                     self.logger.info(f"Filtering DEGs for comparison: {c}")
 
-                dk = deg_df_indexed.filter(regex=c, axis=1)
+                suffix = f"({c})"
+                matching_cols = [col for col in deg_df_indexed.columns if str(col).endswith(suffix)]
+                dk = deg_df_indexed[matching_cols]
 
-                # Define column names based on tool
-                if f"FDR({c})" in dk.columns:
-                    # DESeq2 format
+                # Define column names based on exact comparison suffix
+                if f"FDR({c})" in dk.columns and f"logFC({c})" in dk.columns:
                     fdr_col = f"FDR({c})"
                     lfc_col = f"logFC({c})"
-                elif f"padj({c})" in dk.columns:
-                    # Also DESeq2 format with different naming
+                elif f"padj({c})" in dk.columns and f"log2FoldChange({c})" in dk.columns:
                     fdr_col = f"padj({c})"
                     lfc_col = f"log2FoldChange({c})"
                 else:
-                    # edgeR format - look for any padj column for this comparison
-                    fdr_cols = [col for col in dk.columns if "padj" in col and c in col]
-                    lfc_cols = [col for col in dk.columns if "log2FoldChange" in col and c in col]
+                    # Fallback within exact comparison-suffixed columns only
+                    fdr_cols = [col for col in matching_cols if str(col).split("(", 1)[0].strip() in {"FDR", "padj"}]
+                    lfc_cols = [
+                        col for col in matching_cols if str(col).split("(", 1)[0].strip() in {"logFC", "log2FoldChange"}
+                    ]
 
                     if fdr_cols and lfc_cols:
                         fdr_col = fdr_cols[0]

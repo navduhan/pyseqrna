@@ -178,7 +178,7 @@ def test_pycoexpression_optimal_k_selection(temp_outdir):
 
     # Test range: 2 3 4
     # The silhouette optimizer should evaluate 2, 3, 4 and select the best (should be 3)
-    res = coexp.run(tightness=1.0, k_values="2 3 4", outlier=3.0, cluster_size=5, replicates=False, preprocessing=False)
+    coexp.run(tightness=1.0, k_values="2 3 4", outlier=3.0, cluster_size=5, replicates=False, preprocessing=False)
 
     out_path = Path(temp_outdir)
     assert (out_path / "coexpression_clusters.tsv").exists()

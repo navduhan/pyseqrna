@@ -246,3 +246,86 @@ def test_volcano_highlights_genes_by_fdr(temp_outdir, monkeypatch):
 
     legend_text = [text.get_text() for text in captured["fig"].axes[0].get_legend().get_texts()]
     assert "Up-regulated (1)" in legend_text
+
+
+# --------------------------------------------------------------------------- DE regex & lazy import fixes
+
+
+def test_deg_filter_exact_comparison_suffix_prevents_regex_collision():
+    from pyseqrna.modules.diffexp.deg_filter import DEGFilter
+
+    wide = pd.DataFrame(
+        {
+            "Gene": ["G1", "G2"],
+            "logFC(M1-A1)": [0.1, 0.2],
+            "FDR(M1-A1)": [0.9, 0.8],
+            "logFC(M1-A10)": [3.5, -2.5],
+            "FDR(M1-A10)": [0.001, 0.002],
+            "logFC(WT+Drug-Mock)": [2.2, 0.0],
+            "FDR(WT+Drug-Mock)": [0.01, 0.9],
+        }
+    )
+    filt = DEGFilter(fdr_threshold=0.05, fold_threshold=2.0, has_replicates=True)
+    res = filt.filter_degs(wide, compare_list=["M1-A1", "M1-A10", "WT+Drug-Mock"], create_plot=False)
+
+    assert len(res["filtered"]["M1-A1"]) == 0
+    assert len(res["filtered"]["M1-A10"]) == 2
+    assert res["filtered"]["WT+Drug-Mock"]["Gene"].tolist() == ["G1"]
+
+
+def test_base_diffexp_hyphenated_comparison_and_exact_sample_subsetting():
+    from pyseqrna.modules.diffexp.base import BaseDiffExp
+
+    c1, c2 = BaseDiffExp.parse_comparison_groups("Mock-1h-Avr-1h", valid_conditions=["Mock-1h", "Avr-1h", "Avr-6h"])
+    assert (c1, c2) == ("Mock-1h", "Avr-1h")
+
+    counts_idx = pd.DataFrame(
+        {"S1": [10, 20], "S2": [12, 22], "S3": [50, 60], "S4": [99, 99]},
+        index=["G1", "G2"],
+    )
+    targets = pd.DataFrame(
+        {"condition": ["M1", "M1", "A1", "M10"]},
+        index=["S1", "S2", "S3", "S4"],
+    )
+    sub_counts, sub_targets = BaseDiffExp.subset_for_comparison(counts_idx, targets, "M1", "A1")
+    assert list(sub_counts.columns) == ["S1", "S2", "S3"]
+    assert "S4" not in sub_counts.columns
+    assert list(sub_targets["condition"]) == ["M1", "M1", "A1"]
+
+
+def test_pipeline_config_roundtrip_and_default_subset_alignment(tmp_path, monkeypatch):
+    from pyseqrna.utils.pipeline_config import PipelineConfig
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["pyseqrna", "samples.tsv", "reads", "genome.fa", "genes.gtf", "--species", "athaliana"],
+    )
+    args = ArgumentManager().parse_args()
+    cfg = PipelineConfig.from_namespace(args)
+    p = Pipeline.from_config(cfg)
+
+    assert p.subset is False
+    assert p.species == "athaliana"
+    assert p.enrichment_direction == "both"
+
+
+def test_top_level_package_import_is_lazy():
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, pyseqrna; "
+                "assert 'pyseqrna.pipeline.pipeline' not in sys.modules; "
+                "assert 'pyseqrna.modules.visualization' not in sys.modules; "
+                "assert hasattr(pyseqrna, 'Pipeline')"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

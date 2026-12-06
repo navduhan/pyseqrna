@@ -125,12 +125,27 @@ class Pipeline:
         species: Optional[str] = None,
         organism_type: str = "plants",
         source: str = "ENSEMBL",
+        taxid: Optional[str] = None,
+        kegg_species: Optional[str] = None,
         add_gene_names: bool = True,
         gene_ontology: bool = False,
         kegg_pathway: bool = False,
         skip_functional_annotation: bool = False,
         go_pvalue_threshold: float = 0.05,
         kegg_pvalue_threshold: float = 0.05,
+        go_fdr_threshold: float = 0.05,
+        kegg_fdr_threshold: float = 0.05,
+        enrichment_direction: str = "both",
+        run_gsea: bool = False,
+        go_simplify: Optional[float] = None,
+        min_geneset_size: int = 5,
+        max_geneset_size: int = 500,
+        gmt_file: Optional[str] = None,
+        gaf_file: Optional[str] = None,
+        go_obo_file: Optional[str] = None,
+        annotation_cache_dir: Optional[str] = None,
+        enrich_coexpression: bool = False,
+        enrich_mmg: bool = False,
         skip_diffexp: bool = False,
         diffexp_tool: str = "pydiffexpress",
         diffexp_normalization: str = "median_ratio",
@@ -140,7 +155,7 @@ class Pipeline:
         fdr_threshold: float = 0.05,
         log2fc_threshold: float = 1.0,  # log2(2.0) = 1.0, converted from fold_threshold internally
         pvalue_threshold: float = 0.05,
-        subset: bool = True,
+        subset: bool = False,
         threads: int = 1,
         memory: int = 8,  # Default 8GB memory, can be overridden by kwargs
         local_jobs: int = 1,
@@ -340,14 +355,29 @@ class Pipeline:
         self.species = species
         self.organism_type = organism_type
         self.source = source
+        self.taxid = taxid
+        self.kegg_species = kegg_species
         self.add_gene_names = add_gene_names
         self.gene_ontology = gene_ontology
         self.kegg_pathway = kegg_pathway
         self.skip_functional_annotation = skip_functional_annotation
 
-        # Differential expression parameters
+        # Differential expression & functional enrichment parameters
         self.go_pvalue_threshold = go_pvalue_threshold
         self.kegg_pvalue_threshold = kegg_pvalue_threshold
+        self.go_fdr_threshold = go_fdr_threshold
+        self.kegg_fdr_threshold = kegg_fdr_threshold
+        self.enrichment_direction = str(enrichment_direction or "both").lower()
+        self.run_gsea = bool(run_gsea)
+        self.go_simplify = go_simplify
+        self.min_geneset_size = int(min_geneset_size)
+        self.max_geneset_size = int(max_geneset_size)
+        self.gmt_file = gmt_file
+        self.gaf_file = gaf_file
+        self.go_obo_file = go_obo_file
+        self.annotation_cache_dir = annotation_cache_dir
+        self.enrich_coexpression = bool(enrich_coexpression)
+        self.enrich_mmg = bool(enrich_mmg)
         self.skip_diffexp = skip_diffexp
         self.diffexp_tool = diffexp_tool
         self.diffexp_normalization = diffexp_normalization
@@ -538,6 +568,14 @@ class Pipeline:
         self.annotation = AnnotationRunner(self)
         self.downstream = DownstreamRunner(self)
 
+    @classmethod
+    def from_config(cls, config: Any, logger: Optional[Any] = None) -> "Pipeline":
+        """Instantiate Pipeline from a structured ``PipelineConfig`` object."""
+        kwargs = config.to_pipeline_kwargs()
+        if logger is not None:
+            kwargs["logger"] = logger
+        return cls(**kwargs)
+
     def setup(self) -> bool:
         """
         Setup the pipeline (validate inputs, create directories).
@@ -682,6 +720,14 @@ class Pipeline:
             raise ValueError(f"go_pvalue_threshold must be in (0, 1], got {self.go_pvalue_threshold}")
         if not (0 < float(self.kegg_pvalue_threshold) <= 1):
             raise ValueError(f"kegg_pvalue_threshold must be in (0, 1], got {self.kegg_pvalue_threshold}")
+        if not (0 < float(self.go_fdr_threshold) <= 1):
+            raise ValueError(f"go_fdr_threshold must be in (0, 1], got {self.go_fdr_threshold}")
+        if not (0 < float(self.kegg_fdr_threshold) <= 1):
+            raise ValueError(f"kegg_fdr_threshold must be in (0, 1], got {self.kegg_fdr_threshold}")
+        if self.enrichment_direction not in {"all", "up_down", "both"}:
+            raise ValueError("enrichment_direction must be one of: all, up_down, both")
+        if self.go_simplify is not None and not (0 < float(self.go_simplify) < 1):
+            raise ValueError("go_simplify must be in (0, 1) when provided")
         if int(self.threads) < 1:
             raise ValueError(f"threads must be >= 1, got {self.threads}")
         if int(self.memory) < 1:
@@ -703,8 +749,7 @@ class Pipeline:
         transcript_assemblers = get_available_transcript_assemblers()
         if str(self.transcript_assembler).lower() not in transcript_assemblers:
             raise ValueError(
-                f"Unknown transcript_assembler: {self.transcript_assembler!r}. "
-                f"Available: {', '.join(transcript_assemblers)}"
+                f"Unknown transcript_assembler: {self.transcript_assembler!r}. Available: {', '.join(transcript_assemblers)}"
             )
         if self.quantification_annotation not in {"reference", "stringtie", "both"}:
             raise ValueError("quantification_annotation must be one of: reference, stringtie, both")
@@ -1609,7 +1654,10 @@ class Pipeline:
         actual_combinations: List[str],
     ) -> Optional[Dict[str, Any]]:
         """Run differential expression and filtering for multimapped gene groups."""
-        raw_mmg_file = Path(self.output_dir) / "3.Quantification" / "Raw_MMGcounts.xlsx"
+        raw_mmg_tsv = Path(self.output_dir) / "3.Quantification" / "Raw_MMGcounts.tsv"
+        raw_mmg_file = (
+            raw_mmg_tsv if raw_mmg_tsv.exists() else Path(self.output_dir) / "3.Quantification" / "Raw_MMGcounts.xlsx"
+        )
         if not raw_mmg_file.exists():
             self.logger.warning(
                 "Multimapped groups were requested, but %s was not found. Skipping MMG differential expression.",
@@ -1624,7 +1672,9 @@ class Pipeline:
                 "Starting MMG differential expression analysis with %s",
                 self.diffexp_tool,
             )
-            raw_mmg_counts = pd.read_excel(raw_mmg_file)
+            raw_mmg_counts = (
+                pd.read_csv(raw_mmg_file, sep="\t") if raw_mmg_file.suffix == ".tsv" else pd.read_excel(raw_mmg_file)
+            )
             if raw_mmg_counts.empty or "MMG" not in raw_mmg_counts.columns or "Gene" not in raw_mmg_counts.columns:
                 self.logger.warning(
                     "Raw MMG counts file is empty or missing MMG/Gene columns; skipping MMG differential expression"
@@ -1949,10 +1999,8 @@ class Pipeline:
                 continue
 
             for file_path in sorted(search_dir.glob("*.txt")):
-                # Functional annotation should use the complete filtered DEG
-                # list. Up/down-specific lists are available for users, but
-                # running all three by default creates duplicated enrichment.
-                if file_path.stem.endswith(("_up", "_down")):
+                # Separate directional (_up, _down) and MMG (_mmg) lists from primary comparison DEG lists
+                if file_path.stem.endswith(("_up", "_down", "_mmg")):
                     continue
                 if file_path.is_file() and (self.dryrun or file_path.stat().st_size > 0):
                     deg_files.append(file_path)
@@ -2209,8 +2257,8 @@ class Pipeline:
                     elif not self.gene_ontology and not self.kegg_pathway:
                         self.logger.info("No functional annotation analyses requested")
                         continue
-                    elif not self.species:
-                        self.logger.warning("Skipping functional annotation: species not specified")
+                    elif not self.species and not self.gmt_file and not self.gaf_file:
+                        self.logger.warning("Skipping functional annotation: neither species nor custom GMT/GAF specified")
                         continue
                     elif not self.checkpoint_manager.is_stage_complete("differential"):
                         recovered = self._discover_differential_results()

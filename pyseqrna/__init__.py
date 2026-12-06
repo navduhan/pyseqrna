@@ -4,28 +4,21 @@ PySeqRNA Package
 A Python-based RNA-seq data analysis package with comprehensive
 quality control, trimming, alignment, quantification, and analysis tools.
 
-Features:
-    - Pipeline orchestration and execution
-    - Command-line interface utilities
-    - Quality control, trimming, alignment, and quantification modules
-    - Expression count normalization and differential expression analysis
-
 :Created: May 20, 2021
-:Updated: May 20, 2026
+:Updated: December 5, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
 
+from importlib import import_module
+from typing import Any
+
 from .__version__ import __author__, __email__, __version__
 
-from .utils import LogManager, CommandExecutor, FileManager, InputProcessor
-from .cli import ArgumentManager
-from .pipeline import Pipeline
-
-# Module imports
-from .modules import quality, normalization, diffexp
-
 __all__ = [
+    "__author__",
+    "__email__",
+    "__version__",
     "LogManager",
     "CommandExecutor",
     "FileManager",
@@ -35,4 +28,36 @@ __all__ = [
     "quality",
     "normalization",
     "diffexp",
+    "annotation",
 ]
+
+_LAZY_ATTRS = {
+    "LogManager": (".utils.log_manager", "LogManager"),
+    "CommandExecutor": (".utils.command_executor", "CommandExecutor"),
+    "FileManager": (".utils.file_manager", "FileManager"),
+    "InputProcessor": (".utils.input_processor", "InputProcessor"),
+    "ArgumentManager": (".cli.argument_manager", "ArgumentManager"),
+    "Pipeline": (".pipeline.pipeline", "Pipeline"),
+    "quality": (".modules.quality", None),
+    "normalization": (".modules.normalization", None),
+    "diffexp": (".modules.diffexp", None),
+    "annotation": (".modules.annotation", None),
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_ATTRS:
+        mod_path, attr = _LAZY_ATTRS[name]
+        module = import_module(mod_path, __name__)
+        value = module if attr is None else getattr(module, attr)
+        globals()[name] = value
+        return value
+    if name in {"cli", "modules", "pipeline", "utils"}:
+        module = import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(__all__))

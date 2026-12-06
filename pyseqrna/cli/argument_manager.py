@@ -176,15 +176,27 @@ class ArgumentManager:
         )
         species.add_argument(
             "--organism-type",
-            choices=["plants", "animals"],
+            choices=["auto", "plants", "animals", "fungi", "protists", "metazoa"],
             default="plants",
-            help="Type of organism - plants or animals [default: %(default)s]",
+            help="Organism division (auto-detected for known species codes) [default: %(default)s]",
         )
         species.add_argument(
             "--source",
             choices=["ENSEMBL", "NCBI"],
             default="ENSEMBL",
             help="Source database for reference and feature files [default: %(default)s]",
+        )
+        species.add_argument(
+            "--taxid",
+            type=str,
+            default=None,
+            help="Optional NCBI Taxonomy ID (auto-resolved for supported species)",
+        )
+        species.add_argument(
+            "--kegg-species",
+            type=str,
+            default=None,
+            help="Optional 3/4-letter KEGG organism code, e.g. ath, hsa, mmu (auto-resolved for supported species)",
         )
 
     def _add_quality_control_arguments(self, parser):
@@ -602,6 +614,80 @@ class ArgumentManager:
             type=float,
             default=0.05,
             help="P-value threshold for KEGG pathway enrichment [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--go-fdr-threshold",
+            type=float,
+            default=0.05,
+            help="Benjamini-Hochberg FDR threshold for Gene Ontology enrichment [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--kegg-fdr-threshold",
+            type=float,
+            default=0.05,
+            help="Benjamini-Hochberg FDR threshold for KEGG pathway enrichment [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--enrichment-direction",
+            choices=["all", "up_down", "both"],
+            default="both",
+            help="Run ORA on combined DEGs ('all'), separate Up/Down DEGs ('up_down'), or 'both' [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--run-gsea",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Run Preranked Gene Set Enrichment Analysis (GSEA) using full DE rank statistics [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--go-simplify",
+            type=float,
+            default=None,
+            help="Optional Jaccard similarity cutoff in (0, 1) to collapse redundant GO terms (e.g. 0.7) [default: None]",
+        )
+        functional.add_argument(
+            "--min-geneset-size",
+            type=int,
+            default=5,
+            help="Minimum background gene-set size tested in enrichment [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--max-geneset-size",
+            type=int,
+            default=500,
+            help="Maximum background gene-set size tested in enrichment [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--gmt-file",
+            default=None,
+            help="Optional custom GMT gene-set file for offline/non-model enrichment",
+        )
+        functional.add_argument(
+            "--gaf-file",
+            default=None,
+            help="Optional custom GO Annotation File (.gaf/.gaf.gz) for offline/non-model GO enrichment",
+        )
+        functional.add_argument(
+            "--go-obo-file",
+            default=None,
+            help="Optional go-basic.obo file for True-Path GO ancestor propagation",
+        )
+        functional.add_argument(
+            "--annotation-cache-dir",
+            default=None,
+            help="Directory for persistent GO/KEGG/BioMart annotation cache [default: ~/.cache/pyseqrna/annotations]",
+        )
+        functional.add_argument(
+            "--enrich-coexpression",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Also run GO/KEGG enrichment on discovered co-expression gene clusters [default: %(default)s]",
+        )
+        functional.add_argument(
+            "--enrich-mmg",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Also run GO/KEGG enrichment on significant multimapped gene groups (MMGs) [default: %(default)s]",
         )
 
     def _add_visualization_arguments(self, parser):
@@ -1022,7 +1108,7 @@ class ArgumentManager:
         )
         annotation.add_argument(
             "--organism-type",
-            choices=["plants", "animals"],
+            choices=["auto", "plants", "animals", "fungi", "protists", "metazoa"],
             default="plants",
             help="Type of organism [default: %(default)s]",
         )
@@ -1690,18 +1776,18 @@ class ArgumentManager:
         """Create parser for the standalone functional annotation subcommand."""
         parser = argparse.ArgumentParser(
             prog="pyseqrna annotation",
-            usage="pyseqrna annotation --species SPECIES (--gene-files FILES | --deg-dir DIR) [options]",
+            usage="pyseqrna annotation (--species SPECIES | --gmt-file GMT | --gaf-file GAF) (--gene-files FILES | --deg-dir DIR) [options]",
             description=dedent("""\
-                Run functional annotation without running the full pipeline.
+                Run functional annotation (GO & KEGG ORA and optional Preranked GSEA) without running the full pipeline.
 
-                Current GO and KEGG standalone annotation is validated for
-                Ensembl-style gene IDs. Input files may be one-gene-per-line text
-                files or tabular files with a Gene column.
+                Supports Ensembl, NCBI, KEGG REST, and custom offline GMT/GAF annotations across
+                plants, vertebrates, fungi, protists, and metazoa.
             """),
             epilog=dedent("""\
                 Examples:
                   pyseqrna annotation --species athaliana --gene-files diff_genes/GA-GB.txt --go --kegg
-                  pyseqrna annotation --species athaliana --deg-dir diff_genes --go --dryrun
+                  pyseqrna annotation --species hsapiens --key-type ncbi --gff genes.gff3 --deg-dir diff_genes --go --kegg
+                  pyseqrna annotation --gmt-file custom_sets.gmt --gene-files degs.txt --background-file all_expressed.txt
             """),
             formatter_class=argparse.RawTextHelpFormatter,
         )
@@ -1713,19 +1799,31 @@ class ArgumentManager:
             default=None,
             help="Directory containing .txt, .csv, .tsv, or .xlsx gene/DEG files",
         )
-        inputs.add_argument("--species", required=True, help="Species identifier, for example athaliana")
+        inputs.add_argument("--species", default=None, help="Species identifier (e.g., athaliana, ath, 3702, hsapiens)")
         inputs.add_argument(
             "--organism-type",
-            choices=["plants", "animals"],
-            default="plants",
-            help="Organism type [default: %(default)s]",
+            choices=["auto", "plants", "animals", "fungi", "protists", "metazoa"],
+            default="auto",
+            help="Organism division [default: %(default)s]",
         )
         inputs.add_argument(
             "--key-type",
-            choices=["ensembl"],
+            choices=["ensembl", "ncbi", "kegg_rest", "gmt", "gaf"],
             default="ensembl",
-            help="Gene ID type [default: %(default)s]",
+            help="Gene ID / annotation source type [default: %(default)s]",
         )
+        inputs.add_argument("--taxid", default=None, help="Optional NCBI Taxonomy ID (auto-resolved for supported species)")
+        inputs.add_argument("--kegg-species", default=None, help="Optional 3/4-letter KEGG organism code (e.g., ath, hsa)")
+        inputs.add_argument("--gff", default=None, help="Optional GFF/GTF file for NCBI GeneID mapping")
+        inputs.add_argument(
+            "--background-file",
+            default=None,
+            help="Optional expressed/tested background gene list or All_gene_expression file",
+        )
+        inputs.add_argument("--gmt-file", default=None, help="Optional custom GMT file for offline enrichment")
+        inputs.add_argument("--gaf-file", default=None, help="Optional custom GAF file for offline GO enrichment")
+        inputs.add_argument("--go-obo-file", default=None, help="Optional go-basic.obo file for GO DAG propagation")
+        inputs.add_argument("--cache-dir", default=None, help="Optional local cache directory for annotations")
 
         analysis = parser.add_argument_group("Annotation")
         analysis.add_argument(
@@ -1749,13 +1847,49 @@ class ArgumentManager:
             "--go-pvalue-threshold",
             type=float,
             default=0.05,
-            help="GO p-value cutoff [default: %(default)s]",
+            help="GO nominal p-value cutoff [default: %(default)s]",
         )
         analysis.add_argument(
             "--kegg-pvalue-threshold",
             type=float,
             default=0.05,
-            help="KEGG p-value cutoff [default: %(default)s]",
+            help="KEGG nominal p-value cutoff [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--go-fdr-threshold",
+            type=float,
+            default=0.05,
+            help="GO Benjamini-Hochberg FDR cutoff [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--kegg-fdr-threshold",
+            type=float,
+            default=0.05,
+            help="KEGG Benjamini-Hochberg FDR cutoff [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--adjust-method",
+            choices=["fdr_bh", "bonferroni", "fdr_by", "holm"],
+            default="fdr_bh",
+            help="Multiple-testing adjustment method [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--go-simplify",
+            type=float,
+            default=None,
+            help="Optional Jaccard similarity cutoff in (0, 1) to simplify redundant GO terms",
+        )
+        analysis.add_argument(
+            "--min-geneset-size",
+            type=int,
+            default=5,
+            help="Minimum annotated gene-set size [default: %(default)s]",
+        )
+        analysis.add_argument(
+            "--max-geneset-size",
+            type=int,
+            default=500,
+            help="Maximum annotated gene-set size [default: %(default)s]",
         )
         analysis.add_argument(
             "--plot-type",
@@ -1771,8 +1905,8 @@ class ArgumentManager:
         )
         analysis.add_argument(
             "--color-by",
-            choices=["logPvalues", "FDR"],
-            default="logPvalues",
+            choices=["logFDR", "logPvalues", "FDR", "Pvalues"],
+            default="logFDR",
             help="Plot color metric [default: %(default)s]",
         )
         analysis.add_argument(
@@ -2155,9 +2289,14 @@ class ArgumentManager:
         """Validate annotation subcommand arguments."""
         if bool(args.gene_files) == bool(args.deg_dir):
             parser.error("Provide exactly one of --gene-files or --deg-dir.")
+        if not args.species and not args.gmt_file and not args.gaf_file:
+            parser.error("Provide --species or an offline custom --gmt-file / --gaf-file.")
         if not args.go and not args.kegg:
-            args.go = True
-            args.kegg = True
+            if args.gaf_file and not args.gmt_file:
+                args.go = True
+            else:
+                args.go = True
+                args.kegg = True
 
     @staticmethod
     def infer_comparisons_from_conditions(conditions):

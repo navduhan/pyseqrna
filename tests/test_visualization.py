@@ -1,4 +1,3 @@
-import pytest
 import os
 import pandas as pd
 from pyseqrna.modules.visualization import Visualization

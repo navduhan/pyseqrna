@@ -22,10 +22,14 @@ Classes:
 :Version: 1.0.0
 """
 
-from typing import Dict, List
-from tabulate import tabulate
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+import json
 import logging
+import re
 import sys
+import tempfile
 
 
 class SupportedSpecies:
@@ -70,39 +74,86 @@ class SupportedSpecies:
             self.logger.error("Please provide a species and organism type")
             sys.exit(1)
 
-        if options.species not in self.organisms:
-            self.logger.warning(f"Species '{options.species}' not found in supported organisms")
+        info = self.resolve_species(
+            options.species,
+            organism_type=getattr(options, "organism_type", None),
+            taxid=getattr(options, "taxid", None),
+            kegg_code=getattr(options, "kegg_species", None),
+            allow_network=False,
+        )
+        if info.ensembl_code in self.organisms:
             self.logger.info(
-                "The provided species does not have functional annotations. Analysis will run up to functional annotation."
+                f"Using species: {self.organisms[info.ensembl_code]} "
+                f"(division={info.division}, kegg={info.kegg_code or 'auto'}, taxid={info.taxid or 'auto'})"
             )
-            return False
+            return True
 
-        self.logger.info(f"Using species: {self.organisms[options.species]}")
-        return True
+        if info.kegg_code or info.taxid:
+            self.logger.info(
+                f"Using resolved species '{options.species}' "
+                f"(division={info.division}, kegg={info.kegg_code or 'N/A'}, taxid={info.taxid or 'N/A'})"
+            )
+            return True
+
+        self.logger.warning(f"Species '{options.species}' not found in built-in supported organisms")
+        self.logger.info("Custom GMT/GAF or online KEGG/NCBI lookup will be attempted if functional annotation is enabled.")
+        return False
 
     def display_organisms(self) -> None:
         """
         Display supported organisms in a formatted table.
 
-        The table shows species names and their corresponding codes.
+        The table shows species names, codes, division, KEGG code, and TaxID.
         """
-        table = [[v, k] for k, v in self.organisms.items()]
+        table = []
+        for code, desc in self.organisms.items():
+            info = resolve_species_info(code, allow_network=False)
+            table.append([desc.strip(), code, info.division, info.kegg_code or "-", info.taxid or "-"])
         print("\nSupported Organisms:")
-        print(tabulate(table, headers=["Species Name", "Species Code"], tablefmt="grid"))
+        try:
+            from tabulate import tabulate
+
+            print(
+                tabulate(
+                    table,
+                    headers=["Species Name", "Species Code", "Division", "KEGG", "TaxID"],
+                    tablefmt="grid",
+                )
+            )
+        except ImportError:
+            print(" | ".join(["Species Name", "Species Code", "Division", "KEGG", "TaxID"]))
+            for row in table:
+                print(" | ".join(str(v) for v in row))
         print()
         sys.exit()
 
     def is_supported(self, organism_code: str) -> bool:
         """
-        Check if an organism code is supported.
-
-        Args:
-            organism_code (str): The organism code to check
-
-        Returns:
-            bool: True if the organism is supported, False otherwise
+        Check if an organism code (Ensembl code, KEGG code, or TaxID) is supported.
         """
-        return organism_code in self.organisms
+        if organism_code in self.organisms:
+            return True
+        key = str(organism_code or "").strip().lower()
+        return key in _KEGG_TO_ENSEMBL or key in _TAXID_TO_ENSEMBL
+
+    def resolve_species(
+        self,
+        species: str,
+        organism_type: Optional[str] = None,
+        taxid: Optional[str] = None,
+        kegg_code: Optional[str] = None,
+        allow_network: bool = True,
+        cache_dir: Optional[str] = None,
+    ) -> "SpeciesMetadata":
+        """Resolve an Ensembl code, KEGG organism code, TaxID, or scientific name."""
+        return resolve_species_info(
+            species=species,
+            organism_type=organism_type,
+            taxid=taxid,
+            kegg_code=kegg_code,
+            allow_network=allow_network,
+            cache_dir=cache_dir,
+        )
 
     def get_species_name(self, organism_code: str) -> str:
         """
@@ -555,3 +606,423 @@ organisms = {
     "pgraminis": "Puccinia graminis genes (ASM14992v1)",
     "pstriiformis": "Puccinia striiformis f. sp. tritici PST-130 str. Race 130 genes (PST-130_1.0)",
 }
+
+SUPPORTED_DIVISIONS = ("plants", "animals", "fungi", "protists", "metazoa")
+
+BIOMART_ENDPOINTS: Dict[str, Dict[str, str]] = {
+    "plants": {
+        "mart_url": "https://plants.ensembl.org/biomart/martservice",
+        "datasets_url": "https://plants.ensembl.org/biomart/martservice?type=datasets&requestid=biomaRt&mart=plants_mart",
+        "schema": "plants_mart",
+        "dataset_suffix": "_eg_gene",
+    },
+    "animals": {
+        "mart_url": "https://www.ensembl.org/biomart/martservice",
+        "datasets_url": "https://www.ensembl.org/biomart/martservice?type=datasets&requestid=biomaRt&mart=ENSEMBL_MART_ENSEMBL",
+        "schema": "default",
+        "dataset_suffix": "_gene_ensembl",
+    },
+    "fungi": {
+        "mart_url": "https://fungi.ensembl.org/biomart/martservice",
+        "datasets_url": "https://fungi.ensembl.org/biomart/martservice?type=datasets&requestid=biomaRt&mart=fungi_mart",
+        "schema": "fungi_mart",
+        "dataset_suffix": "_eg_gene",
+    },
+    "protists": {
+        "mart_url": "https://protists.ensembl.org/biomart/martservice",
+        "datasets_url": "https://protists.ensembl.org/biomart/martservice?type=datasets&requestid=biomaRt&mart=protists_mart",
+        "schema": "protists_mart",
+        "dataset_suffix": "_eg_gene",
+    },
+    "metazoa": {
+        "mart_url": "https://metazoa.ensembl.org/biomart/martservice",
+        "datasets_url": "https://metazoa.ensembl.org/biomart/martservice?type=datasets&requestid=biomaRt&mart=metazoa_mart",
+        "schema": "metazoa_mart",
+        "dataset_suffix": "_eg_gene",
+    },
+}
+
+_ORGANISM_KEYS_ORDERED = list(organisms.keys())
+_PLANTS_END_IDX = _ORGANISM_KEYS_ORDERED.index("lperrieri")
+_ANIMALS_END_IDX = _ORGANISM_KEYS_ORDERED.index("mzebra")
+
+_PLANT_CODES = set(_ORGANISM_KEYS_ORDERED[: _PLANTS_END_IDX + 1])
+_ANIMAL_CODES = set(_ORGANISM_KEYS_ORDERED[_PLANTS_END_IDX + 1 : _ANIMALS_END_IDX + 1])
+_PROTIST_CODES = {"gultimum", "aastaci", "ainvadans"}
+_FUNGI_CODES = set(_ORGANISM_KEYS_ORDERED[_ANIMALS_END_IDX + 1 :]) - _PROTIST_CODES
+
+# Curated bidirectional crosswalk: ensembl_code -> (kegg_code, ncbi_taxid)
+_CURATED_SPECIES_MAP: Dict[str, tuple[str, str]] = {
+    # Plants & Algae
+    "athaliana": ("ath", "3702"),
+    "alyrata": ("aly", "81972"),
+    "osativa": ("osa", "39947"),
+    "oindica": ("dosa", "39946"),
+    "obrachyantha": ("obr", "4533"),
+    "zmays": ("zma", "4577"),
+    "sbicolor": ("sbi", "4558"),
+    "sitalica": ("sita", "4555"),
+    "sviridis": ("svs", "4556"),
+    "bdistachyon": ("bdi", "15368"),
+    "taestivum": ("taes", "4565"),
+    "tdicoccoides": ("tdc", "85692"),
+    "atauschii": ("ats", "37682"),
+    "hvulgare": ("hvu", "4513"),
+    "gmax": ("gmx", "3847"),
+    "mtruncatula": ("mtr", "3880"),
+    "pvulgaris": ("pvu", "3885"),
+    "vradiata": ("vra", "157791"),
+    "vangularis": ("var", "3914"),
+    "langustifolius": ("lang", "3871"),
+    "psativum": ("psat", "3888"),
+    "cajanus": ("ccaj", "3821"),
+    "slycopersicum": ("sly", "4081"),
+    "stuberosum": ("sot", "4113"),
+    "cannuum": ("cann", "4072"),
+    "nattenuata": ("nau", "49451"),
+    "bnapus": ("bna", "3708"),
+    "brapa": ("brp", "3711"),
+    "boleracea": ("boe", "3712"),
+    "csativa": ("csat", "90675"),
+    "esalsugineum": ("eus", "72664"),
+    "vvinifera": ("vvi", "29760"),
+    "ptrichocarpa": ("pop", "3694"),
+    "mdgolden": ("mdm", "3750"),
+    "ppersica": ("pper", "3760"),
+    "pavium": ("pavi", "42229"),
+    "pdulcis": ("pdul", "3755"),
+    "rchinensis": ("rcn", "74649"),
+    "csativus": ("csv", "3659"),
+    "cmelo": ("cmo", "3656"),
+    "clanatus": ("cla", "3654"),
+    "tcacao": ("tcc", "3641"),
+    "graimondii": ("gra", "29730"),
+    "mesculenta": ("mesc", "3983"),
+    "egrandis": ("egr", "71139"),
+    "bvulgaris": ("bvg", "161934"),
+    "cquinoa": ("cqo", "63459"),
+    "hannuus": ("han", "4232"),
+    "lsativa": ("lsv", "4236"),
+    "dcarota": ("dcr", "4039"),
+    "oeuropaea": ("oeu", "4146"),
+    "sindicum": ("sind", "4182"),
+    "cclementina": ("cic", "85681"),
+    "jregia": ("jre", "51240"),
+    "pvera": ("pvy", "55513"),
+    "psomniferum": ("psom", "3469"),
+    "csfemale": ("csav", "3483"),
+    "macuminata": ("mus", "4641"),
+    "acomosus": ("acan", "4615"),
+    "aofficinalis": ("aof", "4686"),
+    "atrichopoda": ("atr", "13333"),
+    "ppatens": ("ppp", "3218"),
+    "smoellendorffii": ("smo", "88036"),
+    "mpolymorpha": ("mpo", "3197"),
+    "creinhardtii": ("cre", "3055"),
+    "olucimarinus": ("olu", "436017"),
+    "cmerolae": ("cme", "280699"),
+    "gsulphuraria": ("gsl", "130081"),
+    "ccrispus": ("ccp", "2769"),
+    # Vertebrates & Model Metazoans / Yeast (Ensembl main)
+    "hsapiens": ("hsa", "9606"),
+    "mmusculus": ("mmu", "10090"),
+    "rnorvegicus": ("rno", "10116"),
+    "drerio": ("dre", "7955"),
+    "dmelanogaster": ("dme", "7227"),
+    "celegans": ("cel", "6239"),
+    "scerevisiae": ("sce", "4932"),
+    "ggallus": ("gga", "9031"),
+    "mgallopavo": ("mgp", "9103"),
+    "aplatyrhynchos": ("apla", "8839"),
+    "tguttata": ("tgu", "59729"),
+    "btaurus": ("bta", "9913"),
+    "sscrofa": ("ssc", "9823"),
+    "oaries": ("oas", "9940"),
+    "chircus": ("chx", "9925"),
+    "ecaballus": ("ecb", "9796"),
+    "clfamiliaris": ("cfa", "9615"),
+    "fcatus": ("fca", "9685"),
+    "ocuniculus": ("ocu", "9986"),
+    "cporcellus": ("cpoc", "10141"),
+    "mauratus": ("maua", "10036"),
+    "mmulatta": ("mcc", "9544"),
+    "mfascicularis": ("mcf", "9541"),
+    "ptroglodytes": ("ptr", "9598"),
+    "ppaniscus": ("pps", "9597"),
+    "ggorilla": ("ggo", "9593"),
+    "pabelii": ("pon", "9601"),
+    "panubis": ("panu", "9555"),
+    "cjacchus": ("cjc", "9483"),
+    "xtropicalis": ("xtr", "8364"),
+    "acarolinensis": ("acs", "28377"),
+    "ssalar": ("sasa", "8030"),
+    "omykiss": ("omy", "8022"),
+    "oniloticus": ("ola_oni", "8128"),
+    "olatipes": ("ola", "8090"),
+    "trubripes": ("tru", "31033"),
+    "gmorhua": ("gmo", "8049"),
+    "mdomestica": ("mdo", "13616"),
+    "oanatinus": ("oaa", "9258"),
+    # Fungi & Protists
+    "afumigatus": ("afm", "330879"),
+    "aniger": ("ang", "5061"),
+    "anidulans": ("ani", "227321"),
+    "aoryzae": ("aor", "510516"),
+    "aflavus": ("afv", "332952"),
+    "aclavatus": ("acla", "344612"),
+    "aterreus": ("ate", "341663"),
+    "nfischeri": ("nfi", "331117"),
+    "spombe": ("spo", "4896"),
+    "sjaponicus": ("sja", "402676"),
+    "soctosporus": ("soc", "483514"),
+    "scryophilus": ("scry", "653667"),
+    "ncrassa": ("ncr", "5141"),
+    "calbicans": ("cal", "5476"),
+    "cglabrata": ("cgr", "5478"),
+    "cparapsilosis": ("cpal", "5480"),
+    "ctropicalis": ("ctp", "5482"),
+    "cauris": ("caur", "498019"),
+    "ylipolytica": ("yli", "284591"),
+    "kpastoris": ("ppa", "4922"),
+    "agossypii": ("ago", "33169"),
+    "cneoformans": ("cne", "214684"),
+    "bcinerea": ("bfu", "332648"),
+    "ssclerotiorum": ("ssl", "665079"),
+    "fgraminearum": ("fgr", "229533"),
+    "foxysporum": ("fox", "426428"),
+    "fverticillioides": ("fvr", "334819"),
+    "ffujikuroi": ("ffu", "1279085"),
+    "fpseudograminearum": ("fpu", "1028729"),
+    "moryzae": ("mgr", "242507"),
+    "poryzae": ("mgr", "318829"),
+    "umaydis": ("uma", "237631"),
+    "ztritici": ("ztr", "336722"),
+    "pgraminis": ("pgr", "29813"),
+    "ptriticirepentis": ("ptrp", "426418"),
+    "pnodorum": ("pno", "321614"),
+    "lmaculans": ("lma", "985895"),
+    "vdahliae": ("vda", "27337"),
+    "treesei": ("tre", "51453"),
+    "bbassiana": ("bba", "655819"),
+    "mlaricipopulina": ("uma_mlp", "747676"),
+}
+# Fix Nile tilapia & Melampsora exact KEGG 3-letter codes
+_CURATED_SPECIES_MAP["oniloticus"] = ("onl", "8128")
+_CURATED_SPECIES_MAP["mlaricipopulina"] = ("mlr", "747676")
+
+_KEGG_TO_ENSEMBL: Dict[str, str] = {}
+_TAXID_TO_ENSEMBL: Dict[str, str] = {}
+for _ens, (_kegg, _tax) in _CURATED_SPECIES_MAP.items():
+    if _kegg and _kegg not in _KEGG_TO_ENSEMBL:
+        _KEGG_TO_ENSEMBL[_kegg.lower()] = _ens
+    if _tax and _tax not in _TAXID_TO_ENSEMBL:
+        _TAXID_TO_ENSEMBL[_tax] = _ens
+# Common alternate yeast/fungal strain taxids
+_TAXID_TO_ENSEMBL.setdefault("559292", "scerevisiae")
+_TAXID_TO_ENSEMBL.setdefault("284812", "spombe")
+_TAXID_TO_ENSEMBL.setdefault("367110", "ncrassa")
+_TAXID_TO_ENSEMBL.setdefault("237561", "calbicans")
+_TAXID_TO_ENSEMBL.setdefault("746128", "afumigatus")
+
+
+@dataclass(frozen=True)
+class SpeciesMetadata:
+    """Resolved species identifiers across Ensembl BioMart, KEGG, and NCBI."""
+
+    input_species: str
+    ensembl_code: str
+    scientific_name: str
+    division: str
+    biomart_url: str
+    biomart_datasets_url: str
+    biomart_schema: str
+    biomart_dataset: str
+    kegg_code: Optional[str] = None
+    taxid: Optional[str] = None
+
+
+def _infer_division_for_code(ensembl_code: str, requested_division: Optional[str] = None) -> str:
+    """Infer Ensembl Genomes / Ensembl division for a species code."""
+    req = str(requested_division or "").strip().lower()
+    if req in SUPPORTED_DIVISIONS:
+        # Auto-correct when a user leaves default 'plants' or 'animals' on a known species in another division
+        if ensembl_code in _FUNGI_CODES:
+            return "fungi"
+        if ensembl_code in _PROTIST_CODES:
+            return "protists"
+        if ensembl_code in _PLANT_CODES and req != "plants":
+            return "plants"
+        if ensembl_code in _ANIMAL_CODES and req != "animals":
+            return "animals"
+        return req
+
+    if ensembl_code in _PLANT_CODES:
+        return "plants"
+    if ensembl_code in _ANIMAL_CODES:
+        return "animals"
+    if ensembl_code in _FUNGI_CODES:
+        return "fungi"
+    if ensembl_code in _PROTIST_CODES:
+        return "protists"
+    return "plants"
+
+
+def _extract_binomial_name(description: str) -> str:
+    """Extract Genus species from an organisms description string."""
+    clean = str(description or "").strip()
+    clean = re.sub(r"\s+genes\s*\(.*$", "", clean, flags=re.IGNORECASE).strip()
+    clean = clean.strip("[]")
+    parts = clean.split()
+    if len(parts) >= 2 and parts[0][0].isupper() and parts[1].islower():
+        return f"{parts[0]} {parts[1]}"
+    return clean
+
+
+def _default_species_cache_file(cache_dir: Optional[str] = None) -> Path:
+    if cache_dir:
+        base = Path(cache_dir)
+    else:
+        base = Path.home() / ".cache" / "pyseqrna" / "annotations"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return base / "kegg_organisms_cache.json"
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "pyseqrna_annotation_cache"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback / "kegg_organisms_cache.json"
+
+
+def _lookup_kegg_organism_online(
+    query: str,
+    scientific_name: str = "",
+    cache_dir: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """
+    Resolve ``(kegg_code, taxid)`` dynamically against KEGG REST ``list/organism`` + ``info/{org}``,
+    caching results locally so repeated runs require zero network calls.
+    """
+    import requests
+
+    cache_file = _default_species_cache_file(cache_dir)
+    cached: Dict[str, Dict[str, str]] = {}
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            cached = {}
+
+    cache_key = f"{query.lower()}|{scientific_name.lower()}"
+    if cache_key in cached:
+        entry = cached[cache_key]
+        return entry.get("kegg_code") or None, entry.get("taxid") or None
+
+    try:
+        resp = requests.get("https://rest.kegg.jp/list/organism", timeout=20)
+        resp.raise_for_status()
+        kegg_match: Optional[str] = None
+        q_lower = query.strip().lower()
+        sci_lower = scientific_name.strip().lower()
+
+        for line in resp.text.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            code = parts[1].strip()
+            names = parts[2].strip().lower()
+            if code.lower() == q_lower:
+                kegg_match = code
+                break
+            if sci_lower and (names.startswith(sci_lower) or f"({sci_lower})" in names):
+                kegg_match = code
+                break
+
+        found_taxid: Optional[str] = None
+        if kegg_match:
+            info_resp = requests.get(f"https://rest.kegg.jp/info/{kegg_match}", timeout=15)
+            if info_resp.ok:
+                tax_match = re.search(r"TAX:\s*(\d+)", info_resp.text)
+                if tax_match:
+                    found_taxid = tax_match.group(1)
+
+        cached[cache_key] = {"kegg_code": kegg_match or "", "taxid": found_taxid or ""}
+        try:
+            cache_file.write_text(json.dumps(cached, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+        return kegg_match, found_taxid
+    except Exception:
+        return None, None
+
+
+def resolve_species_info(
+    species: str,
+    organism_type: Optional[str] = None,
+    taxid: Optional[str] = None,
+    kegg_code: Optional[str] = None,
+    allow_network: bool = True,
+    cache_dir: Optional[str] = None,
+) -> SpeciesMetadata:
+    """
+    Resolve an input species identifier (Ensembl code like ``'athaliana'``, KEGG code like
+    ``'ath'``, NCBI TaxID like ``'3702'``, or scientific name) into unified metadata for
+    BioMart, KEGG, and NCBI GO endpoints.
+    """
+    raw = str(species or "").strip()
+    key = raw.lower()
+
+    resolved_ensembl = key
+    if key in organisms:
+        resolved_ensembl = key
+    elif key in _KEGG_TO_ENSEMBL:
+        resolved_ensembl = _KEGG_TO_ENSEMBL[key]
+    elif key in _TAXID_TO_ENSEMBL:
+        resolved_ensembl = _TAXID_TO_ENSEMBL[key]
+    else:
+        # Try matching scientific/common name substring in organisms registry
+        for code, desc in organisms.items():
+            binomial = _extract_binomial_name(desc).lower()
+            if key == binomial:
+                resolved_ensembl = code
+                break
+
+    division = _infer_division_for_code(resolved_ensembl, organism_type)
+    endpoint = BIOMART_ENDPOINTS[division]
+    dataset = f"{resolved_ensembl}{endpoint['dataset_suffix']}"
+
+    desc = organisms.get(resolved_ensembl, raw)
+    scientific_name = _extract_binomial_name(desc)
+
+    curated_kegg, curated_taxid = _CURATED_SPECIES_MAP.get(resolved_ensembl, (None, None))
+    final_kegg = str(kegg_code).strip().lower() if kegg_code else curated_kegg
+    final_taxid = str(taxid).strip() if taxid else curated_taxid
+
+    # If user passed a numeric taxid directly as --species
+    if not final_taxid and key.isdigit():
+        final_taxid = key
+    # If user passed a 3/4-letter KEGG code not in organisms
+    if not final_kegg and resolved_ensembl not in organisms and re.fullmatch(r"[a-z]{3,4}", key):
+        final_kegg = key
+
+    if allow_network and (not final_kegg or not final_taxid):
+        net_kegg, net_taxid = _lookup_kegg_organism_online(
+            query=final_kegg or raw,
+            scientific_name=scientific_name if resolved_ensembl in organisms else raw,
+            cache_dir=cache_dir,
+        )
+        if not final_kegg and net_kegg:
+            final_kegg = net_kegg
+        if not final_taxid and net_taxid:
+            final_taxid = net_taxid
+
+    return SpeciesMetadata(
+        input_species=raw,
+        ensembl_code=resolved_ensembl,
+        scientific_name=scientific_name,
+        division=division,
+        biomart_url=endpoint["mart_url"],
+        biomart_datasets_url=endpoint["datasets_url"],
+        biomart_schema=endpoint["schema"],
+        biomart_dataset=dataset,
+        kegg_code=final_kegg,
+        taxid=final_taxid,
+    )

@@ -5,50 +5,41 @@
 PySeqRNA Modules Package
 ========================
 
-This package contains all the core modules for PySeqRNA:
-
-- alignment: Read alignment modules (STAR, Bowtie2, BWA, etc.)
-- annotation: Gene annotation and feature extraction modules
-- clustering: Sample similarity clustering modules
-- coexpression: Gene co-expression analysis modules
-- diffexp: Differential expression analysis modules (negative binomial, empirical Bayes, etc.)
-- multimapped_groups: Multimapped read groups analysis modules
-- normalization: Count normalization modules (median ratio, TMM, etc.)
-- quality: Quality control and assessment modules
-- quantification: Feature counting and quantification modules
-- reporting: Comprehensive run report generation modules
-- transcript_assembly: Transcript assembly modules (StringTie)
-- trimming: Read trimming and preprocessing modules
-- visualization: Data visualization and plotting modules
-
-:Created: May 20, 2021
-:Updated: May 20, 2026
-:Author: Naveen Duhan
-:Version: 1.0.0
+Lazy-loaded namespace for PySeqRNA analysis modules so CLI startup and
+lightweight subcommands do not pay the import cost of unused engines.
 """
 
-from . import quality
-from . import trimming
-from . import normalization
-from . import diffexp
-from . import multimapped_groups
-from . import clustering
-from . import coexpression
-from . import reporting
-from . import transcript_assembly
+from importlib import import_module
+from typing import Any
+
 from pyseqrna.__version__ import __version__
 
 __author__ = "Naveen Duhan"
 
 __all__ = [
-    "quality",
-    "trimming",
     "alignment",
-    "normalization",
-    "diffexp",
-    "multimapped_groups",
+    "annotation",
     "clustering",
     "coexpression",
+    "diffexp",
+    "multimapped_groups",
+    "normalization",
+    "quality",
+    "quantification",
     "reporting",
     "transcript_assembly",
+    "trimming",
+    "visualization",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in __all__:
+        module = import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(__all__))

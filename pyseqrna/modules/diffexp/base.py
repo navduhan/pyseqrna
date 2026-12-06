@@ -219,14 +219,23 @@ class BaseDiffExp(ABC):
 
         # Determine file format and load accordingly
         file_ext = os.path.splitext(file_path)[1].lower()
+        sibling_tsv = os.path.splitext(file_path)[0] + ".tsv"
 
         try:
-            if file_ext in [".xlsx", ".xls"]:
+            if (
+                file_ext in [".xlsx", ".xls"]
+                and os.path.exists(sibling_tsv)
+                and os.path.getmtime(sibling_tsv) >= os.path.getmtime(file_path)
+            ):
+                df = pd.read_csv(sibling_tsv, sep="\t")
+            elif file_ext in [".xlsx", ".xls"]:
                 df = pd.read_excel(file_path)
             elif file_ext == ".csv":
                 df = pd.read_csv(file_path)
             elif file_ext in [".txt", ".tsv"]:
                 df = pd.read_csv(file_path, sep="\t")
+            elif file_ext == ".parquet":
+                df = pd.read_parquet(file_path)
             else:
                 raise DifferentialExpressionError(f"Unsupported file format for {data_type}: {file_ext}")
 
@@ -305,6 +314,65 @@ class BaseDiffExp(ABC):
         if len(self.sample_data) == len(count_sample_columns):
             self.sample_data = self.sample_data.copy()
             self.sample_data.index = count_sample_columns
+
+    @staticmethod
+    def parse_comparison_groups(
+        comparison: str,
+        valid_conditions: Optional[List[str]] = None,
+    ) -> Tuple[str, str]:
+        """
+        Split a comparison string 'Group1-Group2' safely, supporting hyphenated condition names
+        when ``valid_conditions`` are known.
+        """
+        comp = str(comparison).strip()
+        if valid_conditions:
+            cond_set = {str(c).strip() for c in valid_conditions if str(c).strip()}
+            matches = [
+                (comp[:idx], comp[idx + 1 :])
+                for idx, ch in enumerate(comp)
+                if ch == "-" and comp[:idx] in cond_set and comp[idx + 1 :] in cond_set
+            ]
+            if len(matches) == 1:
+                return matches[0]
+
+        if "-" not in comp:
+            raise DifferentialExpressionError(f"Invalid comparison '{comparison}': expected 'ConditionA-ConditionB' format.")
+        parts = comp.split("-")
+        if len(parts) == 2 and parts[0] and parts[1]:
+            return parts[0], parts[1]
+        raise DifferentialExpressionError(
+            f"Ambiguous hyphenated comparison '{comparison}' could not be matched to sample conditions."
+        )
+
+    @staticmethod
+    def subset_for_comparison(
+        count_df_indexed: pd.DataFrame,
+        target_df: pd.DataFrame,
+        c1: str,
+        c2: str,
+    ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Subset ``count_df_indexed`` and ``target_df`` to exact condition membership ``{c1, c2}``
+        without regex collisions on sample or condition names.
+        """
+        cond_series = target_df["condition"].astype(str)
+        sub_tf = target_df[cond_series.isin([c1, c2])].copy()
+        if sub_tf.empty:
+            raise DifferentialExpressionError(f"No samples matched conditions '{c1}' or '{c2}'.")
+
+        sample_col = "sample" if "sample" in sub_tf.columns else ("Sample" if "Sample" in sub_tf.columns else None)
+        if sample_col is not None:
+            ordered_samples = sub_tf[sample_col].astype(str).tolist()
+        else:
+            ordered_samples = sub_tf.index.astype(str).tolist()
+
+        available_cols = {str(col): col for col in count_df_indexed.columns}
+        selected_cols = [available_cols[s] for s in ordered_samples if s in available_cols]
+        if not selected_cols:
+            raise DifferentialExpressionError(
+                f"Samples for comparison '{c1}-{c2}' ({ordered_samples}) were not found in count matrix columns."
+            )
+        return count_df_indexed[selected_cols].copy(), sub_tf
 
     def _validate_inputs(self) -> None:
         """Validate input files and parameters."""
@@ -585,6 +653,9 @@ class BaseDiffExp(ABC):
                 output_files.append(self.save_excel_with_sheets(filtered_results["filtereddown"], "Filtered_downDEGs.xlsx"))
 
                 # Save summary
+                summary_tsv = self.out_dir / "Filtered_DEGs_summary.tsv"
+                filtered_results["summary"].to_csv(summary_tsv, sep="\t", index=False)
+                output_files.append(str(summary_tsv))
                 summary_file = self.out_dir / "Filtered_DEGs_summary.xlsx"
                 filtered_results["summary"].to_excel(summary_file, index=False)
                 output_files.append(str(summary_file))
@@ -803,11 +874,23 @@ class BaseDiffExp(ABC):
             total_degs = 0  # Initialize total_degs to 0
             if save_results and not self.dryrun:
                 if combined_results is not None:
-                    # Save combined results
+                    # Save canonical TSV first (fast, row-unlimited), then Excel workbook
+                    combined_tsv = self.out_dir / "All_gene_expression.tsv"
+                    combined_results.to_csv(combined_tsv, sep="\t", index=False)
+                    output_files.append(str(combined_tsv))
+                    self.logger.info(f"Saved combined TSV results to: {combined_tsv}")
+
                     combined_file = self.out_dir / "All_gene_expression.xlsx"
-                    combined_results.to_excel(combined_file, index=False)
-                    output_files.append(str(combined_file))
-                    self.logger.info(f"Saved combined results to: {combined_file}")
+                    if len(combined_results) <= 1_048_575:
+                        combined_results.to_excel(combined_file, index=False)
+                        output_files.append(str(combined_file))
+                        self.logger.info(f"Saved combined results to: {combined_file}")
+                    else:
+                        self.logger.warning(
+                            "Combined results have %d rows (> Excel 1,048,575 limit); saved canonical TSV at %s",
+                            len(combined_results),
+                            combined_tsv,
+                        )
 
                     # Save individual comparison sheets
                     output_files.append(self.save_excel_with_sheets(individual_results, "All_gene_expression_sheet.xlsx"))

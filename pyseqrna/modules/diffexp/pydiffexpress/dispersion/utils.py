@@ -203,16 +203,16 @@ class DispersionEstimationUtils:
                 axis=-2,
             )
 
-        assert (
-            ll_part.shape[:-1] == log_dispersion_parameters.shape[:-1]
-        ), f"{ll_part.shape} vs {log_dispersion_parameters.shape}"
+        assert ll_part.shape[:-1] == log_dispersion_parameters.shape[:-1], (
+            f"{ll_part.shape} vs {log_dispersion_parameters.shape}"
+        )
         assert ll_part.shape[-1] == n_genes
 
         if use_prior_regularization:
             prior_part = -0.5 * (log_dispersion_parameters - prior_mean_log_dispersion) ** 2 / prior_variance_log_dispersion
-            assert (
-                prior_part.shape[:-1] == log_dispersion_parameters.shape[:-1]
-            ), f"{prior_part.shape} vs {log_dispersion_parameters.shape}"
+            assert prior_part.shape[:-1] == log_dispersion_parameters.shape[:-1], (
+                f"{prior_part.shape} vs {log_dispersion_parameters.shape}"
+            )
         else:
             prior_part = 0.0
 

@@ -136,9 +136,15 @@ class QuantificationRunner:
                 results_df = results.get("results")
                 raw_mmg_file = None
                 if isinstance(results_df, pd.DataFrame) and not results_df.empty and not self.ctx.dryrun:
+                    raw_mmg_tsv = quantification_dir / "Raw_MMGcounts.tsv"
+                    results_df.to_csv(raw_mmg_tsv, sep="\t", index=False)
+                    results.setdefault("output_files", []).append(str(raw_mmg_tsv))
                     raw_mmg_file = quantification_dir / "Raw_MMGcounts.xlsx"
-                    results_df.to_excel(raw_mmg_file, index=False)
-                    results.setdefault("output_files", []).append(str(raw_mmg_file))
+                    if len(results_df) <= 1_048_575:
+                        results_df.to_excel(raw_mmg_file, index=False)
+                        results.setdefault("output_files", []).append(str(raw_mmg_file))
+                    else:
+                        raw_mmg_file = raw_mmg_tsv
                     self.ctx.logger.info(f"Saved raw multimapped group counts to: {raw_mmg_file}")
 
                 # Save results to checkpoint
@@ -305,9 +311,13 @@ class QuantificationRunner:
             quantification_module = source_modules[selected_source]
             selected_annotation = source_annotations[selected_source]
             output_excel = quantification_dir / "Raw_Counts.xlsx"
+            output_tsv = quantification_dir / "Raw_Counts.tsv"
             selected_source_output = Path(output_files[selected_source])
-            if not self.ctx.dryrun and selected_source_output != output_excel:
-                shutil.copy2(selected_source_output, output_excel)
+            if not self.ctx.dryrun:
+                if selected_source_output != output_excel and selected_source_output.exists():
+                    shutil.copy2(selected_source_output, output_excel)
+                if isinstance(count_matrix, pd.DataFrame) and not count_matrix.empty:
+                    count_matrix.to_csv(output_tsv, sep="\t", index=False)
 
             self.ctx.quantification_results = count_matrix
             self.ctx.quantification_annotation_file = selected_annotation

@@ -1,36 +1,11 @@
 """
 PySeqRNA Utilities Package
 
-This package provides utility modules for the PySeqRNA package.
-
-Features:
-    - LogManager: Logging management with colored output and file logging
-    - CommandExecutor: Command execution management locally or on SLURM
-    - FileManager: Comprehensive file and directory operations
-    - InputProcessor: Input file processing and sample information
-    - ResourceManager: System resource allocation and management
-    - ConfigManager: Robust configuration management and validation
-    - ParameterManager: Tool-specific parameter validation and loading
-    - CheckpointManager: Pipeline stage execution checkpoints and state tracking
-    - DryRunManager: Simulation and validation of pipeline operations
-    - SupportedSpecies: Supported organisms information and validation
-
-:Created: May 20, 2021
-:Updated: January 22, 2026
-:Author: Naveen Duhan
-:Version: 1.0.0
+Lazy-loaded utility exports for the PySeqRNA package.
 """
 
-from .log_manager import LogManager
-from .command_executor import CommandExecutor
-from .file_manager import FileManager
-from .input_processor import InputProcessor
-from .resource_manager import ResourceManager
-from .config_manager import ConfigManager
-from .parameter_manager import ParameterManager
-from .checkpoint_manager import CheckpointManager
-from .dry_run_manager import DryRunManager
-from .supported_species import SupportedSpecies
+from importlib import import_module
+from typing import Any
 
 __all__ = [
     "LogManager",
@@ -43,4 +18,33 @@ __all__ = [
     "CheckpointManager",
     "DryRunManager",
     "SupportedSpecies",
+    "PipelineConfig",
 ]
+
+_LAZY_UTILS = {
+    "LogManager": (".log_manager", "LogManager"),
+    "CommandExecutor": (".command_executor", "CommandExecutor"),
+    "FileManager": (".file_manager", "FileManager"),
+    "InputProcessor": (".input_processor", "InputProcessor"),
+    "ResourceManager": (".resource_manager", "ResourceManager"),
+    "ConfigManager": (".config_manager", "ConfigManager"),
+    "ParameterManager": (".parameter_manager", "ParameterManager"),
+    "CheckpointManager": (".checkpoint_manager", "CheckpointManager"),
+    "DryRunManager": (".dry_run_manager", "DryRunManager"),
+    "SupportedSpecies": (".supported_species", "SupportedSpecies"),
+    "PipelineConfig": (".pipeline_config", "PipelineConfig"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_UTILS:
+        mod_path, attr = _LAZY_UTILS[name]
+        module = import_module(mod_path, __name__)
+        value = getattr(module, attr)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(__all__))

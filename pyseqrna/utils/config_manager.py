@@ -37,11 +37,7 @@ import os
 import configparser
 from typing import Any, Dict, Optional, Union, List
 
-try:
-    from importlib.resources import files
-except ImportError:
-    # Fallback for Python < 3.9
-    from importlib_resources import files
+from importlib.resources import files
 from pathlib import Path
 import logging
 import re

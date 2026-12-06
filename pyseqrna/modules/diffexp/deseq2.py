@@ -112,8 +112,9 @@ class DESeq2DiffExp(BaseDiffExp):
             deseq = importr("DESeq2")
             to_dataframe = robjects.r("function(x) data.frame(x)")
 
-            # Parse comparison (format: group1-group2)
-            c1, c2 = comparison.split("-")
+            # Parse comparison safely (supports hyphenated condition names when present in sample_df)
+            valid_conditions = sample_df["condition"].astype(str).unique().tolist()
+            c1, c2 = self.parse_comparison_groups(comparison, valid_conditions)
 
             self._record_internal_operation(
                 "deseq2_analysis_start",
@@ -126,13 +127,9 @@ class DESeq2DiffExp(BaseDiffExp):
             targetFile = sample_df.copy()
             design = "condition"  # Use condition column for design formula
 
-            # Use the original subset approach with regex filtering
+            # Exact condition/sample subsetting (avoids regex collisions)
             if self.subset:
-                # Original working code: subDF = countDF.filter(regex='|'.join([c1,c2]))
-                subDF = countDF.filter(regex="|".join([c1, c2]))
-
-                # Original working code: subTF = targetFile[targetFile['condition'].str.contains('|'.join([c1,c2]))]
-                subTF = targetFile[targetFile["condition"].str.contains("|".join([c1, c2]))]
+                subDF, subTF = self.subset_for_comparison(countDF, targetFile, c1, c2)
 
                 self.logger.info(f"Subset for {comparison}: Count matrix {subDF.shape}, Target file {subTF.shape}")
 
@@ -174,7 +171,7 @@ class DESeq2DiffExp(BaseDiffExp):
 
             # Standardize column names for consistency across methods
             result.columns = ["baseMean", "logFC", "lfcSE", "stat", "pvalue", "FDR"]
-            result.reset_index(drop=True, inplace=True)
+            result = result.reset_index(drop=True)
 
             # Add gene IDs back
             gene_id = count_df[[self.gene_column]].values
@@ -232,13 +229,13 @@ class DESeq2DiffExp(BaseDiffExp):
 
                     # Prepare result for concatenation exactly like original
                     result_for_concat = result_df[["baseMean", "logFC", "lfcSE", "stat", "pvalue", "FDR"]].copy()
-                    result_for_concat.reset_index(drop=True, inplace=True)
+                    result_for_concat = result_for_concat.reset_index(drop=True)
 
                     # Add comparison names to column names exactly like original
                     result_for_concat.columns = [s + "(" + comparison + ")" for s in result_for_concat.columns]
 
                     # Concatenate with main results exactly like original
-                    deseq_results.reset_index(drop=True, inplace=True)
+                    deseq_results = deseq_results.reset_index(drop=True)
                     deseq_results = pd.concat([deseq_results, result_for_concat], axis=1)
                     successful_comparisons.append(comparison)
 
