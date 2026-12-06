@@ -394,34 +394,74 @@ def _genes_overlapping_read_binned(
     if not read_blocks:
         return {}
 
-    read_aligned_length = sum(max(0, end - start) for start, end in read_blocks)
+    if len(read_blocks) == 1:
+        read_start, read_end = read_blocks[0]
+        read_aligned_length = read_end - read_start
+    else:
+        read_start = min(start for start, _end in read_blocks)
+        read_end = max(end for _start, end in read_blocks)
+        read_aligned_length = sum(max(0, end - start) for start, end in read_blocks)
+
     if read_aligned_length <= 0:
         return {}
 
-    genes: Dict[str, int] = defaultdict(int)
-    seen_intervals = set()
     chrom_bins = gene_bins[read.reference_name]
-    read_start = min(start for start, _end in read_blocks)
-    read_end = max(end for _start, end in read_blocks)
-    start_bin = read_start // bin_size
-    end_bin = max(start_bin, (read_end - 1) // bin_size)
+    genes: Dict[str, int] = {}
 
-    for bin_id in range(start_bin, end_bin + 1):
+    if len(read_blocks) == 1:
+        start_bin = read_start // bin_size
+        end_bin = max(start_bin, (read_end - 1) // bin_size)
+        if start_bin == end_bin:
+            for gene_start, gene_end, gene_id, gene_strand in chrom_bins.get(start_bin, ()):
+                if gene_start >= read_end:
+                    break
+                if gene_end <= read_start:
+                    continue
+                if stranded != "no" and not _read_matches_strand(read, gene_strand, stranded):
+                    continue
+                ov = min(read_end, gene_end) - max(read_start, gene_start)
+                if ov > 0:
+                    genes[gene_id] = genes.get(gene_id, 0) + ov
+            min_req = max(min_overlap, fraction_overlap * read_aligned_length)
+            return {gid: ov for gid, ov in genes.items() if ov >= min_req}
+        touched_bins = list(range(start_bin, end_bin + 1))
+    else:
+        # Only visit bins touched by aligned exon blocks (skips multi-kb intronic gaps)
+        bin_set = set()
+        for bs, be in read_blocks:
+            if be > bs:
+                sb = bs // bin_size
+                eb = max(sb, (be - 1) // bin_size)
+                for b_id in range(sb, eb + 1):
+                    bin_set.add(b_id)
+        touched_bins = sorted(bin_set)
+
+    seen_intervals = set()
+    for bin_id in touched_bins:
         for interval in chrom_bins.get(bin_id, ()):
-            if interval in seen_intervals:
+            gene_start = interval[0]
+            if gene_start >= read_end:
+                break
+            gene_end = interval[1]
+            if gene_end <= read_start:
                 continue
-            seen_intervals.add(interval)
+            if len(touched_bins) > 1:
+                if interval in seen_intervals:
+                    continue
+                seen_intervals.add(interval)
 
-            gene_start, gene_end, gene_id, gene_strand = interval
-            if not _read_matches_strand(read, gene_strand, stranded):
+            gene_id = interval[2]
+            gene_strand = interval[3]
+            if stranded != "no" and not _read_matches_strand(read, gene_strand, stranded):
                 continue
 
             overlap = 0
             for block_start, block_end in read_blocks:
-                overlap += max(0, min(block_end, gene_end) - max(block_start, gene_start))
+                if block_end > gene_start and block_start < gene_end:
+                    overlap += min(block_end, gene_end) - max(block_start, gene_start)
 
             if overlap > 0:
-                genes[gene_id] += overlap
+                genes[gene_id] = genes.get(gene_id, 0) + overlap
 
     min_req = max(min_overlap, fraction_overlap * read_aligned_length)
     return {gid: ov for gid, ov in genes.items() if ov >= min_req}
@@ -720,7 +760,7 @@ class MultimappedGroupsAnalyzer:
         self.cpu_threads = int(kwargs.get("cpu_threads", kwargs.get("threads", 1)) or 1)
         max_worker_cap = int(kwargs.get("max_workers", 32) or 32)
         self.max_workers = min(max(1, len(bam_files)), max(1, self.cpu_threads), max(1, max_worker_cap))
-        self.bin_size = int(kwargs.get("bin_size", 100000) or 100000)
+        self.bin_size = int(kwargs.get("bin_size", 4096) or 4096)
         self.min_overlap = max(1, int(kwargs.get("min_overlap", 1) or 1))
         self.fraction_overlap = max(0.0, min(1.0, float(kwargs.get("fraction_overlap", 0.0) or 0.0)))
         self.include_ambiguous_unique = bool(kwargs.get("include_ambiguous_unique", True))
@@ -1029,7 +1069,10 @@ class MultimappedGroupsAnalyzer:
                 for chrom, s0, e0, gid, strand in custom_feature_intervals:
                     _bin_interval(chrom, s0, e0, gid, strand)
 
-            self.gene_bins = {chrom: dict(bins) for chrom, bins in gene_bins.items()}
+            self.gene_bins = {
+                chrom: {b_idx: sorted(ivs, key=lambda iv: (iv[0], iv[1])) for b_idx, ivs in bins.items()}
+                for chrom, bins in gene_bins.items()
+            }
             self.logger.info(
                 "Loaded %d %s interval(s) representing %d gene(s) across %d reference sequence(s)",
                 interval_count,

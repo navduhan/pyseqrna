@@ -391,4 +391,61 @@ def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
     assert "|deg_comparisons=A6-M6,V6-M6" in deg_text
 
 
+def test_mmg_4kb_sorted_bin_lookup_handles_boundary_and_spliced_reads(tmp_path):
+    """Verify 4096 bp sorted genomic bins handle bin-boundary and multi-kb spliced reads accurately."""
+    from pyseqrna.modules.multimapped_groups.analyzer import _genes_overlapping_read_binned
+
+    gff_path = tmp_path / "bins.gff3"
+    gff_path.write_text(
+        "\n".join(
+            [
+                "##gff-version 3",
+                "chr1\t.\tgene\t4080\t4120\t.\t+\t.\tID=G_BOUNDARY",
+                "chr1\t.\texon\t4080\t4120\t.\t+\t.\tgene_id=G_BOUNDARY",
+                "chr1\t.\tgene\t25000\t25100\t.\t+\t.\tID=G_DISTAL",
+                "chr1\t.\texon\t25000\t25100\t.\t+\t.\tgene_id=G_DISTAL",
+                "chr1\t.\tgene\t12000\t12500\t.\t+\t.\tID=G_INTRON_BYPASSED",
+                "chr1\t.\texon\t12000\t12500\t.\t+\t.\tgene_id=G_INTRON_BYPASSED",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    analyzer = MultimappedGroupsAnalyzer(
+        bam_files={"S1": "a.bam"},
+        gff_file=str(gff_path),
+        out_dir=str(tmp_path / "out"),
+        dryrun=True,
+    )
+    assert analyzer.bin_size == 4096
+    bins = analyzer._load_gene_intervals()
+
+    class _FakeRead:
+        """Minimal mock read exposing reference_name, is_reverse, and get_blocks."""
+
+        def __init__(self, blocks):
+            """Initialize mock read with aligned reference blocks."""
+            self.reference_name = "chr1"
+            self.is_reverse = False
+            self._blocks = blocks
+
+        def get_blocks(self):
+            """Return aligned 0-based half-open blocks."""
+            return self._blocks
+
+    # Unspliced read crossing bin 0 -> bin 1 boundary (4090..4110)
+    ov_boundary = _genes_overlapping_read_binned(_FakeRead([(4090, 4110)]), bins, analyzer.bin_size, 1, 0.0)
+    assert ov_boundary == {"G_BOUNDARY": 20}
+
+    # Spliced read jumping from 4085..4100 over G_INTRON_BYPASSED to 25010..25040
+    ov_spliced = _genes_overlapping_read_binned(
+        _FakeRead([(4085, 4100), (25010, 25040)]),
+        bins,
+        analyzer.bin_size,
+        1,
+        0.0,
+    )
+    assert ov_spliced == {"G_BOUNDARY": 15, "G_DISTAL": 30}
+
+
 __author__ = "Naveen Duhan"
