@@ -26,22 +26,28 @@ Classes / Functions / Exceptions:
     - AlignmentRunner: Coordinates the alignment, BAM preparation, and alignment statistics stages of the pipeline.
 
 :Created: May 20, 2021
-:Updated: May 12, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
 
 from pathlib import Path
-
 import shlex
-
-from typing import Optional, Any
+from typing import Any, Dict, Optional
 
 from ...modules.alignment import create_aligner, get_available_aligners
 
 
 class AlignmentRunner:
+    """Coordinate genome indexing, read alignment, BAM preparation, and alignment statistics."""
+
     def __init__(self, pipeline_context):
+        """
+        Initialize the alignment runner with a pipeline context.
+
+        Args:
+            pipeline_context: Active ``Pipeline`` context instance.
+        """
         self.ctx = pipeline_context
 
     def run_alignment(self) -> bool:
@@ -261,9 +267,49 @@ class AlignmentRunner:
                 return True
         return False
 
+    def _merge_alignment_metadata(
+        self,
+        prepared: Dict[str, Any],
+        source_alignment: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Preserve aligner log, splice-junction, and job metadata on prepared BAM entries.
+
+        Args:
+            prepared: Mapping of sample IDs to prepared BAM dictionaries.
+            source_alignment: Optional pre-BAM-preparation alignment results dictionary.
+
+        Returns:
+            Dict[str, Any]: Enriched prepared BAM dictionary retaining aligner log paths.
+        """
+        raw_meta: Dict[str, Any] = {}
+        if isinstance(source_alignment, dict):
+            raw_meta.update(source_alignment)
+        if self.ctx.checkpoint_manager and self.ctx.checkpoint_manager.is_stage_complete("alignment"):
+            stage_meta = self.ctx.checkpoint_manager.get_stage_metadata("alignment") or {}
+            if isinstance(stage_meta.get("output_files"), dict):
+                for sample_id, info in stage_meta["output_files"].items():
+                    raw_meta.setdefault(sample_id, info)
+
+        merged: Dict[str, Any] = {}
+        for sample_name, sample_info in prepared.items():
+            if isinstance(sample_info, dict):
+                entry = dict(sample_info)
+                orig_info = raw_meta.get(sample_name)
+                if isinstance(orig_info, dict):
+                    for extra_key in ("log", "sj", "summary", "stderr", "err", "job_id"):
+                        if extra_key in orig_info and extra_key not in entry:
+                            entry[extra_key] = orig_info[extra_key]
+                merged[sample_name] = entry
+            else:
+                merged[sample_name] = sample_info
+        return merged
+
     def _load_prepared_bams_from_checkpoint(self) -> bool:
         """Load prepared BAM outputs from checkpoint into pipeline state."""
         if self.ctx.prepared_bam_results:
+            self.ctx.prepared_bam_results = self._merge_alignment_metadata(self.ctx.prepared_bam_results)
+            self.ctx.alignment_results = self.ctx.prepared_bam_results
             return True
         if self.ctx.checkpoint_manager and self.ctx.checkpoint_manager.is_stage_complete("bam_preparation"):
             bam_metadata = self.ctx.checkpoint_manager.get_stage_metadata("bam_preparation")
@@ -278,7 +324,7 @@ class AlignmentRunner:
                             )
                             self.ctx.checkpoint_manager.mark_stage_incomplete("bam_preparation")
                             return False
-                self.ctx.prepared_bam_results = prepared
+                self.ctx.prepared_bam_results = self._merge_alignment_metadata(prepared)
                 self.ctx.alignment_results = self.ctx.prepared_bam_results
                 self.ctx.logger.info("Loaded prepared BAMs from checkpoint")
                 return True
@@ -341,8 +387,9 @@ class AlignmentRunner:
             self.ctx.logger.error("Alignment must be completed before BAM preparation")
             return False
 
+        raw_alignment_snapshot = dict(self.ctx.alignment_results or {})
         bam_inputs = {}
-        for sample_name, sample_info in self.ctx.alignment_results.items():
+        for sample_name, sample_info in raw_alignment_snapshot.items():
             bam_path = self._extract_bam_path(sample_info)
             if bam_path:
                 bam_inputs[sample_name] = Path(bam_path)
@@ -447,6 +494,7 @@ class AlignmentRunner:
                         "bai": str(bai_path),
                     }
 
+            prepared_results = self._merge_alignment_metadata(prepared_results, source_alignment=raw_alignment_snapshot)
             self.ctx.prepared_bam_results = prepared_results
             self.ctx.alignment_results = prepared_results
             self.ctx.checkpoint_manager.mark_stage_complete(
@@ -478,6 +526,11 @@ class AlignmentRunner:
         if not self._load_prepared_bams_from_checkpoint() and not self._load_alignment_results_from_checkpoint():
             self.ctx.logger.error("Alignment or BAM preparation must be completed before alignment statistics")
             return False
+
+        if self.ctx.trimming_results is None and self.ctx.checkpoint_manager.is_stage_complete("trimming"):
+            trim_meta = self.ctx.checkpoint_manager.get_stage_metadata("trimming") or {}
+            if "output_files" in trim_meta:
+                self.ctx.trimming_results = trim_meta["output_files"]
 
         self.ctx.logger.info(f"Calculating alignment statistics (source={self.ctx.alignment_stats_source})")
         try:
@@ -521,3 +574,6 @@ class AlignmentRunner:
         except Exception as e:
             self.ctx.logger.error(f"Alignment statistics failed: {e}")
             return False
+
+
+__author__ = "Naveen Duhan"
