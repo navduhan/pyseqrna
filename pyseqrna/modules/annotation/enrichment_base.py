@@ -125,7 +125,7 @@ class EnrichmentResult:
             return default
 
 
-def create_http_session(retries: int = 3, backoff_factor: float = 1.0) -> requests.Session:
+def create_http_session(retries: int = 5, backoff_factor: float = 1.5) -> requests.Session:
     """Create a requests Session with automatic exponential-backoff retries."""
     session = requests.Session()
     retry = Retry(
@@ -168,6 +168,7 @@ class AnnotationCache:
 
     @staticmethod
     def _resolve_dir(cache_dir: Optional[Union[str, Path]]) -> Path:
+        """Resolve a writable local directory for annotation cache files."""
         candidates = []
         if cache_dir:
             candidates.append(Path(cache_dir))
@@ -189,6 +190,7 @@ class AnnotationCache:
         return Path(tempfile.gettempdir())
 
     def _paths(self, namespace: str, key: str) -> Tuple[Path, Path]:
+        """Return ``(data_json_path, meta_json_path)`` for a cache entry."""
         digest = hashlib.sha256(f"{namespace}:{key}".encode("utf-8")).hexdigest()[:20]
         safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{namespace}_{key}")[:60]
         stem = f"{safe_prefix}_{digest}"
@@ -339,6 +341,7 @@ def adjust_pvalues(pvalues: Sequence[float], method: str = "fdr_bh") -> np.ndarr
 
 
 def _open_text_maybe_gzip(path: Union[str, Path]):
+    """Open a plain-text or ``.gz`` compressed file in UTF-8 text mode."""
     p = Path(path)
     if p.suffix.lower() == ".gz":
         return gzip.open(p, "rt", encoding="utf-8", errors="replace")
@@ -566,6 +569,7 @@ def parse_go_obo(obo_path: Union[str, Path]) -> Tuple[Dict[str, Tuple[str, str]]
     cur_parents: Set[str] = set()
 
     def _commit():
+        """Store the currently accumulated non-obsolete OBO term into ``term_info``."""
         if in_term and current_id and not is_obsolete:
             ont = ns_map.get(current_ns, current_ns or "BP")
             term_info[current_id] = (current_name or current_id, ont)
@@ -613,6 +617,7 @@ def parse_go_obo(obo_path: Union[str, Path]) -> Tuple[Dict[str, Tuple[str, str]]
     ancestors_cache: Dict[str, Set[str]] = {}
 
     def _ancestors(go_id: str, visiting: Set[str]) -> Set[str]:
+        """Recursively compute transitive same-namespace GO ancestor terms."""
         if go_id in ancestors_cache:
             return ancestors_cache[go_id]
         acc: Set[str] = set()
@@ -693,6 +698,7 @@ def simplify_go_dataframe(
     ont_col = "Ontology" if "Ontology" in results_df.columns else None
 
     def _genes_for_row(row: pd.Series) -> FrozenSet[str]:
+        """Extract the normalized gene set associated with an enrichment result row."""
         tid = str(row[id_col])
         if term_gene_sets and tid in term_gene_sets:
             return term_gene_sets[tid]
@@ -1071,6 +1077,7 @@ def run_preranked_gsea(
         )
 
     def _compute_es_and_le(hit_idx: np.ndarray) -> Tuple[float, List[str]]:
+        """Compute exact O(K) Kolmogorov-Smirnov enrichment score and leading-edge genes."""
         k_len = len(hit_idx)
         miss_step = 1.0 / (n_genes - k_len)
         w_hits = weights[hit_idx]
@@ -1220,3 +1227,6 @@ def build_kegg_pathway_url(
     if not colored_args:
         return f"https://www.kegg.jp/kegg-bin/show_pathway?{pid}"
     return f"https://www.kegg.jp/kegg-bin/show_pathway?{pid}/" + "/".join(colored_args)
+
+
+__author__ = "Naveen Duhan"

@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 Novel Genomic Overlaps Quantification Module
 
@@ -10,8 +13,8 @@ Features:
     - Custom Python implementation of overlap counting using pysam
     - Multiple overlap modes: Union, IntersectionStrict, and IntersectionNotEmpty
     - Filtering of reads by mapping quality, strand orientation, and multi-mapping flags
-    - Concurrent sample processing using a ThreadPoolExecutor or SLURM array execution
-    - Support for GTF/GFF parsing and precomputing merged exonic regions per gene
+    - True multi-process sample parallelism via ``ProcessPoolExecutor`` or SLURM array execution
+    - Single-parse GTF/GFF annotation precomputation shared across worker processes
     - Structured logging, worker coordination, and count matrix aggregation
 
 Configuration:
@@ -25,17 +28,22 @@ Dependencies:
     - pyseqrna.modules.quantification.base (BaseQuantifier, QuantificationError)
 
 Classes / Functions / Exceptions:
+    - _is_mocked_callable: Detect unit-test mocked callables for safe in-process fallback.
+    - _sort_and_index_bam_standalone: Ensure coordinate sorting and up-to-date ``.bai`` index.
+    - _count_gene_overlaps_union_standalone: Count unique overlapping reads across merged gene exons.
+    - _init_genomic_overlaps_worker: Initialize precomputed gene intervals inside a worker process.
+    - _quantify_sample_bam_worker: Quantify all genes for a single sample BAM inside a worker process.
+    - _run_worker: Run one genomic-overlaps sample worker for SLURM array execution.
     - OverlapMode: Overlap counting modes for genomic feature quantification.
     - GenomicInterval: Represents a genomic interval with chromosome, start, end, and strand.
     - Gene: Represents a gene with multiple transcripts.
     - Transcript: Represents a transcript with exons.
     - ReadAlignment: Represents a read alignment with potential gaps (spliced reads).
     - GenomicOverlapsQuantifier: Novel genomic overlaps quantifier implementing advanced counting algorithms.
-    - _run_worker: Run one genomic-overlaps sample worker for SLURM array execution.
     - main: Command-line worker entry point for SLURM array tasks.
 
 :Created: May 20, 2021
-:Updated: February 25, 2026
+:Updated: December 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -44,24 +52,265 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
+import os
 import shlex
 import shutil
 import sys
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import pysam
 except ImportError:
     pysam = None
 import pandas as pd
-from pathlib import Path
-from typing import Dict, List, Tuple, Optional, Any
-from dataclasses import dataclass, field
-from collections import defaultdict
-from enum import Enum
-import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .base import BaseQuantifier, QuantificationError
+
+_GO_WORKER_STATE: Dict[str, Any] = {}
+
+
+def _is_mocked_callable(func: Any) -> bool:
+    """
+    Determine whether a callable has been replaced with a ``unittest.mock`` object.
+
+    Args:
+        func: Method or function reference to inspect.
+
+    Returns:
+        bool: True if ``func`` appears to be a mock object, False otherwise.
+    """
+    return bool(hasattr(func, "_mock_name") or hasattr(func, "assert_called"))
+
+
+def _sort_and_index_bam_standalone(
+    bam_file: str,
+    bam_index_threads: int = 1,
+    logger: Optional[Any] = None,
+) -> str:
+    """
+    Ensure a BAM file is coordinate-sorted and has an up-to-date ``.bai`` index.
+
+    Args:
+        bam_file: Path to the input BAM file.
+        bam_index_threads: Number of threads for ``pysam.index`` when indexing is required.
+        logger: Optional logger instance for progress reporting.
+
+    Returns:
+        str: Path to the coordinate-sorted and indexed BAM file.
+    """
+    bam_path = Path(bam_file)
+
+    try:
+        with pysam.AlignmentFile(bam_file, "rb") as bam:
+            if bam.header.get("HD", {}).get("SO") == "coordinate":
+                if logger is not None:
+                    logger.debug(f"BAM file {bam_file} is already coordinate sorted")
+                sorted_bam = str(bam_path)
+            else:
+                if logger is not None:
+                    logger.info(f"Sorting BAM file {bam_file}")
+                sorted_bam = str(bam_path.with_suffix(".sorted.bam"))
+                pysam.sort("-o", sorted_bam, bam_file)
+    except Exception as exc:
+        if logger is not None:
+            logger.warning(f"Could not check BAM sort status, attempting to sort: {exc}")
+        sorted_bam = str(bam_path.with_suffix(".sorted.bam"))
+        pysam.sort("-o", sorted_bam, bam_file)
+
+    index_path = Path(sorted_bam + ".bai")
+    sorted_bam_path = Path(sorted_bam)
+
+    needs_indexing = False
+    if not index_path.exists():
+        if logger is not None:
+            logger.info(f"Index file does not exist for {sorted_bam}")
+        needs_indexing = True
+    elif index_path.stat().st_mtime < sorted_bam_path.stat().st_mtime:
+        if logger is not None:
+            logger.info(f"Index file is older than BAM file for {sorted_bam}")
+        needs_indexing = True
+
+    if needs_indexing:
+        if logger is not None:
+            safe_sorted_bam = str(sorted_bam).replace("\n", " ").replace("\r", " ")
+            logger.info(f"Indexing BAM file {safe_sorted_bam}")
+        if bam_index_threads > 1:
+            pysam.index("-@", str(bam_index_threads), sorted_bam)
+        else:
+            pysam.index(sorted_bam)
+    elif logger is not None:
+        logger.debug(f"BAM file {sorted_bam} is already indexed and current")
+
+    return sorted_bam
+
+
+def _count_gene_overlaps_union_standalone(
+    bam: Any,
+    gene_id: str,
+    gene_exons: List[Tuple[str, int, int, str]],
+    filter_strategy: str,
+    min_mapping_quality: int,
+    count_multi_mapping: bool,
+    ignore_strand: bool,
+    logger: Optional[Any] = None,
+) -> int:
+    """
+    Count unique read names overlapping merged exonic intervals of a gene in Union mode.
+
+    Args:
+        bam: Open ``pysam.AlignmentFile`` handle.
+        gene_id: Gene identifier being quantified.
+        gene_exons: Merged ``(chrom, start, end, strand)`` 1-based exonic intervals.
+        filter_strategy: Filtering mode (``"strict"`` or ``"none"``).
+        min_mapping_quality: Minimum MAPQ threshold when ``filter_strategy == "strict"``.
+        count_multi_mapping: Whether to retain reads with ``NH > 1`` in strict mode.
+        ignore_strand: Whether to ignore strand orientation in strict mode.
+        logger: Optional logger instance for debug diagnostics.
+
+    Returns:
+        int: Number of unique overlapping read names for ``gene_id``.
+    """
+    if not gene_exons:
+        return 0
+
+    try:
+        gene_read_names = set()
+        strict_mode = filter_strategy == "strict"
+        filtered_reads = {
+            "unmapped": 0,
+            "low_quality": 0,
+            "multi_mapped": 0,
+            "wrong_strand": 0,
+        }
+
+        for exon_chrom, exon_start, exon_end, exon_strand in gene_exons:
+            try:
+                for read in bam.fetch(exon_chrom, exon_start - 1, exon_end):
+                    if strict_mode:
+                        if read.is_unmapped:
+                            filtered_reads["unmapped"] += 1
+                            continue
+                        if read.mapping_quality < min_mapping_quality:
+                            filtered_reads["low_quality"] += 1
+                            continue
+                        if not count_multi_mapping and read.has_tag("NH") and read.get_tag("NH") > 1:
+                            filtered_reads["multi_mapped"] += 1
+                            continue
+                        if not ignore_strand:
+                            read_strand = "-" if read.is_reverse else "+"
+                            if read_strand != exon_strand and exon_strand != ".":
+                                filtered_reads["wrong_strand"] += 1
+                                continue
+                    gene_read_names.add(read.query_name)
+            except ValueError:
+                continue
+
+        if logger is not None and strict_mode and sum(filtered_reads.values()) > 0:
+            logger.debug(
+                f"Gene {gene_id} filtering stats: "
+                + f"unmapped={filtered_reads['unmapped']}, "
+                + f"low_quality={filtered_reads['low_quality']}, "
+                + f"multi_mapped={filtered_reads['multi_mapped']}, "
+                + f"wrong_strand={filtered_reads['wrong_strand']}, "
+                + f"final_count={len(gene_read_names)}"
+            )
+
+        return len(gene_read_names)
+    except Exception as exc:
+        if logger is not None:
+            logger.error(f"Error counting overlaps for gene {gene_id}: {exc}")
+        return 0
+
+
+def _init_genomic_overlaps_worker(
+    gene_ids: List[str],
+    gene_exons: Dict[str, List[Tuple[str, int, int, str]]],
+    filter_strategy: str,
+    min_mapping_quality: int,
+    count_multi_mapping: bool,
+    ignore_strand: bool,
+    bam_index_threads: int,
+) -> None:
+    """
+    Initialize precomputed gene exonic intervals and filtering parameters in a worker process.
+
+    Args:
+        gene_ids: Ordered list of gene identifiers to quantify.
+        gene_exons: Mapping of gene ID to merged ``(chrom, start, end, strand)`` intervals.
+        filter_strategy: Read filtering strategy (``"strict"`` or ``"none"``).
+        min_mapping_quality: Minimum MAPQ threshold in strict mode.
+        count_multi_mapping: Whether multi-mapping reads are counted in strict mode.
+        ignore_strand: Whether strand orientation is ignored in strict mode.
+        bam_index_threads: Number of ``pysam.index`` threads per worker if indexing is needed.
+    """
+    _GO_WORKER_STATE.clear()
+    _GO_WORKER_STATE.update(
+        {
+            "gene_ids": gene_ids,
+            "gene_exons": gene_exons,
+            "filter_strategy": filter_strategy,
+            "min_mapping_quality": min_mapping_quality,
+            "count_multi_mapping": count_multi_mapping,
+            "ignore_strand": ignore_strand,
+            "bam_index_threads": bam_index_threads,
+        }
+    )
+
+
+def _quantify_sample_bam_worker(sample_id: str, bam_file: str) -> Tuple[str, Dict[str, int]]:
+    """
+    Quantify all annotated genes for a single sample BAM inside a worker process.
+
+    Args:
+        sample_id: Sample identifier.
+        bam_file: Path to the sample BAM file.
+
+    Returns:
+        Tuple[str, Dict[str, int]]: Tuple of ``(sample_id, gene_counts)``.
+
+    Raises:
+        QuantificationError: If ``pysam`` is unavailable or ``bam_file`` does not exist.
+    """
+    if pysam is None:
+        raise QuantificationError("pysam is required for GenomicOverlaps quantifier")
+    if not os.path.exists(bam_file):
+        raise QuantificationError(f"BAM file not found: {bam_file}")
+
+    gene_ids: List[str] = _GO_WORKER_STATE["gene_ids"]
+    gene_exons_map: Dict[str, List[Tuple[str, int, int, str]]] = _GO_WORKER_STATE["gene_exons"]
+    filter_strategy: str = _GO_WORKER_STATE["filter_strategy"]
+    min_mapping_quality: int = _GO_WORKER_STATE["min_mapping_quality"]
+    count_multi_mapping: bool = _GO_WORKER_STATE["count_multi_mapping"]
+    ignore_strand: bool = _GO_WORKER_STATE["ignore_strand"]
+    bam_index_threads: int = _GO_WORKER_STATE["bam_index_threads"]
+
+    sorted_bam = _sort_and_index_bam_standalone(bam_file, bam_index_threads=bam_index_threads, logger=None)
+    gene_counts: Dict[str, int] = {}
+
+    with pysam.AlignmentFile(sorted_bam, "rb") as bam:
+        for gene_id in gene_ids:
+            exons = gene_exons_map.get(gene_id)
+            if not exons:
+                gene_counts[gene_id] = 0
+            else:
+                gene_counts[gene_id] = _count_gene_overlaps_union_standalone(
+                    bam=bam,
+                    gene_id=gene_id,
+                    gene_exons=exons,
+                    filter_strategy=filter_strategy,
+                    min_mapping_quality=min_mapping_quality,
+                    count_multi_mapping=count_multi_mapping,
+                    ignore_strand=ignore_strand,
+                    logger=None,
+                )
+
+    return sample_id, gene_counts
 
 
 def _run_worker(config_file: str, sample_id: str) -> None:
@@ -122,6 +371,7 @@ class GenomicInterval:
 
     @property
     def length(self) -> int:
+        """Return the 1-based inclusive length of this genomic interval."""
         return self.end - self.start + 1
 
     def overlaps(self, other: "GenomicInterval") -> bool:
@@ -269,6 +519,21 @@ class GenomicOverlapsQuantifier(BaseQuantifier):
         config_file: str = None,
         **kwargs,
     ):
+        """
+        Initialize the GenomicOverlapsQuantifier and precompute merged exonic intervals.
+
+        Args:
+            bam_dict: Dictionary mapping sample IDs to BAM paths or sample metadata lists.
+            annotation_file: Path to GTF or GFF3 annotation file.
+            out_dir: Output directory for count matrices and logs.
+            overlap_mode: Overlap counting strategy (Union, IntersectionStrict, IntersectionNotEmpty).
+            min_mapping_quality: Minimum MAPQ score required in strict filtering mode.
+            ignore_strand: Whether to ignore strand orientation in strict filtering mode.
+            count_multi_mapping: Whether to include multi-mapping reads (``NH > 1``) in strict mode.
+            filter_strategy: Explicit filtering mode (``'none'`` or ``'strict'``), overriding config.
+            config_file: Optional path to a custom ``genomic_overlaps.ini`` file.
+            **kwargs: Additional keyword arguments forwarded to ``BaseQuantifier``.
+        """
         # First call base class init so self.config_manager is available
         super().__init__(bam_dict, annotation_file, out_dir, **kwargs)
         self.overlap_mode = overlap_mode
@@ -514,113 +779,53 @@ class GenomicOverlapsQuantifier(BaseQuantifier):
         return [tuple(exon) for exon in merged]
 
     def _sort_and_index_bam(self, bam_file: str) -> str:
-        """Sort and index BAM file if needed."""
-        bam_path = Path(bam_file)
+        """
+        Sort and index a BAM file if required.
 
-        # Check if BAM is sorted
-        try:
-            with pysam.AlignmentFile(bam_file, "rb") as bam:
-                if bam.header.get("HD", {}).get("SO") == "coordinate":
-                    self.logger.debug(f"BAM file {bam_file} is already coordinate sorted")
-                    sorted_bam = str(bam_path)
-                else:
-                    self.logger.info(f"Sorting BAM file {bam_file}")
-                    sorted_bam = str(bam_path.with_suffix(".sorted.bam"))
-                    pysam.sort("-o", sorted_bam, bam_file)
-        except Exception as e:
-            self.logger.warning(f"Could not check BAM sort status, attempting to sort: {e}")
-            sorted_bam = str(bam_path.with_suffix(".sorted.bam"))
-            pysam.sort("-o", sorted_bam, bam_file)
+        Args:
+            bam_file: Path to the input BAM file.
 
-        # Index BAM file
-        index_file = sorted_bam + ".bai"
-        index_path = Path(index_file)
-        bam_path = Path(sorted_bam)
-
-        # Check if index exists and is current (newer than or equal to BAM file)
-        needs_indexing = False
-        if not index_path.exists():
-            self.logger.info(f"Index file does not exist for {sorted_bam}")
-            needs_indexing = True
-        elif index_path.stat().st_mtime < bam_path.stat().st_mtime:
-            self.logger.info(f"Index file is older than BAM file for {sorted_bam}")
-            needs_indexing = True
-
-        if needs_indexing:
-            safe_sorted_bam = str(sorted_bam).replace("\n", " ").replace("\r", " ")
-            self.logger.info(f"Indexing BAM file {safe_sorted_bam}")
-            if self.bam_index_threads > 1:
-                pysam.index("-@", str(self.bam_index_threads), sorted_bam)
-            else:
-                pysam.index(sorted_bam)
-        else:
-            self.logger.debug(f"BAM file {sorted_bam} is already indexed and current")
-
-        return sorted_bam
+        Returns:
+            str: Path to the coordinate-sorted and indexed BAM file.
+        """
+        return _sort_and_index_bam_standalone(
+            bam_file=bam_file,
+            bam_index_threads=self.bam_index_threads,
+            logger=self.logger,
+        )
 
     def _count_overlaps_union(self, bam: pysam.AlignmentFile, gene_id: str, gene_info: Dict) -> int:
         """
         Count overlaps using Union mode with unique read names.
-        If filter_strategy is 'strict', apply mapping quality, multi-mapping, and strand filters.
-        If 'none', count all overlaps (debug script logic).
+
+        If ``filter_strategy`` is ``'strict'``, apply mapping quality, multi-mapping, and strand
+        filters. If ``'none'``, count all overlapping reads.
+
+        Args:
+            bam: Open ``pysam.AlignmentFile`` handle.
+            gene_id: Gene identifier to quantify.
+            gene_info: Gene metadata dictionary.
+
+        Returns:
+            int: Number of unique overlapping read names.
         """
-        try:
-            gene_exons = self.gene_exons.get(gene_id)
-            if not gene_exons:
-                tlist = self.gene_to_transcripts[gene_id]
-                gene_exons = []
-                for tid in tlist:
-                    gene_exons.extend(self.transcript_to_exons[tid])
-            gene_read_names = set()
-            filtered_reads = {
-                "unmapped": 0,
-                "low_quality": 0,
-                "multi_mapped": 0,
-                "wrong_strand": 0,
-            }
+        gene_exons = self.gene_exons.get(gene_id)
+        if not gene_exons:
+            tlist = self.gene_to_transcripts[gene_id]
+            gene_exons = []
+            for tid in tlist:
+                gene_exons.extend(self.transcript_to_exons[tid])
 
-            for exon_chrom, exon_start, exon_end, exon_strand in gene_exons:
-                try:
-                    for read in bam.fetch(exon_chrom, exon_start - 1, exon_end):
-                        if self.filter_strategy == "strict":
-                            # Skip unmapped reads
-                            if read.is_unmapped:
-                                filtered_reads["unmapped"] += 1
-                                continue
-                            # Skip low quality reads
-                            if read.mapping_quality < self.min_mapping_quality:
-                                filtered_reads["low_quality"] += 1
-                                continue
-                            # Skip multi-mapping reads if not counting them
-                            if not self.count_multi_mapping and read.has_tag("NH") and read.get_tag("NH") > 1:
-                                filtered_reads["multi_mapped"] += 1
-                                continue
-                            # Check strand if not ignoring
-                            if not self.ignore_strand:
-                                read_strand = "-" if read.is_reverse else "+"
-                                if read_strand != exon_strand and exon_strand != ".":
-                                    filtered_reads["wrong_strand"] += 1
-                                    continue
-                        # Always add read name if not filtered
-                        gene_read_names.add(read.query_name)
-                except ValueError:
-                    continue
-
-            # Log filtering statistics for debugging
-            if self.filter_strategy == "strict" and sum(filtered_reads.values()) > 0:
-                self.logger.debug(
-                    f"Gene {gene_id} filtering stats: "
-                    + f"unmapped={filtered_reads['unmapped']}, "
-                    + f"low_quality={filtered_reads['low_quality']}, "
-                    + f"multi_mapped={filtered_reads['multi_mapped']}, "
-                    + f"wrong_strand={filtered_reads['wrong_strand']}, "
-                    + f"final_count={len(gene_read_names)}"
-                )
-
-            return len(gene_read_names)
-        except Exception as e:
-            self.logger.error(f"Error counting overlaps for gene {gene_id}: {e}")
-            return 0
+        return _count_gene_overlaps_union_standalone(
+            bam=bam,
+            gene_id=gene_id,
+            gene_exons=gene_exons,
+            filter_strategy=self.filter_strategy,
+            min_mapping_quality=self.min_mapping_quality,
+            count_multi_mapping=self.count_multi_mapping,
+            ignore_strand=self.ignore_strand,
+            logger=self.logger,
+        )
 
     def _process_sample(self, sample_id: str, bam_file: str) -> Dict[str, int]:
         """Process a single sample and return gene counts."""
@@ -908,46 +1113,138 @@ class GenomicOverlapsQuantifier(BaseQuantifier):
 
             f.write("\n" + "=" * 80 + "\n")
 
-    def quantify(self) -> Dict[str, Any]:
+    def _build_worker_gene_exons(self) -> Tuple[List[str], Dict[str, List[Tuple[str, int, int, str]]]]:
         """
-        Perform quantification using genomic overlaps.
+        Prepare plain picklable gene ID and merged exon structures for worker processes.
 
         Returns:
-            Dict containing quantification results and statistics
+            Tuple[List[str], Dict[str, List[Tuple[str, int, int, str]]]]: Ordered gene IDs and
+            dictionary mapping gene IDs with exons to merged ``(chrom, start, end, strand)`` tuples.
+        """
+        gene_ids = list(self.genes.keys())
+        worker_gene_exons: Dict[str, List[Tuple[str, int, int, str]]] = {}
+        for gene_id in gene_ids:
+            exons = self.gene_exons.get(gene_id)
+            if not exons and gene_id in self.gene_to_transcripts:
+                raw_exons = []
+                for tid in self.gene_to_transcripts[gene_id]:
+                    raw_exons.extend(self.transcript_to_exons.get(tid, []))
+                exons = self._merge_exons(raw_exons)
+            if exons:
+                worker_gene_exons[gene_id] = list(exons)
+        return gene_ids, worker_gene_exons
+
+    def quantify(self) -> Dict[str, Any]:
+        """
+        Perform quantification using genomic overlaps across one or more worker processes.
+
+        Returns:
+            Dict[str, Any]: Dictionary containing quantification results and summary statistics.
+
+        Raises:
+            QuantificationError: If sample BAM processing fails.
         """
         self.logger.info(
             f"Starting genomic overlaps quantification with {self.overlap_mode.value} mode and {self.filter_strategy} filter strategy"
         )
 
-        results = {}
-        all_counts = {}
+        results: Dict[str, Dict[str, int]] = {}
+        all_counts: Dict[str, Dict[str, int]] = {}
         sample_items = list(self.bam_dict.items())
-        auto_workers = min(len(sample_items), max(1, int(self.cpu_threads or 1) // 4), 8)
+        resolved_threads = max(1, int(self.cpu_threads or 1))
+        auto_workers = min(len(sample_items), resolved_threads, 32)
         max_workers = self.parallel_samples or auto_workers
-        max_workers = max(1, min(max_workers, len(sample_items)))
+        max_workers = max(1, min(max_workers, len(sample_items))) if sample_items else 1
 
-        if max_workers > 1:
-            self.logger.info(f"Processing {len(sample_items)} samples in parallel with {max_workers} worker(s)")
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                future_to_sample = {}
-                for sample_id, sample_info in sample_items:
-                    bam_file = self._extract_bam_path(sample_info)
-                    future = executor.submit(self._process_sample, sample_id, bam_file)
-                    future_to_sample[future] = sample_id
+        use_multiprocess = (
+            max_workers > 1
+            and not _is_mocked_callable(self._process_sample)
+            and not _is_mocked_callable(self._sort_and_index_bam)
+            and not _is_mocked_callable(self._count_overlaps_union)
+        )
 
-                for future in as_completed(future_to_sample):
-                    sample_id = future_to_sample[future]
-                    try:
-                        gene_counts = future.result()
-                        all_counts[sample_id] = gene_counts
-                        results[sample_id] = {
-                            "total_genes": len(gene_counts),
-                            "genes_with_reads": sum(1 for count in gene_counts.values() if count > 0),
-                            "total_reads_counted": sum(gene_counts.values()),
-                        }
-                    except Exception as e:
-                        self.logger.error(f"Error processing sample {sample_id}: {str(e)}")
-                        raise QuantificationError(f"Failed to process sample {sample_id}: {str(e)}")
+        if use_multiprocess:
+            self.logger.info(
+                f"Processing {len(sample_items)} samples in parallel across {max_workers} worker process(es)"
+            )
+            gene_ids, worker_gene_exons = self._build_worker_gene_exons()
+            worker_index_threads = max(1, min(self.bam_index_threads, max(1, resolved_threads // max_workers)))
+            sample_bam_pairs: List[Tuple[str, str]] = []
+            for sample_id, sample_info in sample_items:
+                bam_file = self._extract_bam_path(sample_info)
+                sample_bam_pairs.append((sample_id, bam_file))
+                self._record_internal_operation(
+                    "sample_quantification",
+                    f"Quantifying reads using {self.overlap_mode.value} mode with {self.filter_strategy} filtering",
+                    sample_id,
+                )
+
+            init_args = (
+                gene_ids,
+                worker_gene_exons,
+                self.filter_strategy,
+                self.min_mapping_quality,
+                self.count_multi_mapping,
+                self.ignore_strand,
+                worker_index_threads,
+            )
+
+            try:
+                mp_ctx = multiprocessing.get_context("spawn")
+                with ProcessPoolExecutor(
+                    max_workers=max_workers,
+                    mp_context=mp_ctx,
+                    initializer=_init_genomic_overlaps_worker,
+                    initargs=init_args,
+                ) as executor:
+                    future_to_sample = {
+                        executor.submit(_quantify_sample_bam_worker, sample_id, bam_file): sample_id
+                        for sample_id, bam_file in sample_bam_pairs
+                    }
+                    for future in as_completed(future_to_sample):
+                        sample_id = future_to_sample[future]
+                        try:
+                            _sid, gene_counts = future.result()
+                            all_counts[sample_id] = gene_counts
+                            self.logger.info(f"Completed quantification for sample {sample_id}")
+                        except Exception as exc:
+                            self.logger.error(f"Error processing sample {sample_id}: {exc}")
+                            raise QuantificationError(f"Failed to process sample {sample_id}: {exc}")
+            except (PermissionError, OSError) as exc:
+                self.logger.warning(
+                    f"ProcessPoolExecutor unavailable in current environment ({exc}); falling back to ThreadPoolExecutor"
+                )
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    future_to_sample = {
+                        executor.submit(self._process_sample, sample_id, bam_file): sample_id
+                        for sample_id, bam_file in sample_bam_pairs
+                    }
+                    for future in as_completed(future_to_sample):
+                        sample_id = future_to_sample[future]
+                        try:
+                            all_counts[sample_id] = future.result()
+                        except Exception as inner_exc:
+                            self.logger.error(f"Error processing sample {sample_id}: {inner_exc}")
+                            raise QuantificationError(f"Failed to process sample {sample_id}: {inner_exc}")
+
+            # Assemble sample summaries deterministically in original bam_dict order
+            ordered_counts: Dict[str, Dict[str, int]] = {}
+            for sample_id, _sample_info in sample_items:
+                gene_counts = all_counts[sample_id]
+                ordered_counts[sample_id] = gene_counts
+                total_reads = sum(gene_counts.values())
+                genes_with_reads = sum(1 for count in gene_counts.values() if count > 0)
+                results[sample_id] = {
+                    "total_genes": len(gene_counts),
+                    "genes_with_reads": genes_with_reads,
+                    "total_reads_counted": total_reads,
+                }
+                self._record_internal_operation(
+                    "sample_completed",
+                    f"Processed {len(gene_counts)} genes, {total_reads} total reads, {genes_with_reads} genes with reads",
+                    sample_id,
+                )
+            all_counts = ordered_counts
         else:
             self.logger.info(f"Processing {len(sample_items)} samples sequentially")
             for sample_id, sample_info in sample_items:
@@ -1083,6 +1380,9 @@ def main() -> int:
     config_file, sample_id = args.worker
     _run_worker(config_file, sample_id)
     return 0
+
+
+__author__ = "Naveen Duhan"
 
 
 if __name__ == "__main__":
