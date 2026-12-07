@@ -33,6 +33,9 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from typing import Any, Optional
+
+import numpy as np
 import pandas as pd
 from .base import BaseNormalizer, NormalizationError
 
@@ -40,7 +43,7 @@ from .base import BaseNormalizer, NormalizationError
 class MedianRatioNormalizer(BaseNormalizer):
     """Median ratio normalizer implementation."""
 
-    def __init__(self, *args, ref_sample: str = None, **kwargs):
+    def __init__(self, *args: Any, ref_sample: Optional[str] = None, **kwargs: Any) -> None:
         """
         Initialize MedianRatio normalizer.
 
@@ -51,14 +54,15 @@ class MedianRatioNormalizer(BaseNormalizer):
         """
         super().__init__(*args, **kwargs)
         self.ref_sample = ref_sample
+        self.size_factors: Optional[pd.Series] = None
         self.logger.info("Median ratio normalizer initialized")
 
     def normalize(
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """Perform median ratio normalization."""
         try:
@@ -67,53 +71,83 @@ class MedianRatioNormalizer(BaseNormalizer):
             # Record this operation for the execution report
             self._record_internal_operation("normalization_started", "Starting median ratio normalization")
 
-            # Use pre-loaded data if available, otherwise load
-            if count_df is None:
-                df = self.load_count_matrix()
-            else:
-                df = count_df
-            gene_names = df[self.gene_column]
-            count_df = df.set_index(self.gene_column)
+            gene_names, count_df_indexed, counts = self._prepare_counts_matrix(count_df, check_zero_library=True)
 
             # Record calculation start
             self._record_internal_operation(
                 "calculation_started",
-                f"Calculating median ratio normalization for {len(count_df)} genes across {len(count_df.columns)} samples",
+                f"Calculating median ratio normalization for {len(count_df_indexed)} genes across {len(count_df_indexed.columns)} samples",
             )
 
-            # Remove genes with zero counts across all samples
-            non_zero_genes = count_df[(count_df != 0).any(axis=1)]
+            active_mask = np.any(counts > 0, axis=1)
+            if not np.any(active_mask):
+                raise NormalizationError("All genes have zero counts across all samples")
 
-            # Calculate geometric mean for each gene
-            geometric_means = non_zero_genes.mean(axis=1)
+            # Primary geometric-mean pseudo-reference over strictly positive genes across all samples
+            pos_all_mask = np.all(counts > 0, axis=1)
+            if np.any(pos_all_mask):
+                pos_counts = counts[pos_all_mask]
+                log_geom_means = np.mean(np.log(pos_counts), axis=1)
+                ratios = np.exp(np.log(pos_counts) - log_geom_means[:, np.newaxis])
+                factors = np.median(ratios, axis=0)
+            else:
+                # Sparse fallback: geometric mean over positive entries per gene ("poscounts")
+                active_counts = counts[active_mask]
+                with np.errstate(divide="ignore"):
+                    log_vals = np.where(active_counts > 0, np.log(np.maximum(active_counts, 1e-300)), np.nan)
+                geom_means = np.exp(np.nanmean(log_vals, axis=1))
+                factors = np.zeros(counts.shape[1], dtype=float)
+                for col_idx in range(counts.shape[1]):
+                    valid = (active_counts[:, col_idx] > 0) & np.isfinite(geom_means) & (geom_means > 0)
+                    if np.any(valid):
+                        factors[col_idx] = float(np.median(active_counts[valid, col_idx] / geom_means[valid]))
 
-            # Calculate ratio of each sample to geometric mean
-            ratios = non_zero_genes.div(geometric_means, axis=0)
+            if self.ref_sample is not None:
+                sample_cols = [str(col) for col in count_df_indexed.columns]
+                if self.ref_sample not in sample_cols:
+                    raise NormalizationError(
+                        f"Reference sample '{self.ref_sample}' not found in count matrix columns"
+                    )
+                ref_idx = sample_cols.index(self.ref_sample)
+                if factors[ref_idx] <= 0 or not np.isfinite(factors[ref_idx]):
+                    raise NormalizationError(
+                        f"Reference sample '{self.ref_sample}' yielded non-positive size factor"
+                    )
+                factors = factors / factors[ref_idx]
 
-            # Calculate median ratio for each sample (size factor)
-            size_factors = ratios.median()
+            if np.any(~np.isfinite(factors)) or np.any(factors <= 0):
+                bad_samples = [
+                    str(col)
+                    for col, fac in zip(count_df_indexed.columns, factors)
+                    if not np.isfinite(fac) or fac <= 0
+                ]
+                raise NormalizationError(
+                    f"Could not estimate positive finite size factors for samples: {bad_samples}"
+                )
 
-            # Normalize counts by dividing by size factors
-            normalized_counts = count_df.div(size_factors, axis=1)
+            self.size_factors = pd.Series(factors, index=count_df_indexed.columns, name="Size_Factor")
+            normalized_arr = counts / factors[np.newaxis, :]
+            normalized_df = pd.DataFrame(
+                normalized_arr,
+                index=count_df_indexed.index,
+                columns=count_df_indexed.columns,
+            )
+            normalized_df.insert(0, self.gene_column, gene_names.to_numpy())
 
-            # Create normalized DataFrame
-            normalized_df = normalized_counts.copy()
-            normalized_df.insert(0, self.gene_column, gene_names.values)
-
-            self.normalized_data = normalized_counts.values
+            self.normalized_data = normalized_arr
 
             # Record calculation completion
-            mean_counts_per_sample = normalized_counts.mean(axis=0).mean()
+            mean_counts_per_sample = float(normalized_arr.mean(axis=0).mean())
             self._record_internal_operation(
                 "calculation_completed",
                 f"Median ratio normalization completed. Mean normalized counts per sample: {mean_counts_per_sample:.2f}",
             )
 
             if plot:
-                sample_names = count_df.columns.tolist()
-                fig, ax = self.create_boxplot(
-                    count_df.values,
-                    normalized_counts.values,
+                sample_names = [str(col) for col in count_df_indexed.columns]
+                fig, _ax = self.create_boxplot(
+                    counts,
+                    normalized_arr,
                     sample_names,
                     save_plot=True,
                 )
@@ -133,11 +167,14 @@ class MedianRatioNormalizer(BaseNormalizer):
             # Record overall completion
             self._record_internal_operation(
                 "normalization_completed",
-                f"Median ratio normalization completed: {len(count_df)} genes, {len(count_df.columns)} samples, mean counts: {mean_counts_per_sample:.2f}",
+                f"Median ratio normalization completed: {len(count_df_indexed)} genes, {len(count_df_indexed.columns)} samples, mean counts: {mean_counts_per_sample:.2f}",
             )
 
-            self.logger.info(f"Median ratio normalization completed: {len(count_df)} genes")
+            self.logger.info(f"Median ratio normalization completed: {len(count_df_indexed)} genes")
             return normalized_df
 
         except Exception as e:
             raise NormalizationError(f"Median ratio normalization failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

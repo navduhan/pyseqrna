@@ -22,23 +22,30 @@ Functions:
 :Version: 1.0.0
 """
 
+import importlib
 import os
 import re
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 
 from pyseqrna.utils import DryRunManager, FileManager, LogManager
 
-try:
-    from adjustText import adjust_text
-except ImportError:
 
-    def adjust_text(*_args: Any, **_kwargs: Any) -> list:
-        """Fallback no-op label adjustment when adjustText is not installed."""
-        return []
+def _fallback_adjust_text(*_args: Any, **_kwargs: Any) -> list[Any]:
+    """Fallback no-op label adjustment when adjustText is not installed."""
+    return []
+
+
+try:
+    _adjust_text_module = importlib.import_module("adjustText")
+    adjust_text: Callable[..., Any] = getattr(_adjust_text_module, "adjust_text", _fallback_adjust_text)
+except ImportError:
+    adjust_text = _fallback_adjust_text
 
 
 class VisualizationError(Exception):
@@ -118,7 +125,7 @@ class BaseVisualizer:
             },
         )
 
-    def _style_axis(self, ax: plt.Axes) -> None:
+    def _style_axis(self, ax: Axes) -> None:
         """Standardize spine visibility, colors, and background on a matplotlib axis."""
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
@@ -127,18 +134,21 @@ class BaseVisualizer:
         ax.tick_params(colors="#333333")
         ax.set_facecolor("white")
 
-    def _save_figure(self, fig: plt.Figure, output_file: str, tight_layout: bool = True) -> None:
+    def _save_figure(self, fig: Figure, output_file: str, tight_layout: bool = True) -> None:
         """Save a matplotlib figure as both 300-DPI PNG and vector PDF, then close it."""
-        os.makedirs(os.path.dirname(output_file) or self.outdir, exist_ok=True)
-        if tight_layout:
-            fig.tight_layout()
-        fig.savefig(output_file, dpi=300, bbox_inches="tight")
-        fig.savefig(os.path.splitext(output_file)[0] + ".pdf", bbox_inches="tight")
-        plt.close(fig)
+        try:
+            os.makedirs(os.path.dirname(output_file) or self.outdir, exist_ok=True)
+            if tight_layout:
+                fig.tight_layout()
+            fig.savefig(output_file, dpi=300, bbox_inches="tight")
+            fig.savefig(os.path.splitext(output_file)[0] + ".pdf", bbox_inches="tight")
+        finally:
+            plt.close(fig)
 
     def _safe_plot_name(self, value: str) -> str:
         """Return a filesystem-safe plot stem while keeping comparison names readable."""
-        return re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("_")
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("_")
+        return cleaned or "plot"
 
     def _identifier_column(self, df: pd.DataFrame) -> Optional[str]:
         """Prefer MMG identifiers when present, falling back to Gene identifiers."""

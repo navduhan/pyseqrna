@@ -142,6 +142,7 @@ def test_all_dispersion_estimators_recover_simulated_overdispersion() -> None:
 
     res_ql = estimate_dispersions(ds, design, norm_tmm, method="ql")
     assert res_ql.ql_df_prior is not None and res_ql.ql_df_prior > 1.0
+    assert res_ql.ql_s2_post is not None
     assert abs(float(np.nanmedian(res_ql.ql_s2_post)) - 1.0) < 0.25
 
     res_bcv = estimate_dispersions(ds, design, norm_tmm, method="fixed_bcv", bcv=0.3)

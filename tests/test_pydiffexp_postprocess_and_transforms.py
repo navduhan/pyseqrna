@@ -73,6 +73,8 @@ def test_cauchy_and_normal_lfc_shrinkage_preserve_signal_and_shrink_noise() -> N
 
     cauchy_res = shrink_contrast_lfc(raw_res, ds, design, norm_res, disp_res, contrast, method="cauchy")
     normal_res = shrink_contrast_lfc(raw_res, ds, design, norm_res, disp_res, contrast, method="normal")
+    assert cauchy_res.shrunk_log2_fc is not None and cauchy_res.s_value is not None
+    assert normal_res.shrunk_log2_fc is not None
 
     # Heavy-tailed Cauchy shrinks low-count noise strongly (<0.5x) and more aggressively than Normal
     # when large true DEGs (+4.0) are present (Zhu, Ibrahim & Love, 2019).
@@ -126,7 +128,7 @@ def test_vst_rlog_and_moderated_log_cpm_homoscedasticity() -> None:
 
     # Naive log2(K + 0.5) has much higher SD on mean=2.5 genes than mean=2000 genes; VST stabilizes SDs!
     naive_sd = np.std(np.log2(counts + 0.5), axis=0, ddof=1)
-    vst_sd = np.std(vst_df.to_numpy(), axis=1, ddof=1)
+    vst_sd = np.std(np.asarray(vst_df), axis=1, ddof=1)
     naive_ratio = float(np.median(naive_sd[:80]) / np.median(naive_sd[80:]))
     vst_ratio = float(np.median(vst_sd[:80]) / np.median(vst_sd[80:]))
     assert naive_ratio > 2.0

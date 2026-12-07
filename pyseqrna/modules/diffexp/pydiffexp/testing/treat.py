@@ -136,18 +136,21 @@ class TreatTester(BaseHypothesisTester):
         )
 
         lfc, se = extract_contrast_lfc_and_se(fit, contrast)
-        use_ql_t = (
+        if (
             dispersion.ql_s2_post is not None
             and dispersion.ql_df_prior is not None
             and design.df_residual >= 1
-        )
-        if use_ql_t:
-            s2_scale = np.sqrt(np.where(np.isfinite(dispersion.ql_s2_post), dispersion.ql_s2_post, 1.0))
+        ):
+            use_ql_t = True
+            ql_s2_arr = dispersion.ql_s2_post
+            ql_df_p = float(dispersion.ql_df_prior)
+            s2_scale = np.sqrt(np.where(np.isfinite(ql_s2_arr), np.maximum(ql_s2_arr, 1e-8), 1.0))
             se = se * s2_scale
-            df_tot = float(design.df_residual) + float(dispersion.ql_df_prior)
-            df_denom = np.full(dataset.n_genes, df_tot, dtype=np.float64)
+            df_tot = float(design.df_residual) + ql_df_p
+            df_denom: Optional[np.ndarray] = np.full(dataset.n_genes, df_tot, dtype=np.float64)
         else:
-            df_tot = np.inf
+            use_ql_t = False
+            df_tot = float("inf")
             df_denom = None
 
         n_genes = dataset.n_genes

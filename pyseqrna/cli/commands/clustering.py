@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Sample Clustering Command
 
@@ -35,6 +38,8 @@ def run_clustering_subcommand(args, pyseqrna_logger) -> int:
     from ...modules.clustering import ClusteringAnalyzer
 
     matrix_file = args.matrix
+    if not args.dryrun and not Path(matrix_file).exists():
+        raise ValueError(f"Required clustering matrix file not found: {matrix_file}")
     outdir = Path(args.outdir)
 
     if not args.dryrun:
@@ -72,3 +77,6 @@ def run_clustering_subcommand(args, pyseqrna_logger) -> int:
 
     pyseqrna_logger.info("Standalone clustering completed successfully")
     return 0
+
+
+__author__ = "Naveen Duhan"

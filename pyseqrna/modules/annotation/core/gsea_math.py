@@ -55,29 +55,87 @@ def _extract_ranked_score_series(
     Convert a ranked input DataFrame, dictionary, or Series into a finite numeric ``pd.Series``.
 
     When ``ranked_scores`` is a DataFrame, prioritizes ``stat``, then ``score``, then
-    ``-log10(pvalue) * sign(logFC)``, falling back to the second column.
+    ``-log10(pvalue) * sign(logFC)``, falling back to the first numeric score column.
+    Supports gene IDs either in an explicit gene column or in ``ranked_scores.index``.
     """
     if isinstance(ranked_scores, pd.DataFrame):
+        if ranked_scores.empty or len(ranked_scores.columns) == 0:
+            return pd.Series(dtype=float)
         df_scores = ranked_scores.copy()
-        gene_col = "Gene" if "Gene" in df_scores.columns else df_scores.columns[0]
-        if "stat" in df_scores.columns:
-            raw_series = pd.Series(df_scores["stat"].values, index=df_scores[gene_col].astype(str))
-        elif "score" in df_scores.columns:
-            raw_series = pd.Series(df_scores["score"].values, index=df_scores[gene_col].astype(str))
-        elif "logFC" in df_scores.columns and "pvalue" in df_scores.columns:
-            p_clipped = pd.to_numeric(df_scores["pvalue"], errors="coerce").clip(lower=1e-300, upper=1.0)
-            lfc = pd.to_numeric(df_scores["logFC"], errors="coerce")
-            raw_series = pd.Series((-np.log10(p_clipped) * np.sign(lfc)).values, index=df_scores[gene_col].astype(str))
+        gene_col: Any = None
+        for cand_col in ("Gene", "Genes", "gene", "gene_id", "GeneID", "ID"):
+            if cand_col in df_scores.columns:
+                gene_col = cand_col
+                break
+        if gene_col is None and len(df_scores.columns) > 1:
+            first_col = df_scores.columns[0]
+            known_metric_cols = {
+                "stat",
+                "score",
+                "logfc",
+                "log2fc",
+                "log2foldchange",
+                "unshrunk_logfc",
+                "unshrunk_log2fc",
+                "pvalue",
+                "pvalues",
+                "p_value",
+                "padj",
+                "fdr",
+                "basemean",
+                "logcpm",
+                "lfcse",
+            }
+            if str(first_col).strip().lower() not in known_metric_cols and not pd.api.types.is_numeric_dtype(
+                df_scores.iloc[:, 0]
+            ):
+                gene_col = first_col
+
+        gene_index = (
+            pd.Index(df_scores[gene_col].astype(str))
+            if gene_col is not None
+            else pd.Index(df_scores.index.astype(str))
+        )
+
+        lfc_col = next(
+            (c for c in ("logFC", "log2FC", "log2FoldChange") if c in df_scores.columns and c != gene_col),
+            None,
+        )
+        pval_col = next(
+            (c for c in ("pvalue", "PValue", "Pvalues", "p_value") if c in df_scores.columns and c != gene_col),
+            None,
+        )
+
+        if "stat" in df_scores.columns and gene_col != "stat":
+            raw_vals = pd.Series(df_scores["stat"]).to_numpy()
+            raw_series = pd.Series(raw_vals, index=gene_index)
+        elif "score" in df_scores.columns and gene_col != "score":
+            raw_vals = pd.Series(df_scores["score"]).to_numpy()
+            raw_series = pd.Series(raw_vals, index=gene_index)
+        elif lfc_col is not None and pval_col is not None:
+            p_num = pd.Series(pd.to_numeric(pd.Series(df_scores[pval_col]), errors="coerce")).to_numpy(dtype=float)
+            p_clipped = np.clip(p_num, 1e-300, 1.0)
+            lfc_num = pd.Series(pd.to_numeric(pd.Series(df_scores[lfc_col]), errors="coerce")).to_numpy(dtype=float)
+            signed_scores = -np.log10(p_clipped) * np.sign(lfc_num)
+            raw_series = pd.Series(signed_scores, index=gene_index)
         else:
-            score_col = df_scores.columns[1]
-            raw_series = pd.Series(df_scores[score_col].values, index=df_scores[gene_col].astype(str))
+            candidate_cols = [c for c in df_scores.columns if c != gene_col]
+            if not candidate_cols:
+                return pd.Series(dtype=float)
+            score_col = next(
+                (c for c in candidate_cols if pd.api.types.is_numeric_dtype(df_scores[c])),
+                candidate_cols[0],
+            )
+            raw_series = pd.Series(pd.Series(df_scores[score_col]).to_numpy(), index=gene_index)
     elif isinstance(ranked_scores, dict):
         raw_series = pd.Series(ranked_scores)
     else:
-        raw_series = ranked_scores.copy()
+        raw_series = pd.Series(ranked_scores.copy())
 
-    numeric_series = pd.to_numeric(raw_series, errors="coerce").dropna()
-    return numeric_series[np.isfinite(numeric_series.values)]
+    numeric_series = pd.Series(pd.to_numeric(raw_series, errors="coerce"), index=raw_series.index).dropna()
+    arr = numeric_series.to_numpy(dtype=float)
+    finite_mask = np.isfinite(arr)
+    return pd.Series(arr[finite_mask], index=numeric_series.index[finite_mask], dtype=float)
 
 
 def run_preranked_gsea(
@@ -143,7 +201,9 @@ def run_preranked_gsea(
     scores = np.array([s for _, s in sorted_items], dtype=float)
     gene_to_rank = {g: idx for idx, g in enumerate(ranked_genes)}
     n_genes = len(ranked_genes)
-    weights = np.abs(scores) ** float(weight_power)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        weights = np.abs(scores) ** float(weight_power)
+    weights = np.where(np.isfinite(weights), weights, 0.0)
 
     eff_min = max(1, int(min_geneset_size))
     eff_max = max(eff_min, int(max_geneset_size))
@@ -216,19 +276,26 @@ def run_preranked_gsea(
     pvals = []
     for tid, tname, ont, hit_idx in eligible_terms:
         es, le_genes = _compute_es_and_le(hit_idx)
+        if not np.isfinite(es):
+            es = 0.0
         null_es = null_by_k[len(hit_idx)]
         if es >= 0:
             pos_null = null_es[null_es >= 0]
             mean_pos = float(np.mean(pos_null)) if pos_null.size > 0 else 1.0
-            nes = es / mean_pos if mean_pos > 0 else 0.0
+            nes = es / mean_pos if (np.isfinite(mean_pos) and mean_pos > 0) else 0.0
             denom = max(1, pos_null.size)
             pval = (float(np.sum(pos_null >= es)) + 1.0) / (denom + 1.0)
         else:
             neg_null = null_es[null_es < 0]
             mean_neg = float(np.mean(np.abs(neg_null))) if neg_null.size > 0 else 1.0
-            nes = es / mean_neg if mean_neg > 0 else 0.0
+            nes = es / mean_neg if (np.isfinite(mean_neg) and mean_neg > 0) else 0.0
             denom = max(1, neg_null.size)
             pval = (float(np.sum(neg_null <= es)) + 1.0) / (denom + 1.0)
+
+        if not np.isfinite(nes):
+            nes = 0.0
+        if not np.isfinite(pval):
+            pval = 1.0
 
         pvals.append(min(1.0, pval))
         row_dict: Dict[str, Any] = {
@@ -257,11 +324,11 @@ def run_preranked_gsea(
         adjust_pvalues(pvals, method=adjust_method),
     )
 
-    sig_df = all_df.copy()
+    sig_df: pd.DataFrame = all_df.copy()
     if pvalue_cutoff is not None:
-        sig_df = sig_df[sig_df["Pvalues"] <= float(pvalue_cutoff)]
+        sig_df = pd.DataFrame(sig_df.loc[sig_df["Pvalues"] <= float(pvalue_cutoff)]).copy()
     if fdr_cutoff is not None:
-        sig_df = sig_df[sig_df["FDR"] <= float(fdr_cutoff)]
+        sig_df = pd.DataFrame(sig_df.loc[sig_df["FDR"] <= float(fdr_cutoff)]).copy()
 
     if not sig_df.empty:
         sig_df = sig_df.sort_values(

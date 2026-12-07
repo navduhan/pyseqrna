@@ -18,7 +18,7 @@ Functions:
 :Version: 1.0.0
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from .base import BaseTranscriptAssembler, TranscriptAssemblyError
 from .stringtie import StringTieAssembler
@@ -28,14 +28,14 @@ AVAILABLE_TRANSCRIPT_ASSEMBLERS = {
 }
 
 
-def get_available_transcript_assemblers():
+def get_available_transcript_assemblers() -> List[str]:
     """Return the list of supported transcript assemblers."""
     return list(AVAILABLE_TRANSCRIPT_ASSEMBLERS.keys())
 
 
 def create_transcript_assembler(
     assembler_name: str,
-    bam_dict: Dict[str, Any],
+    bam_dict: Mapping[str, Any],
     annotation_file: str,
     out_dir: str,
     param_dir: Optional[str] = None,
@@ -45,8 +45,8 @@ def create_transcript_assembler(
     cpu_threads: Optional[int] = None,
     memory: Optional[int] = None,
     logger: Optional[Any] = None,
-    dry_run_manager=None,
-    **kwargs,
+    dry_run_manager: Optional[Any] = None,
+    **kwargs: Any,
 ) -> BaseTranscriptAssembler:
     """
     Create a transcript assembler instance.

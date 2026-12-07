@@ -24,7 +24,7 @@ import json
 import logging
 import multiprocessing
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -61,7 +61,7 @@ class PyMMGAnalyzer:
 
     def __init__(
         self,
-        bam_files: Dict[str, str],
+        bam_files: Mapping[str, Any],
         gff_file: str,
         out_dir: str = ".",
         feature: str = "exon",
@@ -79,7 +79,7 @@ class PyMMGAnalyzer:
         else:
             self.logger = logger
 
-        self.bam_files = bam_files
+        self.bam_files: Dict[str, str] = self._normalize_bam_files(bam_files)
         self.gff_file = gff_file
         self.reference_genome: Optional[str] = kwargs.get("reference_genome")
         self.out_dir = Path(out_dir)
@@ -90,7 +90,7 @@ class PyMMGAnalyzer:
         self.dry_run_manager = dry_run_manager
         self.cpu_threads = int(kwargs.get("cpu_threads", kwargs.get("threads", 1)) or 1)
         max_worker_cap = int(kwargs.get("max_workers", 32) or 32)
-        self.max_workers = min(max(1, len(bam_files)), max(1, self.cpu_threads), max(1, max_worker_cap))
+        self.max_workers = min(max(1, len(self.bam_files)), max(1, self.cpu_threads), max(1, max_worker_cap))
         self.bin_size = int(kwargs.get("bin_size", 4096) or 4096)
         self.min_overlap = max(1, int(kwargs.get("min_overlap", 1) or 1))
         self.fraction_overlap = max(0.0, min(1.0, float(kwargs.get("fraction_overlap", 0.0) or 0.0)))
@@ -134,12 +134,42 @@ class PyMMGAnalyzer:
 
         self.logger.info(
             "PyMMG analyzer initialized (bams=%d, workers=%d, feature=%s, stranded=%s, collapse=%s)",
-            len(bam_files),
+            len(self.bam_files),
             self.max_workers,
             self.feature,
             self.stranded,
             self.collapse_contained_groups,
         )
+
+    @staticmethod
+    def _normalize_bam_files(bam_files: Mapping[str, Any]) -> Dict[str, str]:
+        """Normalize sample-to-BAM mappings (str, Path, list/tuple, or dict with ``'bam'``) into ``Dict[str, str]``."""
+        normalized: Dict[str, str] = {}
+        for sample_id, entry in (bam_files or {}).items():
+            if isinstance(entry, Mapping):
+                bam_val = entry.get("bam") or entry.get("prepared_bam")
+                if bam_val:
+                    normalized[str(sample_id)] = str(bam_val)
+                    continue
+                raise PyMMGError(f"Could not extract BAM path for sample '{sample_id}' from {entry!r}")
+            if isinstance(entry, (list, tuple)):
+                seq_items = list(entry)
+                bam_found: Optional[str] = None
+                for item in reversed(seq_items):
+                    if isinstance(item, str) and item.endswith(".bam"):
+                        bam_found = item
+                        break
+                if bam_found is None and seq_items:
+                    bam_found = str(seq_items[2] if len(seq_items) > 2 else seq_items[-1])
+                if bam_found:
+                    normalized[str(sample_id)] = bam_found
+                    continue
+                raise PyMMGError(f"Could not extract BAM path for sample '{sample_id}' from {entry!r}")
+            if isinstance(entry, (str, Path)) and str(entry):
+                normalized[str(sample_id)] = str(entry)
+                continue
+            raise PyMMGError(f"Invalid BAM entry for sample '{sample_id}': {entry!r}")
+        return normalized
 
     def _create_mmg_log(self, log_file: Path) -> None:
         """Write execution header to ``pymmg_analysis.log``."""
@@ -389,7 +419,9 @@ class PyMMGAnalyzer:
                     output_files.append(str(sample_summary_json))
 
                 output_files.extend(self._create_visualizations(results_df))
-            elif not self.dryrun and not results_df.empty and self.reference_genome:
+            elif not self.dryrun and not results_df.empty:
+                if not self.gene_loci:
+                    self._load_gene_intervals()
                 self.metadata_df = pd.DataFrame(
                     [
                         {
@@ -460,7 +492,7 @@ class PyMMGAnalyzer:
 
 
 def create_pymmg_analyzer(
-    bam_files: Dict[str, str],
+    bam_files: Mapping[str, Any],
     gff_file: str,
     out_dir: str = ".",
     feature: str = "exon",

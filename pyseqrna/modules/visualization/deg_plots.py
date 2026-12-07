@@ -19,7 +19,8 @@ Classes:
 """
 
 import os
-from typing import List, Optional, Tuple, Union
+import re
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 from matplotlib.colors import ListedColormap
 from matplotlib.lines import Line2D
@@ -30,8 +31,15 @@ import seaborn as sns
 
 from .base import adjust_text
 
+if TYPE_CHECKING:
+    from .base import BaseVisualizer
 
-class DEGPlotsMixin:
+    _MixinBase = BaseVisualizer
+else:
+    _MixinBase = object
+
+
+class DEGPlotsMixin(_MixinBase):
     """Mixin providing Volcano, MA, heatmap, and p-value calibration plots for DE results."""
 
     def plot_volcano(
@@ -76,15 +84,19 @@ class DEGPlotsMixin:
             self.logger.info(f"DRY RUN: Would generate Volcano plot for {comp} and save to {output_file}")
             return
 
-        degDF = self.load_data(degDF)
-        if degDF is None:
+        deg_data = self.load_data(degDF)
+        if deg_data is None:
             return
 
         lfc_col = f"logFC({comp})"
+        if lfc_col not in deg_data.columns and f"log2FoldChange({comp})" in deg_data.columns:
+            lfc_col = f"log2FoldChange({comp})"
         fdr_col = f"FDR({comp})"
-        pval_col = fdr_col if fdr_col in degDF.columns else f"pvalue({comp})"
+        if fdr_col not in deg_data.columns and f"padj({comp})" in deg_data.columns:
+            fdr_col = f"padj({comp})"
+        pval_col = fdr_col if fdr_col in deg_data.columns else f"pvalue({comp})"
 
-        if pval_col not in degDF.columns or lfc_col not in degDF.columns:
+        if pval_col not in deg_data.columns or lfc_col not in deg_data.columns:
             if self.logger:
                 self.logger.warning(f"Columns {pval_col} or {lfc_col} not found in DataFrame. Skipping Volcano plot for {comp}.")
             return
@@ -93,28 +105,45 @@ class DEGPlotsMixin:
 
         x_label = r"$ log_{2}(Fold Change)$"
         y_label = r"$ -log_{10}(FDR)$" if pval_col == fdr_col else r"$ -log_{10}(P-value)$"
-        dk = degDF.copy()
+        dk = deg_data.copy()
 
+        fig = None
         try:
             self._apply_publication_style()
-            dk[pval_col] = pd.to_numeric(dk[pval_col], errors="coerce")
-            final = dk[(dk[pval_col] <= 1.0) & (dk[pval_col] > 0)].copy()
+            pvals_num = np.asarray(pd.to_numeric(dk[pval_col], errors="coerce"), dtype=float)
+            lfcs_num = np.asarray(pd.to_numeric(dk[lfc_col], errors="coerce"), dtype=float)
+            valid_mask = np.isfinite(pvals_num) & np.isfinite(lfcs_num) & (pvals_num >= 0.0) & (pvals_num <= 1.0)
+            final = dk.iloc[np.flatnonzero(valid_mask)].copy()
+            valid_pvals = pvals_num[valid_mask]
+            valid_lfcs = lfcs_num[valid_mask]
+
+            lfc_cutoff = float(np.log2(max(float(FOLD), 1e-12)))
+            pval_cutoff = max(float(pValue), 1e-300)
 
             plot_colors = (self.signal_colors["down"], self.signal_colors["neutral"], self.signal_colors["up"])
-            final["colorADD"] = plot_colors[1]
-            final.loc[(final[lfc_col] >= np.log2(FOLD)) & (final[pval_col] <= pValue), "colorADD"] = plot_colors[2]
-            final.loc[(final[lfc_col] <= -np.log2(FOLD)) & (final[pval_col] <= pValue), "colorADD"] = plot_colors[0]
-            final["log(10)_pvalue"] = -np.log10(final[pval_col])
+            up_mask = (valid_lfcs >= lfc_cutoff) & (valid_pvals <= pval_cutoff)
+            down_mask = (valid_lfcs <= -lfc_cutoff) & (valid_pvals <= pval_cutoff)
 
-            color_map_dict = {plot_colors[0]: 0, plot_colors[1]: 1, plot_colors[2]: 2}
-            final["color_num"] = final["colorADD"].map(color_map_dict)
+            color_nums = np.ones(len(final), dtype=int)
+            color_nums[down_mask] = 0
+            color_nums[up_mask] = 2
+
+            pos_pvals = valid_pvals[valid_pvals > 0.0]
+            floor_pval = max(float(pos_pvals.min()) * 0.1, 1e-300) if pos_pvals.size > 0 else 1e-300
+            safe_pvals = np.where(valid_pvals > 0.0, valid_pvals, floor_pval)
+            neg_log10_pvals = -np.log10(safe_pvals)
+
+            final[lfc_col] = valid_lfcs
+            final[pval_col] = valid_pvals
+            final["log(10)_pvalue"] = neg_log10_pvals
+
             cmap = ListedColormap([plot_colors[0], plot_colors[1], plot_colors[2]])
 
             fig, ax = plt.subplots(figsize=dim, dpi=300)
             ax.scatter(
-                final[lfc_col],
-                final["log(10)_pvalue"],
-                c=final["color_num"],
+                valid_lfcs,
+                neg_log10_pvals,
+                c=color_nums,
                 cmap=cmap,
                 alpha=alpha,
                 s=dotsize,
@@ -124,10 +153,13 @@ class DEGPlotsMixin:
                 edgecolors="none",
                 rasterized=True,
             )
+            n_down = int(np.sum(color_nums == 0))
+            n_neutral = int(np.sum(color_nums == 1))
+            n_up = int(np.sum(color_nums == 2))
             legend_labels = [
-                f"Down-regulated ({(final['colorADD'] == plot_colors[0]).sum()})",
-                f"Not significant ({(final['colorADD'] == plot_colors[1]).sum()})",
-                f"Up-regulated ({(final['colorADD'] == plot_colors[2]).sum()})",
+                f"Down-regulated ({n_down})",
+                f"Not significant ({n_neutral})",
+                f"Up-regulated ({n_up})",
             ]
             legend_handles = [
                 Line2D([0], [0], marker=markerType, color="w", label=lbl, markerfacecolor=col, markersize=8)
@@ -140,30 +172,33 @@ class DEGPlotsMixin:
 
             ax.set_xlabel(x_label, fontsize=font, fontweight="bold")
             ax.set_ylabel(y_label, fontsize=font, fontweight="bold")
-            ax.axvline(np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
-            ax.axvline(-np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
-            ax.axhline(-np.log10(pValue), color="#7A7A7A", linestyle=":", linewidth=1)
+            ax.axvline(lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
+            ax.axvline(-lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
+            ax.axhline(-np.log10(pval_cutoff), color="#7A7A7A", linestyle=":", linewidth=1)
 
-            label_candidates = final[final["colorADD"] != plot_colors[1]].copy()
-            label_candidates["abs_logfc"] = label_candidates[lfc_col].abs()
-            label_candidates = label_candidates.sort_values([pval_col, "abs_logfc"], ascending=[True, False]).head(
-                max(0, int(label_top_n))
-            )
-            identifier = self._identifier_column(label_candidates)
-            if identifier and not label_candidates.empty:
+            sig_indices = np.flatnonzero(color_nums != 1)
+            top_n = max(0, int(label_top_n))
+            identifier = self._identifier_column(final)
+            if identifier and sig_indices.size > 0 and top_n > 0:
+                order = np.lexsort((-np.abs(valid_lfcs[sig_indices]), valid_pvals[sig_indices]))[:top_n]
+                chosen = sig_indices[order]
+                id_values = final[identifier].astype(str).to_numpy()
                 labels = [
-                    ax.text(row[lfc_col], row["log(10)_pvalue"], str(row[identifier]), fontsize=7)
-                    for _, row in label_candidates.iterrows()
+                    ax.text(float(valid_lfcs[idx]), float(neg_log10_pvals[idx]), str(id_values[idx]), fontsize=7)
+                    for idx in chosen
                 ]
                 adjust_text(labels, ax=ax, arrowprops=dict(arrowstyle="-", color="#777777", lw=0.45))
 
             ax.set_title(str(comp), pad=22)
             self._style_axis(ax)
             self._save_figure(fig, output_file)
+            fig = None
             if self.logger:
                 self.logger.info(f"Volcano plot saved to {output_file}")
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"An error occurred during Volcano plot generation: {exc}")
 
@@ -208,14 +243,18 @@ class DEGPlotsMixin:
             self.logger.info(f"DRY RUN: Would generate MA plot for {comp} and save to {output_file}")
             return
 
-        degDF = self.load_data(degDF)
-        countDF = self.load_data(countDF)
-        if degDF is None or countDF is None:
+        deg_df = self.load_data(degDF)
+        count_df = self.load_data(countDF)
+        if deg_df is None or count_df is None:
             return
 
         lfc_col = f"logFC({comp})"
+        if lfc_col not in deg_df.columns and f"log2FoldChange({comp})" in deg_df.columns:
+            lfc_col = f"log2FoldChange({comp})"
         pval_col = f"FDR({comp})"
-        if lfc_col not in degDF.columns or pval_col not in degDF.columns:
+        if pval_col not in deg_df.columns and f"padj({comp})" in deg_df.columns:
+            pval_col = f"padj({comp})"
+        if lfc_col not in deg_df.columns or pval_col not in deg_df.columns:
             if self.logger:
                 self.logger.warning(f"Columns {lfc_col} or {pval_col} not found. Skipping MA plot.")
             return
@@ -223,18 +262,28 @@ class DEGPlotsMixin:
         x_label = r"$ log_{2}(Mean Count)$"
         y_label = r"$ log_{2}(Fold Change)$"
 
+        fig = None
         try:
             self._apply_publication_style()
             if color == ("red", "grey", "green"):
                 color = (self.signal_colors["down"], self.signal_colors["neutral"], self.signal_colors["up"])
 
-            id_col = "MMG" if "MMG" in degDF.columns and "MMG" in countDF.columns else "Gene"
-            if id_col in degDF.columns:
-                degDF = degDF.set_index(id_col)
-            if id_col in countDF.columns:
-                countDF = countDF.set_index(id_col)
+            deg_indexed = deg_df.copy()
+            count_indexed = count_df.copy()
+            id_col = "MMG" if "MMG" in deg_indexed.columns and "MMG" in count_indexed.columns else "Gene"
+            if id_col in deg_indexed.columns:
+                deg_indexed = deg_indexed.set_index(id_col)
+            if id_col in count_indexed.columns:
+                count_indexed = count_indexed.set_index(id_col)
 
-            countDF = countDF.apply(pd.to_numeric, errors="coerce")
+            deg_indexed = deg_indexed[~deg_indexed.index.duplicated(keep="first")]
+            count_indexed = count_indexed[~count_indexed.index.duplicated(keep="first")]
+            num_cols = [
+                np.asarray(pd.to_numeric(count_indexed.iloc[:, idx], errors="coerce"), dtype=float)
+                for idx in range(count_indexed.shape[1])
+            ]
+            num_arr = np.column_stack(num_cols) if num_cols else np.empty((len(count_indexed), 0), dtype=float)
+            numeric_counts = pd.DataFrame(num_arr, index=count_indexed.index, columns=count_indexed.columns)
 
             conditions = comp.split("-")
             if len(conditions) != 2:
@@ -242,50 +291,59 @@ class DEGPlotsMixin:
                     self.logger.warning(
                         f"Comparison format '{comp}' not supported for MA plot mean count calculation. Expected 'CondA-CondB'."
                     )
-                counts = pd.DataFrame({"mean": countDF.mean(axis=1, numeric_only=True)})
+                mean_series = numeric_counts.mean(axis=1, numeric_only=True)
             else:
-                cdf1 = countDF.filter(regex=conditions[0], axis=1)
-                cdf2 = countDF.filter(regex=conditions[1], axis=1)
+                cdf1 = numeric_counts.filter(regex=re.escape(conditions[0]), axis=1)
+                cdf2 = numeric_counts.filter(regex=re.escape(conditions[1]), axis=1)
                 if cdf1.empty or cdf2.empty:
                     if self.logger:
                         self.logger.warning(
                             f"Could not find columns for conditions {conditions} in count matrix. Using overall mean."
                         )
-                    counts = pd.DataFrame({"mean": countDF.mean(axis=1, numeric_only=True)})
+                    mean_series = numeric_counts.mean(axis=1, numeric_only=True)
                 else:
                     cdf_mean1 = cdf1.mean(axis=1, numeric_only=True)
                     cdf_mean2 = cdf2.mean(axis=1, numeric_only=True)
-                    counts = pd.concat([cdf_mean1, cdf_mean2], axis=1)
-                    counts.columns = ["first", "second"]
-                    counts["mean"] = counts.mean(axis=1, numeric_only=True)
+                    mean_series = (cdf_mean1 + cdf_mean2) / 2.0
 
-            common_genes = degDF.index.intersection(counts.index)
+            counts = pd.DataFrame({"mean": mean_series}, index=numeric_counts.index)
+
+            common_genes = deg_indexed.index.intersection(counts.index)
             if len(common_genes) == 0:
                 if self.logger:
                     self.logger.warning("No common genes found for MA plot.")
                 return
-            final = pd.concat([degDF.loc[common_genes], counts.loc[common_genes]], axis=1)
+            sub_deg = deg_indexed.loc[common_genes]
+            sub_mean = np.asarray(counts.loc[common_genes, "mean"], dtype=float)
+            lfcs_num = np.asarray(pd.to_numeric(sub_deg[lfc_col], errors="coerce"), dtype=float)
+            pvals_num = np.asarray(pd.to_numeric(sub_deg[pval_col], errors="coerce"), dtype=float)
 
-            final["colorADD"] = color[1]
-            final.loc[(final[lfc_col] >= np.log2(FOLD)) & (final[pval_col] <= FDR), "colorADD"] = color[2]
-            final.loc[(final[lfc_col] <= -np.log2(FOLD)) & (final[pval_col] <= FDR), "colorADD"] = color[0]
+            valid_mask = np.isfinite(sub_mean) & (sub_mean > 0.0) & np.isfinite(lfcs_num)
+            valid_mean = sub_mean[valid_mask]
+            valid_lfcs = lfcs_num[valid_mask]
+            valid_pvals = pvals_num[valid_mask]
+            log2_mean = np.log2(valid_mean)
 
-            final = final[final["mean"] > 0].copy()
-            final["log2_Mean"] = np.log2(final["mean"])
+            lfc_cutoff = float(np.log2(max(float(FOLD), 1e-12)))
+            fdr_cutoff = float(FDR)
+            pval_ok = np.isfinite(valid_pvals) & (valid_pvals <= fdr_cutoff)
+            up_mask = (valid_lfcs >= lfc_cutoff) & pval_ok
+            down_mask = (valid_lfcs <= -lfc_cutoff) & pval_ok
 
-            color_map_dict = {color[0]: 0, color[1]: 1, color[2]: 2}
-            final["color_num"] = final["colorADD"].map(color_map_dict)
+            color_nums = np.ones(valid_mean.size, dtype=int)
+            color_nums[down_mask] = 0
+            color_nums[up_mask] = 2
             cmap = ListedColormap([color[0], color[1], color[2]])
 
             fig, ax = plt.subplots(figsize=dim, dpi=300)
             ax.scatter(
-                final["log2_Mean"], final[lfc_col], c=final["color_num"], cmap=cmap, alpha=alpha,
+                log2_mean, valid_lfcs, c=color_nums, cmap=cmap, alpha=alpha,
                 s=dotsize, marker=markerType, vmin=0, vmax=2, edgecolors="none", rasterized=True,
             )
             legend_labels = [
-                f"Significant down ({(final['colorADD'] == color[0]).sum()})",
-                f"Not significant ({(final['colorADD'] == color[1]).sum()})",
-                f"Significant up ({(final['colorADD'] == color[2]).sum()})",
+                f"Significant down ({int(np.sum(color_nums == 0))})",
+                f"Not significant ({int(np.sum(color_nums == 1))})",
+                f"Significant up ({int(np.sum(color_nums == 2))})",
             ]
             legend_handles = [
                 Line2D([0], [0], marker=markerType, color="w", label=lbl, markerfacecolor=col, markersize=10)
@@ -296,19 +354,22 @@ class DEGPlotsMixin:
                 ncol=len(legend_labels), frameon=False, columnspacing=1.4, handletextpad=0.5,
             )
 
-            plt.axhline(y=0, color="#7d7d7d", linestyle="--")
+            ax.axhline(y=0, color="#7d7d7d", linestyle="--")
             ax.set_xlabel(x_label, fontsize=font, fontweight="bold")
             ax.set_ylabel(y_label, fontsize=font, fontweight="bold")
-            ax.axhline(np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
-            ax.axhline(-np.log2(FOLD), color="#7A7A7A", linestyle=":", linewidth=1)
+            ax.axhline(lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
+            ax.axhline(-lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
             ax.set_title(f"MA Plot: {comp}", pad=28)
             self._style_axis(ax)
 
             self._save_figure(fig, output_file)
+            fig = None
             if self.logger:
                 self.logger.info(f"MA plot saved to {output_file}")
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"An error occurred during MA plot generation: {exc}")
 
@@ -361,97 +422,121 @@ class DEGPlotsMixin:
             self.logger.info(f"DRY RUN: Would generate Heatmap and save to {output_file_clustered} or {output_file_normal}")
             return
 
-        degDF = self.load_data(degDF)
-        if degDF is None or not combinations:
+        deg_df = self.load_data(degDF)
+        if deg_df is None or not combinations:
             return
 
+        _ = figdim
+        fig = None
         try:
             self._apply_publication_style()
-            feature_label = "MMGs" if "MMG" in degDF.columns else "Genes"
-            deg_indexed = self._prepare_gene_index(degDF)
-            logfc_data = pd.DataFrame(index=deg_indexed.index)
+            feature_label = "MMGs" if "MMG" in deg_df.columns else "Genes"
+            deg_indexed = self._prepare_gene_index(deg_df)
+            logfc_cols_dict = {}
 
             for combination in combinations:
                 col_name = f"logFC({combination})"
+                if col_name not in deg_indexed.columns and f"log2FoldChange({combination})" in deg_indexed.columns:
+                    col_name = f"log2FoldChange({combination})"
                 if col_name in deg_indexed.columns:
-                    logfc_data[combination] = pd.to_numeric(deg_indexed[col_name], errors="coerce")
+                    logfc_cols_dict[combination] = np.asarray(
+                        pd.to_numeric(deg_indexed[col_name], errors="coerce"), dtype=float
+                    )
                 elif self.logger:
                     self.logger.warning(f"Column {col_name} not found.")
 
-            if logfc_data.empty:
+            if not logfc_cols_dict or len(deg_indexed) == 0:
                 if self.logger:
                     self.logger.warning("No genes found for heatmap.")
                 return
 
-            logfc_data = logfc_data.dropna(how="all")
-            if logfc_data.empty:
+            logfc_data = pd.DataFrame(logfc_cols_dict, index=deg_indexed.index)
+            finite_mask = np.isfinite(logfc_data.to_numpy(dtype=float))
+            has_any_finite = finite_mask.any(axis=1)
+            if not np.any(has_any_finite):
                 if self.logger:
                     self.logger.warning("No finite values found for heatmap.")
                 return
 
-            gene_scores = logfc_data.abs().max(axis=1).sort_values(ascending=False)
-            heatmap_data = logfc_data.loc[gene_scores.head(max(1, int(num))).index]
-            valid_combinations = heatmap_data.columns.tolist()
+            logfc_data = logfc_data.iloc[np.flatnonzero(has_any_finite)].copy()
+            clean_arr = np.where(np.isfinite(logfc_data.to_numpy(dtype=float)), logfc_data.to_numpy(dtype=float), 0.0)
+            gene_scores = np.abs(clean_arr).max(axis=1)
+            top_indices = np.argsort(-gene_scores, kind="mergesort")[: max(1, int(num))]
+            top_arr = clean_arr[top_indices]
+            top_index = logfc_data.index[top_indices]
+            valid_combinations = [str(c) for c in logfc_data.columns.tolist()]
 
-            if zscore is None and scale:
-                row_std = heatmap_data.std(axis=1).replace(0, np.nan)
-                heatmap_data = heatmap_data.sub(heatmap_data.mean(axis=1), axis=0).div(row_std, axis=0).fillna(0)
+            use_row_zscore = bool(zscore is None and scale and top_arr.shape[1] >= 2)
+            if use_row_zscore:
+                row_mean = top_arr.mean(axis=1, keepdims=True)
+                row_std = top_arr.std(axis=1, ddof=1, keepdims=True)
+                safe_std = np.where(row_std > 1e-12, row_std, 1.0)
+                top_arr = np.where(row_std > 1e-12, (top_arr - row_mean) / safe_std, 0.0)
+
+            heatmap_data = pd.DataFrame(top_arr, index=top_index, columns=valid_combinations)
 
             if heatmap_data.empty or heatmap_data.shape[0] < 2:
                 if self.logger:
                     self.logger.warning("Not enough genes for heatmap clustering.")
                 return
 
-            if np.nanmax(np.abs(heatmap_data.to_numpy(dtype=float))) == 0:
+            if float(np.nanmax(np.abs(top_arr))) == 0.0:
                 if self.logger:
                     self.logger.warning("Heatmap values are all zero; skipping DEG heatmap.")
                 return
 
             longest_label = max((len(str(c)) for c in valid_combinations), default=8)
-            fig_width = min(30, max(12, len(valid_combinations) * 0.65 + longest_label * 0.08))
-            fig_height = min(22, max(8, heatmap_data.shape[0] * 0.18 + 3))
-            figdim = (fig_width, fig_height)
+            fig_width = float(min(30.0, max(12.0, len(valid_combinations) * 0.65 + longest_label * 0.08)))
+            fig_height = float(min(22.0, max(8.0, heatmap_data.shape[0] * 0.18 + 3.0)))
+            plot_figsize: Tuple[float, float] = (fig_width, fig_height)
             cmap = color_map if color_map != "tab20" else "vlag"
-            row_cluster = rowclus and heatmap_data.shape[0] > 1
-            col_cluster = colclus and heatmap_data.shape[1] > 1
+            row_cluster = bool(rowclus and heatmap_data.shape[0] > 1)
+            col_cluster = bool(colclus and heatmap_data.shape[1] > 1)
+            effective_zscore = None if (zscore == 0 and heatmap_data.shape[1] < 2) else zscore
+            cbar_label = "Z-scored logFC" if (use_row_zscore or effective_zscore is not None) else "logFC"
 
             if row_cluster or col_cluster:
                 grid = sns.clustermap(
                     heatmap_data, row_cluster=row_cluster, col_cluster=col_cluster, cmap=cmap, annot=annot,
-                    cbar=scale, z_score=zscore, xticklabels=xlabel, yticklabels=ylabel, figsize=figdim,
+                    cbar=scale, z_score=effective_zscore, xticklabels=xlabel, yticklabels=ylabel, figsize=plot_figsize,
                     linewidths=0.5, linecolor="white", center=0, dendrogram_ratio=(0.15, 0.08),
-                    cbar_kws={"label": "Z-scored logFC" if scale else "logFC"},
+                    cbar_kws={"label": cbar_label},
                 )
-                grid.ax_heatmap.set_xlabel("Comparisons")
-                grid.ax_heatmap.set_ylabel(feature_label)
-                grid.ax_heatmap.tick_params(axis="x", labelrotation=60, labelsize=8)
-                for label in grid.ax_heatmap.get_xticklabels():
-                    label.set_ha("right")
-                grid.ax_heatmap.tick_params(axis="y", labelsize=7)
-                grid.fig.suptitle(f"Top Differentially Expressed {feature_label} (n={len(heatmap_data)})", y=1.02)
-                grid.savefig(output_file_clustered, dpi=300, bbox_inches="tight")
-                grid.savefig(os.path.splitext(output_file_clustered)[0] + ".pdf", bbox_inches="tight")
-                plt.close(grid.fig)
+                try:
+                    grid.ax_heatmap.set_xlabel("Comparisons")
+                    grid.ax_heatmap.set_ylabel(feature_label)
+                    grid.ax_heatmap.tick_params(axis="x", labelrotation=60, labelsize=8)
+                    for label in grid.ax_heatmap.get_xticklabels():
+                        label.set_horizontalalignment("right")
+                    grid.ax_heatmap.tick_params(axis="y", labelsize=7)
+                    grid.fig.suptitle(f"Top Differentially Expressed {feature_label} (n={len(heatmap_data)})", y=1.02)
+                    grid.savefig(output_file_clustered, dpi=300, bbox_inches="tight")
+                    grid.savefig(os.path.splitext(output_file_clustered)[0] + ".pdf", bbox_inches="tight")
+                finally:
+                    plt.close(grid.fig)
                 if self.logger:
                     self.logger.info(f"Heatmap saved to {output_file_clustered}")
             else:
-                fig, ax = plt.subplots(figsize=figdim, dpi=300)
+                fig, ax = plt.subplots(figsize=plot_figsize, dpi=300)
                 sns.heatmap(
                     heatmap_data, cmap=cmap, annot=annot, cbar=scale, linewidths=0.5, linecolor="white",
-                    center=0, cbar_kws={"label": "Z-scored logFC" if scale else "logFC"}, ax=ax,
+                    center=0, cbar_kws={"label": cbar_label}, ax=ax,
                 )
                 ax.set_xlabel("Comparisons")
                 ax.set_ylabel(feature_label)
                 ax.tick_params(axis="x", labelrotation=60, labelsize=8)
                 for label in ax.get_xticklabels():
-                    label.set_ha("right")
+                    label.set_horizontalalignment("right")
                 ax.tick_params(axis="y", labelsize=7)
                 ax.set_title(f"Top Differentially Expressed {feature_label} (n={len(heatmap_data)})", pad=16)
                 self._save_figure(fig, output_file_normal)
+                fig = None
                 if self.logger:
                     self.logger.info(f"Heatmap saved to {output_file_normal}")
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"Error generating heatmap: {exc}")
 
@@ -480,18 +565,23 @@ class DEGPlotsMixin:
         pvalue_column = f"pvalue({comp})"
         if deg_df is None or pvalue_column not in deg_df.columns:
             return None
-        values = pd.to_numeric(deg_df[pvalue_column], errors="coerce").dropna()
-        values = values[(values >= 0) & (values <= 1)]
-        if values.empty:
+        numeric_vals = np.asarray(pd.to_numeric(deg_df[pvalue_column], errors="coerce"), dtype=float)
+        valid_vals = numeric_vals[np.isfinite(numeric_vals) & (numeric_vals >= 0.0) & (numeric_vals <= 1.0)]
+        if valid_vals.size == 0:
             return None
         self._apply_publication_style()
         fig, ax = plt.subplots(figsize=(5.4, 3.8), dpi=300)
-        ax.hist(values, bins=np.linspace(0, 1, 21), color="#0072B2", edgecolor="white")
-        ax.set_xlabel("Raw p-value")
-        ax.set_ylabel("Number of features")
-        ax.set_title(str(comp), pad=10)
-        self._style_axis(ax)
-        self._save_figure(fig, output_file)
+        try:
+            bins_list = np.linspace(0.0, 1.0, 21).tolist()
+            ax.hist(valid_vals, bins=bins_list, color="#0072B2", edgecolor="white")
+            ax.set_xlabel("Raw p-value")
+            ax.set_ylabel("Number of features")
+            ax.set_title(str(comp), pad=10)
+            self._style_axis(ax)
+            self._save_figure(fig, output_file)
+        except Exception:
+            plt.close(fig)
+            raise
         return output_file
 
 

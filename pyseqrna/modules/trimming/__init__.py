@@ -21,7 +21,7 @@ Usage:
 :Version: 1.0.0
 """
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 from .base import ReadTrimmer
 from .trim_galore import TrimGaloreTrimmer
 from .trimmomatic import TrimmomaticTrimmer
@@ -58,7 +58,7 @@ def get_default_trimmer() -> str:
 
 def create_trimmer(
     trimmer_name: str,
-    sample_dict: Dict[str, List[str]],
+    sample_dict: Mapping[str, Any],
     out_dir: str,
     param_dir: Optional[str] = None,
     paired: bool = False,
@@ -66,10 +66,10 @@ def create_trimmer(
     dryrun: bool = False,
     job_id: Optional[str] = None,
     cpu_threads: Optional[int] = None,
-    logger=None,
-    dry_run_manager=None,
+    logger: Optional[Any] = None,
+    dry_run_manager: Optional[Any] = None,
     slurm_config: Optional[Dict[str, str]] = None,
-    **kwargs,
+    **kwargs: Any,
 ) -> ReadTrimmer:
     """
     Factory function to create trimmer instances.

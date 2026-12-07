@@ -22,18 +22,22 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import pandas as pd
 
 
-def normalize_group_key(key: Union[Tuple[str, ...], str], delimiter: str = ";") -> Tuple[str, ...]:
+def normalize_group_key(key: Union[Tuple[str, ...], List[str], str], delimiter: str = ";") -> Tuple[str, ...]:
     """Normalize a group tuple or delimiter-joined string into a canonical sorted ``Tuple[str, ...]``."""
-    if isinstance(key, tuple):
-        return tuple(sorted(str(g) for g in key if g))
-    text = str(key)
-    if delimiter in text:
+    if isinstance(key, (tuple, list)):
+        return tuple(sorted({str(g).strip() for g in key if g is not None and str(g).strip()}))
+    text = str(key).strip()
+    if not text:
+        return ()
+    if delimiter and delimiter in text:
         parts = text.split(delimiter)
     elif "|" in text:
         parts = text.split("|")
-    else:
+    elif delimiter == "-" and "-" in text:
         parts = text.split("-")
-    return tuple(sorted(p.strip() for p in parts if p.strip()))
+    else:
+        parts = [text]
+    return tuple(sorted({p.strip() for p in parts if p.strip()}))
 
 
 def format_group_key(group: Tuple[str, ...], delimiter: str = ";") -> str:
@@ -91,13 +95,22 @@ def collapse_mmg_subgroups(
     parent_map: Dict[Tuple[str, ...], Tuple[str, ...]] = {g: g for g in all_groups}
     for group in all_groups:
         g_len = len(group)
-        postings = [gene_to_parents.get(gene) for gene in group]
-        if any(not p for p in postings):
+        if g_len == 0:
             continue
-        postings_sorted = sorted(postings, key=len)  # type: ignore[arg-type]
-        candidates = set(postings_sorted[0])  # type: ignore[arg-type]
+        postings: List[Set[Tuple[str, ...]]] = []
+        missing_gene = False
+        for gene in group:
+            gene_parents = gene_to_parents.get(gene)
+            if not gene_parents:
+                missing_gene = True
+                break
+            postings.append(gene_parents)
+        if missing_gene or not postings:
+            continue
+        postings_sorted = sorted(postings, key=len)
+        candidates = set(postings_sorted[0])
         for next_posting in postings_sorted[1:]:
-            candidates &= next_posting  # type: ignore[operator]
+            candidates &= next_posting
             if not candidates:
                 break
         strict_supersets = [cand for cand in candidates if len(cand) > g_len]
@@ -139,25 +152,33 @@ def filter_mmg_by_sample_support(
     logger: Optional[Any] = None,
 ) -> pd.DataFrame:
     """Filter MMG DataFrame by ``min_count`` and ``percent_sample`` and assign ``MMG_1..MMG_N`` IDs."""
-    if mmg_df.empty:
-        return mmg_df
+    if mmg_df.empty or "Gene" not in mmg_df.columns:
+        return mmg_df.copy()
 
-    sample_cols = [col for col in mmg_df.columns if col not in ("MMG", "Gene")]
-    has_multi = mmg_df["Gene"].astype(str).apply(lambda val: (delimiter in val) or ("|" in val) or ("-" in val))
-    filtered_df = mmg_df[has_multi].copy()
+    sample_cols = [col for col in mmg_df.columns if col not in ("MMG", "Gene", "Total_Counts", "Samples_Detected")]
+    has_multi = pd.Series(
+        [len(normalize_group_key(val, delimiter=delimiter)) > 1 for val in mmg_df["Gene"].astype(str)],
+        index=mmg_df.index,
+        dtype=bool,
+    )
+    filtered_df: pd.DataFrame = pd.DataFrame(mmg_df.loc[has_multi]).copy()
 
     if sample_cols and not filtered_df.empty:
         required_samples = len(sample_cols) * percent_sample
-        above_threshold = (filtered_df[sample_cols] >= min_count).sum(axis=1)
-        filtered_df = filtered_df[above_threshold >= required_samples].copy()
+        sample_block = pd.DataFrame(filtered_df[sample_cols])
+        above_threshold = (sample_block >= min_count).sum(axis=1)
+        filtered_df = pd.DataFrame(filtered_df.loc[above_threshold >= required_samples]).copy()
         if not filtered_df.empty:
-            filtered_df["Total_Counts"] = filtered_df[sample_cols].sum(axis=1).astype(int)
-            filtered_df["Samples_Detected"] = (filtered_df[sample_cols] > 0).sum(axis=1).astype(int)
+            sample_block_kept = pd.DataFrame(filtered_df[sample_cols])
+            filtered_df["Total_Counts"] = sample_block_kept.sum(axis=1).astype(int)
+            filtered_df["Samples_Detected"] = (sample_block_kept > 0).sum(axis=1).astype(int)
             filtered_df = filtered_df.sort_values(
-                ["Total_Counts", "Samples_Detected", "Gene"],
+                by=["Total_Counts", "Samples_Detected", "Gene"],
                 ascending=[False, False, True],
             )
 
+    if "MMG" in filtered_df.columns:
+        filtered_df = filtered_df.drop(columns=["MMG"])
     filtered_df.insert(0, "MMG", [f"MMG_{i + 1}" for i in range(len(filtered_df))])
     filtered_df = filtered_df.drop(columns=["Total_Counts", "Samples_Detected"], errors="ignore")
     if logger is not None:

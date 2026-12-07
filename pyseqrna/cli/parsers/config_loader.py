@@ -165,7 +165,7 @@ def coerce_action_value(
         coerced = parse_bool_string(value, key=key, section=section, config_path=config_path)
         return validate_action_choice(coerced, action, key, section, config_path)
 
-    if action.type is not None:
+    if callable(action.type):
         try:
             coerced = action.type(value)
         except Exception as exc:
@@ -252,7 +252,7 @@ class ConfigLoaderMixin:
             coerced = self._parse_bool(value, key=key, section=section, config_path=config_path)
             return self._validate_config_choice(coerced, action, key, section, config_path)
 
-        if action.type is not None:
+        if callable(action.type):
             try:
                 coerced = action.type(value)
             except Exception as exc:

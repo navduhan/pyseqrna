@@ -42,7 +42,7 @@ References:
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional, overload
 
 import numpy as np
 import pandas as pd
@@ -78,6 +78,40 @@ def _ensure_norm_and_disp(
     else:
         disp = estimate_dispersions(dataset, blind_design, norm, method="fixed_bcv", bcv=0.2)
     return norm, disp
+
+
+@overload
+def vst(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    as_dataframe: Literal[True] = ...,
+) -> pd.DataFrame:
+    ...
+
+
+@overload
+def vst(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    *,
+    as_dataframe: Literal[False],
+) -> np.ndarray:
+    ...
+
+
+@overload
+def vst(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    as_dataframe: bool = ...,
+) -> pd.DataFrame | np.ndarray:
+    ...
 
 
 def vst(
@@ -138,9 +172,19 @@ def vst(
                 return df
             return mat
 
-    a0 = float(disp.trend_params.get("a0") or disp.common_dispersion or np.nanmedian(disp.dispersions) or 0.05)
+    cand_a0 = [
+        disp.trend_params.get("a0"),
+        disp.common_dispersion,
+        float(np.nanmedian(disp.dispersions)) if np.any(np.isfinite(disp.dispersions)) else None,
+    ]
+    a0 = next(
+        (float(val) for val in cand_a0 if val is not None and np.isfinite(float(val)) and float(val) > 0.0),
+        0.05,
+    )
     a0 = max(a0, 1e-5)
-    a1 = max(float(disp.trend_params.get("a1", 0.0)), 0.0)
+    raw_a1 = disp.trend_params.get("a1", 0.0)
+    a1_val = float(raw_a1) if raw_a1 is not None else 0.0
+    a1 = a1_val if (np.isfinite(a1_val) and a1_val > 0.0) else 0.0
     b = inv_s_bar + a1
 
     numer = b + 2.0 * a0 * q + 2.0 * np.sqrt(a0 * q * (b + a0 * q))
@@ -151,6 +195,46 @@ def vst(
         df.index.name = "Gene"
         return df
     return mat
+
+
+@overload
+def rlog(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    as_dataframe: Literal[True] = ...,
+    max_iter: int = ...,
+    tol: float = ...,
+) -> pd.DataFrame:
+    ...
+
+
+@overload
+def rlog(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    *,
+    as_dataframe: Literal[False],
+    max_iter: int = ...,
+    tol: float = ...,
+) -> np.ndarray:
+    ...
+
+
+@overload
+def rlog(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    dispersion: Optional[DispersionResult] = ...,
+    blind: bool = ...,
+    as_dataframe: bool = ...,
+    max_iter: int = ...,
+    tol: float = ...,
+) -> pd.DataFrame | np.ndarray:
+    ...
 
 
 def rlog(
@@ -245,6 +329,40 @@ def rlog(
         df.index.name = "Gene"
         return df
     return rlog_mat
+
+
+@overload
+def moderated_log_cpm(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    norm_method: str = ...,
+    prior_count: float = ...,
+    as_dataframe: Literal[True] = ...,
+) -> pd.DataFrame:
+    ...
+
+
+@overload
+def moderated_log_cpm(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    norm_method: str = ...,
+    prior_count: float = ...,
+    *,
+    as_dataframe: Literal[False],
+) -> np.ndarray:
+    ...
+
+
+@overload
+def moderated_log_cpm(
+    dataset: DiffExpDataset,
+    normalization: Optional[NormalizationResult] = ...,
+    norm_method: str = ...,
+    prior_count: float = ...,
+    as_dataframe: bool = ...,
+) -> pd.DataFrame | np.ndarray:
+    ...
 
 
 def moderated_log_cpm(

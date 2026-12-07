@@ -140,7 +140,9 @@ class InputProcessor:
                 sample_labels[sample_id] = sample_name
 
                 if use_paired:
-                    if not file2_col or pd.isna(row[file2_col]) or str(row[file2_col]).strip() == "":
+                    raw_f2 = row[file2_col] if file2_col else None
+                    is_missing_f2 = raw_f2 is None or bool(pd.isna(raw_f2).all() if isinstance(raw_f2, pd.Series) else pd.isna(raw_f2))
+                    if is_missing_f2 or str(raw_f2).strip() == "":
                         raise ValueError(f"Missing File2 entry for paired-end sample: {sample_id}")
                     paired_path = os.path.join(samples_dir, str(row[file2_col]).strip())
                     samples[sample_id] = [
@@ -191,3 +193,6 @@ class InputProcessor:
         targets = pd.DataFrame({"condition": sample_types}, index=sample_names)
         self.logger.debug(f"Created targets DataFrame with {len(sample_names)} samples")
         return targets
+
+
+__author__ = "Naveen Duhan"

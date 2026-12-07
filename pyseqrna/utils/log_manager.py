@@ -48,7 +48,11 @@ except Exception:
 
 
 class LogManager:
+    """Centralized console and file logging manager for PySeqRNA sessions."""
+
     class ColoredFormatter(logging.Formatter):
+        """ANSI color-highlighting log formatter with HTML/control-character sanitization."""
+
         COLORS = {
             "DEBUG": "\033[94m",  # Blue
             "INFO": "\033[96m",  # Cyan
@@ -60,6 +64,7 @@ class LogManager:
         }
 
         def format(self, record):
+            """Format a LogRecord with level colors, sanitization, and highlighted file paths."""
             # Color the log level
             color = self.COLORS.get(record.levelname, self.COLORS["RESET"])
             reset = self.COLORS["RESET"]
@@ -76,6 +81,7 @@ class LogManager:
 
             # Add color to detected file paths (only around the matched path)
             def _color_path(match):
+                """Wrap a regex-matched file path in green ANSI escape codes."""
                 path_text = match.group(0)
                 return f"{self.COLORS['PATH']}{path_text}{reset}"
 
@@ -295,6 +301,7 @@ class LogManager:
         log_file_path : str
             Path to the log file where the banner should be written
         """
+        banner = ""
         if mode == "start":
             banner = (
                 "\n"
@@ -364,16 +371,28 @@ class LogManager:
 
     # Wrapper methods for logging with variable arguments
     def debug(self, message, *args, **kwargs):
+        """Log a DEBUG-level message via the underlying logger."""
         self.logger.debug(message, *args, **kwargs)
 
     def info(self, message, *args, **kwargs):
+        """Log an INFO-level message via the underlying logger."""
         self.logger.info(message, *args, **kwargs)
 
     def warning(self, message, *args, **kwargs):
+        """Log a WARNING-level message via the underlying logger."""
         self.logger.warning(message, *args, **kwargs)
 
     def error(self, message, *args, **kwargs):
+        """Log an ERROR-level message via the underlying logger."""
         self.logger.error(message, *args, **kwargs)
 
+    def exception(self, message, *args, **kwargs):
+        """Log an ERROR-level message with traceback info via the underlying logger."""
+        self.logger.exception(message, *args, **kwargs)
+
     def critical(self, message, *args, **kwargs):
+        """Log a CRITICAL-level message via the underlying logger."""
         self.logger.critical(message, *args, **kwargs)
+
+
+__author__ = "Naveen Duhan"

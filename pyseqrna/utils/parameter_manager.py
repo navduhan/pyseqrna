@@ -148,7 +148,7 @@ class ParameterManager:
         # Resolve the path and prevent path traversal by ensuring the file is
         # located within this package's directory.
         real_path = os.path.realpath(param_file)
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if not os.path.exists(real_path) or not (real_path == base_dir or real_path.startswith(base_dir + os.sep)):
             self.logger.error(f"Parameter file not found or outside allowed directory: {param_file}")
             return None
@@ -184,3 +184,6 @@ class ParameterManager:
         except Exception as e:
             self.logger.error(f"Error saving parameter file: {e}")
             return False
+
+
+__author__ = "Naveen Duhan"

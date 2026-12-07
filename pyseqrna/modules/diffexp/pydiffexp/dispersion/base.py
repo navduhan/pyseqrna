@@ -119,7 +119,7 @@ def fit_parametric_trend(
     dispersions: np.ndarray,
     max_iter: int = 15,
     tol: float = 1e-6,
-) -> Tuple[Callable[[np.ndarray], np.ndarray], Dict[str, float]]:
+) -> Tuple[Callable[[np.ndarray], np.ndarray], Dict[str, Any]]:
     """Fit parametric Gamma-family dispersion trend $\\alpha(\\mu) = a_0 + a_1 / \\mu$ via IRLS.
 
     Iteratively fits an identity-link Gamma GLM (`Var(y) = mu^2`, so IRLS weights are $1 / \\hat{\\alpha}^2$)

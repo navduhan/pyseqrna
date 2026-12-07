@@ -36,14 +36,19 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from collections import defaultdict
 import os
 import re
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
+import numpy as np
+import pandas as pd
 
 from ...utils.file_manager import FileManager
 from ...utils.log_manager import LogManager
@@ -125,9 +130,10 @@ class BaseNormalizer(ABC):
             self.out_dir.mkdir(parents=True, exist_ok=True)
 
         # Initialize data containers
-        self.count_data = None
-        self.gene_lengths = None
-        self.normalized_data = None
+        self.count_data: Optional[pd.DataFrame] = None
+        self.gene_lengths: Optional[pd.DataFrame] = None
+        self.normalized_data: Optional[np.ndarray] = None
+        self.last_output_file: Optional[str] = None
 
         # Validate inputs
         self._validate_inputs()
@@ -167,7 +173,12 @@ class BaseNormalizer(ABC):
         length_based_normalizers = ["rpkm", "tpm", "fpkm"]
         return self.normalizer_name in length_based_normalizers
 
-    def _record_internal_operation(self, operation_type: str, details: str, method: str = None) -> None:
+    def _record_internal_operation(
+        self,
+        operation_type: str,
+        details: str,
+        method: Optional[str] = None,
+    ) -> None:
         """
         Record internal operations for execution reporting.
 
@@ -219,8 +230,12 @@ class BaseNormalizer(ABC):
                     f"Loading count matrix from: {self.count_matrix_file}",
                 )
 
-                # Determine file format and load accordingly
-                file_ext = os.path.splitext(self.count_matrix_file)[1].lower()
+                # Determine file format and load accordingly (handling optional .gz suffix)
+                path_obj = Path(self.count_matrix_file)
+                suffixes = [s.lower() for s in path_obj.suffixes]
+                if suffixes and suffixes[-1] == ".gz":
+                    suffixes = suffixes[:-1]
+                file_ext = suffixes[-1] if suffixes else os.path.splitext(self.count_matrix_file)[1].lower()
 
                 if file_ext in [".xlsx", ".xls"]:
                     df = pd.read_excel(self.count_matrix_file)
@@ -234,6 +249,8 @@ class BaseNormalizer(ABC):
             # Validate gene column exists
             if self.gene_column not in df.columns:
                 raise NormalizationError(f"Gene column '{self.gene_column}' not found in count matrix")
+
+            df = self._sanitize_count_dataframe(df)
 
             # Store original data
             self.count_data = df.copy()
@@ -250,6 +267,163 @@ class BaseNormalizer(ABC):
         except Exception as e:
             raise NormalizationError(f"Failed to load count matrix: {str(e)}")
 
+    def _sanitize_count_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Validate and normalize a raw count matrix DataFrame.
+
+        Strips common GFF3 ``gene:``/``gene-`` prefixes from the gene column, checks for
+        empty or duplicate gene identifiers, and validates sample columns.
+        """
+        if df.empty:
+            raise NormalizationError("Count matrix DataFrame is empty")
+        if self.gene_column not in df.columns:
+            raise NormalizationError(f"Gene column '{self.gene_column}' not found in count matrix")
+
+        sample_cols = [col for col in df.columns if col != self.gene_column]
+        if not sample_cols:
+            raise NormalizationError("Count matrix contains no sample count columns")
+
+        cleaned = df.copy()
+        gene_series = cleaned[self.gene_column]
+        if bool(gene_series.isna().any()):
+            raise NormalizationError("Count matrix contains missing (NaN) gene identifiers")
+
+        normalized_genes = pd.Series(
+            [self._clean_gene_alias(str(val)) for val in gene_series.tolist()],
+            index=cleaned.index,
+            dtype=str,
+        )
+        if bool((normalized_genes == "").any()):
+            raise NormalizationError("Count matrix contains empty gene identifiers")
+
+        dup_mask = normalized_genes.duplicated()
+        if bool(dup_mask.any()):
+            dup_ids = pd.unique(normalized_genes[dup_mask])[:10].tolist()
+            raise NormalizationError(
+                f"Duplicate gene identifiers found in count matrix after cleaning 'gene:' prefixes: {dup_ids}"
+            )
+
+        cleaned[self.gene_column] = normalized_genes
+        return cleaned
+
+    def _prepare_counts_matrix(
+        self,
+        count_df: Optional[pd.DataFrame] = None,
+        check_zero_library: bool = True,
+    ) -> Tuple[pd.Series, pd.DataFrame, np.ndarray]:
+        """
+        Load or sanitize the count DataFrame and return ``(gene_names, indexed_df, counts_array)``.
+        """
+        if count_df is None:
+            df = self.load_count_matrix()
+        else:
+            df = self._sanitize_count_dataframe(count_df)
+            self.count_data = df.copy()
+
+        gene_names = pd.Series(df[self.gene_column].astype(str), index=df.index)
+        indexed_df = df.set_index(self.gene_column)
+        try:
+            counts = indexed_df.to_numpy(dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise NormalizationError(f"Count matrix contains non-numeric values: {exc}") from exc
+
+        if counts.ndim != 2 or counts.shape[0] == 0 or counts.shape[1] == 0:
+            raise NormalizationError("Count matrix must have at least one gene and one sample")
+        if not np.all(np.isfinite(counts)):
+            raise NormalizationError("Count matrix contains NaN or infinite values")
+        if np.any(counts < 0):
+            raise NormalizationError(f"{self.normalizer_name.upper()} normalization requires non-negative counts")
+
+        if check_zero_library:
+            lib_sizes = counts.sum(axis=0)
+            if np.any(lib_sizes <= 0):
+                zero_samples = [str(col) for col, total in zip(indexed_df.columns, lib_sizes) if total <= 0]
+                raise NormalizationError(f"Samples with zero total counts found: {zero_samples}")
+
+        return gene_names, indexed_df, counts
+
+    def _align_counts_and_lengths(
+        self,
+        count_df_indexed: pd.DataFrame,
+        gene_lengths: Optional[pd.DataFrame] = None,
+    ) -> Tuple[pd.Index, pd.DataFrame, np.ndarray, np.ndarray]:
+        """
+        Align indexed count matrix rows with positive finite gene lengths.
+
+        Handles ``gene:``/``gene-`` prefix variations, warns on missing genes, rejects
+        zero or negative gene lengths, and verifies post-intersection library sizes.
+        """
+        lengths_df = gene_lengths if gene_lengths is not None else self._extract_gene_lengths()
+        if lengths_df is None or lengths_df.empty:
+            raise NormalizationError("Gene lengths DataFrame is empty")
+
+        work_lengths = lengths_df.copy()
+        if "Length" not in work_lengths.columns:
+            raise NormalizationError("Gene lengths DataFrame must contain a 'Length' column")
+
+        if self.gene_column in work_lengths.columns and isinstance(work_lengths.index, pd.RangeIndex):
+            work_lengths = work_lengths.set_index(self.gene_column)
+        elif "Gene" in work_lengths.columns and isinstance(work_lengths.index, pd.RangeIndex):
+            work_lengths = work_lengths.set_index("Gene")
+
+        length_lookup: Dict[str, float] = {}
+        ambiguous: set[str] = set()
+        invalid_lengths: List[str] = []
+
+        for raw_gid, raw_len in zip(work_lengths.index.tolist(), work_lengths["Length"].tolist()):
+            try:
+                len_val = float(raw_len)
+            except (TypeError, ValueError):
+                invalid_lengths.append(str(raw_gid))
+                continue
+            if not np.isfinite(len_val) or len_val <= 0:
+                invalid_lengths.append(str(raw_gid))
+                continue
+
+            raw_key = str(raw_gid).strip()
+            clean_key = self._clean_gene_alias(raw_key)
+            for key in (raw_key, clean_key):
+                if not key:
+                    continue
+                if key in length_lookup and length_lookup[key] != len_val:
+                    ambiguous.add(key)
+                else:
+                    length_lookup[key] = len_val
+
+        for key in ambiguous:
+            length_lookup.pop(key, None)
+
+        invalid_set = {self._clean_gene_alias(g) for g in invalid_lengths} | set(invalid_lengths)
+        bad_requested = [str(g) for g in count_df_indexed.index if str(g) in invalid_set and str(g) not in length_lookup]
+        if bad_requested:
+            raise NormalizationError(
+                f"Zero, negative, or non-finite gene lengths found for genes: {bad_requested[:10]}"
+            )
+
+        matched_list = [str(g) for g in count_df_indexed.index if str(g) in length_lookup]
+        if not matched_list:
+            raise NormalizationError("No matching genes found between count matrix and annotation file")
+
+        unmatched_count = len(count_df_indexed) - len(matched_list)
+        if unmatched_count > 0:
+            self.logger.warning(
+                "%d of %d genes in count matrix were not found in annotation and were excluded",
+                unmatched_count,
+                len(count_df_indexed),
+            )
+
+        matched_index = pd.Index(matched_list, name=count_df_indexed.index.name)
+        matched_counts_df = count_df_indexed.loc[matched_index]
+        counts = matched_counts_df.to_numpy(dtype=float)
+        lengths = np.array([length_lookup[g] for g in matched_list], dtype=float)
+
+        lib_sizes = counts.sum(axis=0)
+        if np.any(lib_sizes <= 0):
+            zero_samples = [str(col) for col, total in zip(matched_counts_df.columns, lib_sizes) if total <= 0]
+            raise NormalizationError(f"Samples with zero total counts across annotated genes found: {zero_samples}")
+
+        return matched_index, matched_counts_df, counts, lengths
+
     def _extract_gene_lengths(self) -> pd.DataFrame:
         """
         Extract gene lengths from annotation file.
@@ -261,22 +435,31 @@ class BaseNormalizer(ABC):
             NormalizationError: If gene length extraction fails
         """
         try:
-            self.logger.info(f"Extracting gene lengths from: {self.annotation_file}")
+            if not self.annotation_file:
+                raise NormalizationError("Annotation file is required for gene length extraction")
+
+            annotation_path = self.annotation_file
+            self.logger.info(f"Extracting gene lengths from: {annotation_path}")
 
             # Record this operation for the execution report
             self._record_internal_operation(
                 "annotation_parsing",
-                f"Extracting gene lengths from: {self.annotation_file}",
+                f"Extracting gene lengths from: {annotation_path}",
             )
 
             # Read annotation file
             gtf = pd.read_csv(
-                self.annotation_file,
+                annotation_path,
                 sep="\t",
                 header=None,
                 comment="#",
                 low_memory=False,
             )
+            if gtf.shape[1] < 9:
+                raise NormalizationError(
+                    f"Annotation file must have at least 9 GTF/GFF columns, found {gtf.shape[1]}"
+                )
+            gtf = gtf.iloc[:, :9].copy()
             gtf.columns = [
                 "seqname",
                 "source",
@@ -288,36 +471,83 @@ class BaseNormalizer(ABC):
                 "frame",
                 "attributes",
             ]
-            annotation_format = self._annotation_format(self.annotation_file)
+            gtf["start"] = pd.to_numeric(gtf["start"], errors="coerce")
+            gtf["end"] = pd.to_numeric(gtf["end"], errors="coerce")
+            gtf = gtf.dropna(subset=["start", "end", "attributes"]).copy()
+
+            annotation_format = self._annotation_format(annotation_path)
             self.logger.info(f"Detected annotation format for gene lengths: {annotation_format.upper()}")
 
-            # Filter for gene features
-            gtf = gtf[gtf["feature"] == "gene"]
+            gene_length_map: Dict[str, int] = {}
+            ambiguous_aliases: set[str] = set()
 
-            # Calculate gene lengths
-            gtf["Length"] = gtf["end"] - gtf["start"] + 1
+            gene_features = gtf[gtf["feature"] == "gene"].copy()
+            if not gene_features.empty:
+                gene_features["Length"] = (
+                    gene_features["end"].astype(int) - gene_features["start"].astype(int) + 1
+                )
+                invalid_count = int((gene_features["Length"] <= 0).sum())
+                if invalid_count > 0:
+                    self.logger.warning(
+                        "Skipping %d annotation gene records with non-positive coordinates",
+                        invalid_count,
+                    )
+                    gene_features = gene_features[gene_features["Length"] > 0].copy()
 
-            # Keep stable gene identifiers only. GFF3 uses ID= and GTF uses
-            # gene_id; display-name aliases such as Name= are intentionally not
-            # used as primary identifiers.
-            gene_length_map = {}
-            ambiguous_aliases = set()
-            for _, row in gtf.iterrows():
-                attrs = self._parse_annotation_attributes(str(row["attributes"]))
-                aliases = self._gene_aliases_from_attributes(attrs, annotation_format)
-                for alias in aliases:
-                    if not alias:
+                for _, row in gene_features.iterrows():
+                    attrs = self._parse_annotation_attributes(str(row["attributes"]))
+                    aliases = self._gene_aliases_from_attributes(attrs, annotation_format)
+                    row_len = int(row["Length"])
+                    for alias in aliases:
+                        if not alias:
+                            continue
+                        if alias in gene_length_map and gene_length_map[alias] != row_len:
+                            ambiguous_aliases.add(alias)
+                            continue
+                        gene_length_map[alias] = row_len
+            else:
+                # Fallback for exon-only GTF/GFF files (e.g. StringTie / UCSC GTF without 'gene' rows)
+                exon_features = gtf[gtf["feature"] == "exon"].copy()
+                intervals_by_alias: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
+                for _, row in exon_features.iterrows():
+                    start_i = int(row["start"])
+                    end_i = int(row["end"])
+                    if end_i < start_i:
                         continue
-                    if alias in gene_length_map and gene_length_map[alias] != row["Length"]:
-                        ambiguous_aliases.add(alias)
-                        continue
-                    gene_length_map[alias] = row["Length"]
+                    attrs = self._parse_annotation_attributes(str(row["attributes"]))
+                    aliases = self._gene_aliases_from_attributes(attrs, annotation_format)
+                    if not aliases and "Parent" in attrs:
+                        parent_clean = self._clean_gene_alias(attrs["Parent"].split(",")[0])
+                        if parent_clean:
+                            aliases = [parent_clean]
+                    seq_str = str(row["seqname"])
+                    for alias in aliases:
+                        if alias:
+                            intervals_by_alias[alias].append((seq_str, start_i, end_i))
+
+                for alias, intervals in intervals_by_alias.items():
+                    by_chr: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
+                    for seq_str, s_pos, e_pos in intervals:
+                        by_chr[seq_str].append((s_pos, e_pos))
+                    total_bp = 0
+                    for chr_ivs in by_chr.values():
+                        chr_ivs.sort()
+                        cur_s, cur_e = chr_ivs[0]
+                        for nxt_s, nxt_e in chr_ivs[1:]:
+                            if nxt_s <= cur_e + 1:
+                                cur_e = max(cur_e, nxt_e)
+                            else:
+                                total_bp += cur_e - cur_s + 1
+                                cur_s, cur_e = nxt_s, nxt_e
+                        total_bp += cur_e - cur_s + 1
+                    if total_bp > 0:
+                        gene_length_map[alias] = total_bp
 
             for alias in ambiguous_aliases:
                 gene_length_map.pop(alias, None)
 
             if not gene_length_map:
-                raise NormalizationError("No gene identifiers found in annotation attributes")
+                raise NormalizationError("No valid positive-length gene identifiers found in annotation attributes")
 
             gene_lengths = pd.DataFrame([{"Gene": gene, "Length": length} for gene, length in gene_length_map.items()])
             gene_lengths = gene_lengths.set_index("Gene")
@@ -429,7 +659,7 @@ class BaseNormalizer(ABC):
         sample_names: List[str],
         figsize: Tuple[int, int] = (20, 10),
         save_plot: bool = True,
-    ) -> Tuple[plt.Figure, plt.Axes]:
+    ) -> Tuple[Optional[Figure], Optional[Axes]]:
         """
         Create boxplot comparing raw and normalized counts.
 
@@ -444,9 +674,11 @@ class BaseNormalizer(ABC):
             Tuple of figure and axes objects
         """
         try:
-            # Prepare data for plotting
-            log_raw = [np.log(raw_data[:, i] + 1) for i in range(raw_data.shape[1])]
-            log_normalized = [np.log(normalized_data[:, i] + 1) for i in range(normalized_data.shape[1])]
+            # Prepare data for plotting (clip at 0 to guard log1p against tiny floating-point negatives)
+            log_raw = [np.log1p(np.maximum(raw_data[:, i], 0.0)) for i in range(raw_data.shape[1])]
+            log_normalized = [
+                np.log1p(np.maximum(normalized_data[:, i], 0.0)) for i in range(normalized_data.shape[1])
+            ]
 
             # Create plot data
             plot_data = log_raw + log_normalized
@@ -464,11 +696,11 @@ class BaseNormalizer(ABC):
             }
 
             # Plot boxplots
-            positions = range(1, len(plot_data) + 1)
+            positions = list(range(1, len(plot_data) + 1))
             bp = ax.boxplot(plot_data, positions=positions, patch_artist=True)
 
             # Color boxes
-            for i, (patch, count_type) in enumerate(zip(bp["boxes"], count_types)):
+            for patch, count_type in zip(bp["boxes"], count_types):
                 patch.set_facecolor(type_colors[count_type])
                 patch.set_alpha(0.7)
 
@@ -476,11 +708,12 @@ class BaseNormalizer(ABC):
             ax.set_xlabel("Sample Name")
             ax.set_ylabel("Log Counts")
             ax.set_title(f"Raw vs {self.normalizer_name.upper()} Normalized Counts")
+            ax.set_xticks(positions)
             ax.set_xticklabels(labels, rotation=90)
 
             # Add legend
-            handles = [plt.Rectangle((0, 0), 1, 1, facecolor=color, alpha=0.7) for color in type_colors.values()]
-            ax.legend(handles, type_colors.keys())
+            handles = [Rectangle((0, 0), 1, 1, facecolor=color, alpha=0.7) for color in type_colors.values()]
+            ax.legend(handles, list(type_colors.keys()))
 
             plt.tight_layout()
 
@@ -501,8 +734,8 @@ class BaseNormalizer(ABC):
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Perform count normalization.
@@ -536,10 +769,12 @@ class BaseNormalizer(ABC):
 
         if self.dryrun:
             self.logger.info(f"DRYRUN: Would save normalized counts to: {output_file}")
+            self.last_output_file = str(output_file)
             return str(output_file)
 
         try:
             normalized_df.to_excel(output_file, index=False)
+            self.last_output_file = str(output_file)
             self.logger.info(f"Normalized counts saved to: {output_file}")
             return str(output_file)
 
@@ -560,18 +795,31 @@ class BaseNormalizer(ABC):
         try:
             # Get numeric columns (exclude gene column)
             numeric_cols = [col for col in normalized_df.columns if col != self.gene_column]
-            numeric_data = normalized_df[numeric_cols]
+            arr = normalized_df.loc[:, numeric_cols].to_numpy(dtype=float)
+
+            if arr.size == 0:
+                return {
+                    "method": self.normalizer_name.upper(),
+                    "total_genes": len(normalized_df),
+                    "total_samples": len(numeric_cols),
+                    "mean_counts_per_gene": 0.0,
+                    "median_counts_per_gene": 0.0,
+                    "mean_counts_per_sample": 0.0,
+                    "median_counts_per_sample": 0.0,
+                    "genes_with_zero_counts": 0,
+                    "samples_with_zero_counts": 0,
+                }
 
             stats = {
                 "method": self.normalizer_name.upper(),
                 "total_genes": len(normalized_df),
                 "total_samples": len(numeric_cols),
-                "mean_counts_per_gene": numeric_data.mean(axis=1).mean(),
-                "median_counts_per_gene": numeric_data.median(axis=1).median(),
-                "mean_counts_per_sample": numeric_data.mean().mean(),
-                "median_counts_per_sample": numeric_data.median().median(),
-                "genes_with_zero_counts": (numeric_data == 0).all(axis=1).sum(),
-                "samples_with_zero_counts": (numeric_data == 0).all(axis=0).sum(),
+                "mean_counts_per_gene": float(np.nanmean(np.nanmean(arr, axis=1))),
+                "median_counts_per_gene": float(np.nanmedian(np.nanmedian(arr, axis=1))),
+                "mean_counts_per_sample": float(np.nanmean(np.nanmean(arr, axis=0))),
+                "median_counts_per_sample": float(np.nanmedian(np.nanmedian(arr, axis=0))),
+                "genes_with_zero_counts": int(np.all(arr == 0, axis=1).sum()),
+                "samples_with_zero_counts": int(np.all(arr == 0, axis=0).sum()),
             }
 
             return stats
@@ -633,6 +881,8 @@ class BaseNormalizer(ABC):
             self.logger.info(f"Starting {self.normalizer_name} normalization")
 
             # Create log file for normalization
+            log_file: Optional[Path] = None
+            self.last_output_file = None
             if not self.dryrun:
                 log_file = self.out_dir / f"{self.normalizer_name}_normalization.log"
                 self._create_normalization_log(log_file)
@@ -641,7 +891,7 @@ class BaseNormalizer(ABC):
             count_df = self.load_count_matrix()
 
             # Extract gene lengths if required (only once)
-            gene_lengths = None
+            gene_lengths: Optional[pd.DataFrame] = None
             if self._requires_gene_lengths():
                 if self.dryrun:
                     gene_lengths = self._build_dryrun_gene_lengths(count_df)
@@ -660,11 +910,12 @@ class BaseNormalizer(ABC):
             stats = self.get_summary_statistics(normalized_df)
 
             # Update log file with completion status
-            if not self.dryrun:
+            if not self.dryrun and log_file is not None:
+                saved_path = (self.last_output_file or self.save_results(normalized_df)) if save_results else "N/A"
                 result_data = {
                     "total_genes": stats.get("total_genes", 0),
                     "total_samples": stats.get("total_samples", 0),
-                    "output_file": self.save_results(normalized_df) if save_results else "N/A",
+                    "output_file": saved_path,
                     "plots_created": plot,
                     "mean_value": stats.get("mean_counts_per_sample", 0),
                 }
@@ -679,3 +930,6 @@ class BaseNormalizer(ABC):
         except Exception as e:
             self.logger.error(f"{self.normalizer_name} normalization failed: {str(e)}")
             raise NormalizationError(f"{self.normalizer_name} normalization failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

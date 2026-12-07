@@ -47,7 +47,7 @@ import numpy as np
 import pandas as pd
 
 from .base import BaseDiffExp, DifferentialExpressionError
-from .pydiffexp import DiffExpDataset, DiffExpModel
+from .pydiffexp import DiffExpDataset, DiffExpModel, build_design_matrix
 
 
 class PyDiffExpWrapper(BaseDiffExp):
@@ -76,7 +76,10 @@ class PyDiffExpWrapper(BaseDiffExp):
         if (
             isinstance(count_matrix_file, pd.DataFrame)
             and gene_column not in count_matrix_file.columns
-            and count_matrix_file.index.name is not None
+            and (
+                count_matrix_file.index.name is not None
+                or not isinstance(count_matrix_file.index, pd.RangeIndex)
+            )
         ):
             count_matrix_file = count_matrix_file.reset_index()
             count_matrix_file.columns = [gene_column] + list(count_matrix_file.columns[1:])
@@ -121,6 +124,7 @@ class PyDiffExpWrapper(BaseDiffExp):
             "diffexp_independent_filtering", kwargs.get("independent_filtering")
         )
         self.diffexp_lfc_threshold: Optional[float] = kwargs.get("diffexp_lfc_threshold", kwargs.get("lfc_threshold"))
+        self.diffexp_bcv: float = float(kwargs.get("diffexp_bcv", kwargs.get("bcv", 0.4)))
         self.tool_name = "pydiffexp"
 
         self.logger.info(
@@ -150,22 +154,22 @@ class PyDiffExpWrapper(BaseDiffExp):
             sample_column=sample_col,
         )
 
-        # Detect unreplicated experimental design and switch to fixed_bcv gracefully
+        # Detect unreplicated experimental design via design residual degrees of freedom
         eff_disp = self.diffexp_dispersion
         eff_test = self.diffexp_test
-        if "condition" in ds.sample_metadata.columns:
-            vc = ds.sample_metadata["condition"].astype(str).value_counts()
-            if len(vc) >= ds.n_samples and eff_disp != "fixed_bcv":
-                self.logger.warning(
-                    "No biological replicates detected (%d samples across %d conditions); "
-                    "switching dispersion from '%s' to 'fixed_bcv' (bcv=0.4).",
-                    ds.n_samples,
-                    len(vc),
-                    eff_disp,
-                )
-                eff_disp = "fixed_bcv"
-                if eff_test == "qlf":
-                    eff_test = "lrt"
+        design_spec = build_design_matrix(ds.sample_metadata, formula=self.design_formula)
+        if design_spec.df_residual < 1 and eff_disp != "fixed_bcv":
+            self.logger.warning(
+                "No biological replicate residual degrees of freedom (%d samples, %d design parameters); "
+                "switching dispersion from '%s' to 'fixed_bcv' (bcv=%.2f).",
+                ds.n_samples,
+                design_spec.n_params,
+                eff_disp,
+                self.diffexp_bcv,
+            )
+            eff_disp = "fixed_bcv"
+            if eff_test == "qlf":
+                eff_test = "lrt"
 
         # Choose sensible base preset matching test/dispersion defaults unless user passed explicit preset
         if self.diffexp_preset:
@@ -184,6 +188,10 @@ class PyDiffExpWrapper(BaseDiffExp):
                 if self.diffexp_lfc_threshold is not None
                 else float(self.log2fc_threshold)
             )
+
+        disp_kwargs: Dict[str, Any] = {}
+        if eff_disp == "fixed_bcv":
+            disp_kwargs["bcv"] = float(self.diffexp_bcv)
 
         filter_expr_flag = bool(self.diffexp_filter_by_expr) if self.diffexp_filter_by_expr is not None else False
         indep_filt_flag = (
@@ -204,6 +212,7 @@ class PyDiffExpWrapper(BaseDiffExp):
             filter_expr=filter_expr_flag,
             keep_filtered_genes_as_na=True,
             alpha=float(self.fdr_threshold),
+            dispersion_kwargs=disp_kwargs,
             test_kwargs=test_kwargs,
         )
         return model.fit()
@@ -220,9 +229,6 @@ class PyDiffExpWrapper(BaseDiffExp):
             df["unshrunk_logFC"] = res.log2_fc
         if res.s_value is not None:
             df["svalue"] = res.s_value
-
-        if self.add_gene_names and self.species:
-            df = self.add_gene_annotations(df)
         return df
 
     def analyze_differential_expression(
@@ -237,26 +243,35 @@ class PyDiffExpWrapper(BaseDiffExp):
             if sample_df is not None:
                 self.sample_data = sample_df
 
+            if self.count_data is None or self.sample_data is None:
+                raise DifferentialExpressionError("Count matrix and sample metadata must be loaded")
+
             self._validate_inputs()
+            active_counts = self.count_data
+            active_samples = self.sample_data
 
             processed_results: Dict[str, pd.DataFrame] = {}
             citation_model: Optional[DiffExpModel] = None
 
             if self.subset:
-                sample_col = self._resolve_sample_column(self.sample_data)
+                sample_col = self._resolve_sample_column(active_samples)
+                valid_conditions = active_samples["condition"].astype(str).unique().tolist()
                 for comparison in self.comparisons:
                     self.logger.info("Fitting subset PyDiffExp model for comparison: %s", comparison)
                     try:
-                        parts = [p.strip() for p in comparison.split("-", 1)]
-                        if len(parts) != 2:
-                            raise DifferentialExpressionError(f"Expected 'GroupA-GroupB' comparison, got '{comparison}'")
-                        cond_mask = self.sample_data["condition"].astype(str).isin(parts)
-                        sub_samples = self.sample_data.loc[cond_mask].copy()
+                        c1, c2 = self.parse_comparison_groups(comparison, valid_conditions)
+                        cond_mask = active_samples["condition"].astype(str).isin([c1, c2])
+                        sub_samples = pd.DataFrame(active_samples.loc[cond_mask]).copy()
+                        present_conds = set(sub_samples["condition"].astype(str))
+                        if c1 not in present_conds or c2 not in present_conds:
+                            raise DifferentialExpressionError(
+                                f"Both conditions ('{c1}', '{c2}') must be present in sample metadata"
+                            )
                         if sample_col:
                             keep_sids = sub_samples[sample_col].astype(str).tolist()
                         else:
                             keep_sids = [str(idx) for idx in sub_samples.index]
-                        sub_counts = self.count_data[[self.gene_column] + keep_sids].copy()
+                        sub_counts = pd.DataFrame(active_counts.loc[:, [self.gene_column] + keep_sids]).copy()
 
                         sub_model = self._build_and_fit_model(sub_counts, sub_samples)
                         citation_model = citation_model or sub_model
@@ -265,7 +280,7 @@ class PyDiffExpWrapper(BaseDiffExp):
                         self.logger.warning("Failed subset comparison '%s': %s", comparison, exc)
                         processed_results[comparison] = self._empty_comparison_df()
             else:
-                joint_model = self._build_and_fit_model(self.count_data, self.sample_data)
+                joint_model = self._build_and_fit_model(active_counts, active_samples)
                 citation_model = joint_model
                 for comparison in self.comparisons:
                     self.logger.info("Extracting PyDiffExp contrast: %s", comparison)
@@ -290,7 +305,6 @@ class PyDiffExpWrapper(BaseDiffExp):
                     self.logger.debug("Could not write PyDiffExp citation files: %s", exc)
 
             if processed_results:
-                first_comp = next(iter(processed_results))
                 metric_candidates = [
                     "baseMean",
                     "logCPM",
@@ -302,37 +316,39 @@ class PyDiffExpWrapper(BaseDiffExp):
                     "FDR",
                     "svalue",
                 ]
-                result_columns = [c for c in metric_candidates if c in processed_results[first_comp].columns]
-                combined_results = processed_results[first_comp][result_columns].copy()
-                combined_results.columns = [f"{col}({first_comp})" for col in combined_results.columns]
+                comp_keys = [k for k in processed_results if k != "combined_results"]
+                first_comp = comp_keys[0]
+                base_genes_df = pd.DataFrame(
+                    {self.gene_column: processed_results[first_comp][self.gene_column].astype(str).to_numpy()}
+                )
+                if self.add_gene_names and self.gene_annotator is not None:
+                    base_genes_df = self.add_gene_annotations(base_genes_df)
 
-                for comparison in list(processed_results.keys())[1:]:
-                    if comparison == "combined_results":
-                        continue
-                    comp_cols = [c for c in result_columns if c in processed_results[comparison].columns]
-                    comp_df = processed_results[comparison][comp_cols].copy()
-                    comp_df.columns = [f"{col}({comparison})" for col in comp_df.columns]
-                    combined_results = pd.concat([combined_results, comp_df], axis=1)
+                meta_cols = [c for c in base_genes_df.columns if c != self.gene_column]
+                if meta_cols:
+                    for c_key in comp_keys:
+                        c_df = processed_results[c_key].copy()
+                        for pos, mcol in enumerate(meta_cols, start=1):
+                            if mcol not in c_df.columns:
+                                c_df.insert(pos, mcol, base_genes_df[mcol].to_numpy())
+                        processed_results[c_key] = c_df
 
-                meta_insert_cols = [
-                    c
-                    for c in (
-                        self.gene_column,
-                        "Name",
-                        "Description",
-                        "Biotype",
-                        "Locus",
-                        "Exon_Length_bp",
-                        "Isoform_Count",
-                        "Entrez_ID",
-                        "UniProt_SwissProt",
-                    )
-                    if c in processed_results[first_comp].columns
-                ]
-                for pos, mcol in enumerate(meta_insert_cols):
-                    combined_results.insert(pos, mcol, processed_results[first_comp][mcol])
+                blocks: List[pd.DataFrame] = [base_genes_df.reset_index(drop=True)]
+                for comparison in comp_keys:
+                    comp_cols = [c for c in metric_candidates if c in processed_results[comparison].columns]
+                    comp_df = pd.DataFrame(processed_results[comparison].loc[:, comp_cols]).copy().reset_index(drop=True)
+                    comp_df.columns = [f"{col}({comparison})" for col in comp_cols]
+                    blocks.append(comp_df)
 
+                combined_results = pd.concat(blocks, axis=1)
                 processed_results["combined_results"] = combined_results
+            else:
+                empty_combined = pd.DataFrame(
+                    {self.gene_column: active_counts[self.gene_column].astype(str).to_numpy()}
+                )
+                if self.add_gene_names and self.gene_annotator is not None:
+                    empty_combined = self.add_gene_annotations(empty_combined)
+                processed_results["combined_results"] = empty_combined
 
             self.logger.info("PyDiffExp analysis completed for %d comparison(s)", len(self.comparisons))
             return processed_results
@@ -343,9 +359,14 @@ class PyDiffExpWrapper(BaseDiffExp):
 
     def _empty_comparison_df(self) -> pd.DataFrame:
         """Return an all-NaN fallback DataFrame matching the input gene index."""
+        gene_vals = (
+            self.count_data[self.gene_column].astype(str).to_numpy()
+            if self.count_data is not None
+            else np.array([], dtype=str)
+        )
         return pd.DataFrame(
             {
-                self.gene_column: self.count_data[self.gene_column].astype(str).values,
+                self.gene_column: gene_vals,
                 "baseMean": np.nan,
                 "logCPM": np.nan,
                 "logFC": np.nan,
@@ -357,10 +378,11 @@ class PyDiffExpWrapper(BaseDiffExp):
         )
 
     def save_results(self, results: Dict[str, pd.DataFrame], output_file: Optional[str] = None) -> str:
-        """Save differential expression tables using ``BaseDiffExp.save_results``."""
-        if output_file is None:
-            output_file = f"pydiffexp_results_{self.species or 'analysis'}"
-        return super().save_results(results, output_file)
+        """Save differential expression result tables to a multi-sheet Excel workbook."""
+        filename = output_file or f"pydiffexp_results_{self.species or 'analysis'}.xlsx"
+        if not filename.lower().endswith((".xlsx", ".xls")):
+            filename = f"{filename}.xlsx"
+        return self.save_excel_with_sheets(results, filename)
 
 
 __author__ = "Naveen Duhan"

@@ -111,7 +111,7 @@ class SupportedSpecies:
             table.append([desc.strip(), code, info.division, info.kegg_code or "-", info.taxid or "-"])
         print("\nSupported Organisms:")
         try:
-            from tabulate import tabulate
+            from tabulate import tabulate  # type: ignore[import-untyped]
 
             print(
                 tabulate(
@@ -879,6 +879,7 @@ def _extract_binomial_name(description: str) -> str:
 
 
 def _default_species_cache_file(cache_dir: Optional[str] = None) -> Path:
+    """Resolve and create the writable local JSON cache path for KEGG organism metadata."""
     if cache_dir:
         base = Path(cache_dir)
     else:
@@ -1026,3 +1027,6 @@ def resolve_species_info(
         kegg_code=final_kegg,
         taxid=final_taxid,
     )
+
+
+__author__ = "Naveen Duhan"

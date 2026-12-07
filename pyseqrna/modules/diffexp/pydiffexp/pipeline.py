@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Union, overload
 
 import numpy as np
 import pandas as pd
@@ -237,13 +237,15 @@ class DiffExpModel:
         if self.use_filter_expr:
             primary_fac = next(iter(self.design_spec_.factor_levels.keys()), None)
             grp = (
-                self.raw_dataset.sample_metadata[primary_fac].astype(str).to_numpy()
+                self.raw_dataset.sample_metadata[primary_fac].astype(str).tolist()
                 if primary_fac and primary_fac in self.raw_dataset.sample_metadata.columns
                 else None
             )
             mask = filter_by_expr(self.raw_dataset.counts, group=grp, lib_sizes=self.raw_dataset.library_sizes)
             if not np.any(mask):
                 mask = np.sum(self.raw_dataset.counts, axis=0) > 0
+            if not np.any(mask):
+                mask = np.ones(self.raw_dataset.n_genes, dtype=bool)
             self.expressed_mask_ = mask
             self.active_dataset_ = self.raw_dataset.subset_genes(mask)
         else:
@@ -305,14 +307,19 @@ class DiffExpModel:
 
         n_total = self.raw_dataset.n_genes
         idx = np.flatnonzero(self.expressed_mask_)
+        assert self.normalization_result_ is not None
 
-        def _pad_float(vec: Optional[np.ndarray], fill: float = np.nan) -> Optional[np.ndarray]:
-            """Pad a subset float vector to full `n_total` length."""
-            if vec is None:
-                return None
+        def _pad_req(vec: np.ndarray, fill: float = np.nan) -> np.ndarray:
+            """Pad a required subset float vector to full `n_total` length."""
             out = np.full(n_total, fill, dtype=np.float64)
             out[idx] = vec
             return out
+
+        def _pad_opt(vec: Optional[np.ndarray], fill: float = np.nan) -> Optional[np.ndarray]:
+            """Pad an optional subset float vector to full `n_total` length."""
+            if vec is None:
+                return None
+            return _pad_req(vec, fill=fill)
 
         # Compute raw normalized baseMean/AveLogCPM for excluded low-count genes using fitted sample size factors
         raw_sf = self.normalization_result_.size_factors
@@ -331,20 +338,18 @@ class DiffExpModel:
             gene_names=self.raw_dataset.gene_names,
             base_mean=bmean_all,
             ave_log_cpm=ave_all,
-            log2_fc=_pad_float(sub_res.log2_fc, fill=0.0),
-            lfc_se=_pad_float(sub_res.lfc_se),
-            stat=_pad_float(sub_res.stat),
+            log2_fc=_pad_req(sub_res.log2_fc, fill=0.0),
+            lfc_se=_pad_req(sub_res.lfc_se),
+            stat=_pad_req(sub_res.stat),
             stat_name=sub_res.stat_name,
-            p_value=_pad_float(sub_res.p_value),
-            padj=_pad_float(sub_res.padj),
+            p_value=_pad_req(sub_res.p_value),
+            padj=_pad_req(sub_res.padj),
             cooks_outlier=cooks_all,
             df_test=sub_res.df_test,
-            df_denom=_pad_float(sub_res.df_denom),
-            shrunk_log2_fc=_pad_float(sub_res.shrunk_log2_fc, fill=0.0)
-            if sub_res.shrunk_log2_fc is not None
-            else None,
-            shrunk_lfc_se=_pad_float(sub_res.shrunk_lfc_se),
-            s_value=_pad_float(sub_res.s_value),
+            df_denom=_pad_opt(sub_res.df_denom),
+            shrunk_log2_fc=_pad_opt(sub_res.shrunk_log2_fc, fill=0.0),
+            shrunk_lfc_se=_pad_opt(sub_res.shrunk_lfc_se),
+            s_value=_pad_opt(sub_res.s_value),
         )
 
     def default_contrasts(self) -> List[str]:
@@ -520,11 +525,28 @@ class DiffExpModel:
         for item in contrast_list:
             res = self.results(contrast=item, **kwargs)
             df = res.to_dataframe(use_shrunk_lfc=use_shrunk_lfc, legacy_columns=legacy_columns)
-            metric_cols = [c for c in df.columns if c != "Gene"]
-            renamed = {c: f"{c}({res.contrast_name})" for c in metric_cols}
-            combined = pd.concat([combined, df[metric_cols].rename(columns=renamed)], axis=1)
+            metric_cols = [str(c) for c in df.columns if str(c) != "Gene"]
+            sub_df = pd.DataFrame(df.loc[:, metric_cols]).copy()
+            sub_df.columns = [f"{c}({res.contrast_name})" for c in metric_cols]
+            combined = pd.concat([combined, sub_df], axis=1)
 
         return combined
+
+    @overload
+    def vst(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
+        ...
+
+    @overload
+    def vst(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def vst(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def vst(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
+        ...
 
     def vst(self, blind: bool = True, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute variance-stabilized log2 expression values on the raw dataset.
@@ -540,6 +562,22 @@ class DiffExpModel:
         disp = self.dispersion_result_ if (self.fitted and not self.use_filter_expr) else None
         return vst(self.raw_dataset, normalization=norm, dispersion=disp, blind=blind, as_dataframe=as_dataframe)
 
+    @overload
+    def rlog(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
+        ...
+
+    @overload
+    def rlog(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def rlog(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def rlog(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
+        ...
+
     def rlog(self, blind: bool = True, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute Empirical Bayes regularized log2 expression values on the raw dataset.
 
@@ -553,6 +591,22 @@ class DiffExpModel:
         norm = self.normalization_result_ if (self.fitted and not self.use_filter_expr) else None
         disp = self.dispersion_result_ if (self.fitted and not self.use_filter_expr) else None
         return rlog(self.raw_dataset, normalization=norm, dispersion=disp, blind=blind, as_dataframe=as_dataframe)
+
+    @overload
+    def log_cpm(self, prior_count: float = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
+        ...
+
+    @overload
+    def log_cpm(self, prior_count: float = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def log_cpm(self, prior_count: float, as_dataframe: Literal[False]) -> np.ndarray:
+        ...
+
+    @overload
+    def log_cpm(self, prior_count: float = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
+        ...
 
     def log_cpm(self, prior_count: float = 2.0, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute library-scaled moderated log2-CPM values on the raw dataset.

@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Report Generation Command
 
@@ -67,3 +70,6 @@ def run_report_subcommand(args, pyseqrna_logger) -> int:
         pyseqrna_logger.info(f"Report saved ({fmt}): {output}")
     pyseqrna_logger.info("Standalone report completed successfully")
     return 0
+
+
+__author__ = "Naveen Duhan"

@@ -31,19 +31,78 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-from typing import Dict
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from ...modules.alignment import get_available_aligners
 from ...modules.quality import get_available_quality_tools
 from ...modules.quantification import get_available_quantifiers
 from ...modules.transcript_assembly import get_available_transcript_assemblers
 from ...modules.trimming import get_available_trimmers
+from ...utils.file_manager import Colors
+
+if TYPE_CHECKING:
+    from ...utils import LogManager
+    from ..pipeline import _RawLoggerAdapter
+
+
+def _colored_output(text: str, color: str = "white") -> str:
+    """Format terminal prompt text using ANSI color codes from ``Colors``."""
+    color_map = {
+        "red": Colors.RED,
+        "green": Colors.GREEN,
+        "yellow": Colors.YELLOW,
+        "blue": Colors.BLUE,
+        "magenta": Colors.MAGENTA,
+        "cyan": Colors.CYAN,
+        "white": Colors.WHITE,
+    }
+    ansi = color_map.get(color.lower(), Colors.WHITE)
+    return f"{ansi}{text}{Colors.END}"
 
 
 class ValidationHelpersMixin:
     """
     Mixin providing initialization validation, stage output checks, and paired-end detection.
     """
+
+    fdr_threshold: float
+    pvalue_threshold: float
+    go_pvalue_threshold: float
+    kegg_pvalue_threshold: float
+    go_fdr_threshold: float
+    kegg_fdr_threshold: float
+    enrichment_direction: str
+    go_simplify: Optional[float]
+    min_geneset_size: int
+    max_geneset_size: int
+    threads: int
+    memory: int
+    local_jobs: int
+    slurm_array_max_parallel: int
+    slurm_cpus_per_task: int
+    slurm_memory_per_task: int
+    slurm_wait_timeout_hours: float
+    resume_policy: str
+    alignment_stats_source: str
+    transcript_assembler: str
+    quantification_annotation: str
+    downstream_count_source: str
+    enable_transcript_assembly: bool
+    stringtie_merge: bool
+    volcano_label_top_n: int
+    upset_min_intersection: int
+    upset_max_intersections: int
+    quality_tool: str
+    trimming_tool: str
+    alignment_tool: str
+    quant_method: str
+    slurm: bool
+    dryrun: bool
+    force_paired: bool
+    force_single_end: bool
+    sample_dict: Dict[str, List[str]]
+    _paired_end_cache: Optional[bool]
+    logger: Union[LogManager, _RawLoggerAdapter]
 
     def _validate_init_params(self) -> None:
         """Validate critical initialization parameters before running the pipeline."""
@@ -106,6 +165,15 @@ class ValidationHelpersMixin:
         if int(self.upset_max_intersections) < 1:
             raise ValueError("upset_max_intersections must be >= 1")
 
+        if getattr(self, "force_paired", False) and getattr(self, "force_single_end", False):
+            raise ValueError("Cannot specify both force_paired and force_single_end")
+        min_gs = int(getattr(self, "min_geneset_size", 5))
+        max_gs = int(getattr(self, "max_geneset_size", 500))
+        if min_gs < 1:
+            raise ValueError(f"min_geneset_size must be >= 1, got {min_gs}")
+        if max_gs < min_gs:
+            raise ValueError(f"max_geneset_size ({max_gs}) must be >= min_geneset_size ({min_gs})")
+
         quality_tools = get_available_quality_tools()
         if str(self.quality_tool).lower() not in quality_tools:
             raise ValueError(f"Unknown quality_tool: {self.quality_tool!r}. Available: {', '.join(quality_tools)}")
@@ -124,7 +192,7 @@ class ValidationHelpersMixin:
         """Return ``True`` when running interactively on a local TTY outside SLURM."""
         return (not self.slurm) and sys.stdin.isatty()
 
-    def _validate_stage_files(self, stage_name: str, metadata: dict) -> bool:
+    def _validate_stage_files(self, stage_name: str, metadata: Dict[str, Any]) -> bool:
         """
         Validate checkpoint-recorded stage output files including existence and size tolerance.
 
@@ -183,7 +251,7 @@ class ValidationHelpersMixin:
 
         return all_valid
 
-    def validate_stage_results(self, stage_name: str, results: Dict) -> bool:
+    def validate_stage_results(self, stage_name: str, results: Dict[str, Any]) -> bool:
         """
         Verify that all file and directory paths in a stage ``results`` dictionary exist on disk.
 
@@ -204,18 +272,18 @@ class ValidationHelpersMixin:
         for sample_name, result_path in results.items():
             if isinstance(result_path, (list, tuple)):
                 for path in result_path:
-                    if not Path(path).exists():
+                    if not isinstance(path, (str, Path)) or not str(path).strip() or not Path(path).exists():
                         self.logger.warning(f"Missing result file for {stage_name} {sample_name}: {path}")
                         all_valid = False
             elif isinstance(result_path, dict):
                 for file_type, path in result_path.items():
                     if file_type in metadata_keys:
                         continue
-                    if isinstance(path, str) and not Path(path).exists():
+                    if isinstance(path, (str, Path)) and (not str(path).strip() or not Path(path).exists()):
                         self.logger.warning(f"Missing {file_type} file for {stage_name} {sample_name}: {path}")
                         all_valid = False
-            elif isinstance(result_path, str):
-                if not Path(result_path).exists():
+            elif isinstance(result_path, (str, Path)):
+                if not str(result_path).strip() or not Path(result_path).exists():
                     self.logger.warning(f"Missing result for {stage_name} {sample_name}: {result_path}")
                     all_valid = False
 
@@ -323,124 +391,76 @@ class ValidationHelpersMixin:
 
     def _confirm_paired_end_with_user(self) -> bool:
         """Prompt user interactively to confirm paired-end versus single-end execution."""
-        try:
-            from ...utils.file_manager import colored_output
+        print(_colored_output("\nPAIRED-END DATA DETECTED", "yellow"))
+        print(_colored_output("Your data appears to contain paired-end reads (R1/R2 files).", "white"))
+        print(_colored_output("How would you like to proceed?\n", "white"))
+        print(_colored_output("Options:", "cyan"))
+        print(_colored_output("  [P] Paired-end mode (recommended) - Use both R1 and R2 files", "white"))
+        print(_colored_output("  [S] Single-end mode - Use only R1 files", "white"))
+        print(_colored_output("  [A] Abort - Exit to review data", "white"))
 
-            print(colored_output("\nPAIRED-END DATA DETECTED", "yellow"))
-            print(colored_output("Your data appears to contain paired-end reads (R1/R2 files).", "white"))
-            print(colored_output("How would you like to proceed?\n", "white"))
-            print(colored_output("Options:", "cyan"))
-            print(colored_output("  [P] Paired-end mode (recommended) - Use both R1 and R2 files", "white"))
-            print(colored_output("  [S] Single-end mode - Use only R1 files", "white"))
-            print(colored_output("  [A] Abort - Exit to review data", "white"))
-
-            while True:
-                try:
-                    choice = input(colored_output("\nYour choice [P/S/A]: ", "green")).strip().upper()
-                    if choice in {"P", "PAIRED", "PAIRED-END"}:
-                        self.logger.info("User confirmed paired-end mode")
-                        return True
-                    if choice in {"S", "SINGLE", "SINGLE-END"}:
-                        self.logger.info("User selected single-end mode for paired data")
-                        return False
-                    if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
-                        self.logger.info("User chose to abort for data review")
-                        raise ValueError("Pipeline aborted by user for data review")
-                    print(colored_output("Invalid choice. Please enter P, S, or A.", "red"))
-                except KeyboardInterrupt as exc:
-                    print(colored_output("\n\nPipeline interrupted by user.", "red"))
-                    raise ValueError("Pipeline interrupted by user") from exc
-        except ImportError:
-            print("\nPAIRED-END DATA DETECTED")
-            print("Your data appears to contain paired-end reads (R1/R2 files).")
-            while True:
-                try:
-                    choice = input("Use paired-end mode? [Y/n]: ").strip().lower()
-                    if choice in {"", "y", "yes"}:
-                        return True
-                    if choice in {"n", "no"}:
-                        return False
-                    print("Please enter Y or N.")
-                except KeyboardInterrupt as exc:
-                    raise ValueError("Pipeline interrupted by user") from exc
+        while True:
+            try:
+                choice = input(_colored_output("\nYour choice [P/S/A]: ", "green")).strip().upper()
+                if choice in {"P", "PAIRED", "PAIRED-END"}:
+                    self.logger.info("User confirmed paired-end mode")
+                    return True
+                if choice in {"S", "SINGLE", "SINGLE-END"}:
+                    self.logger.info("User selected single-end mode for paired data")
+                    return False
+                if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
+                    self.logger.info("User chose to abort for data review")
+                    raise ValueError("Pipeline aborted by user for data review")
+                print(_colored_output("Invalid choice. Please enter P, S, or A.", "red"))
+            except (KeyboardInterrupt, EOFError) as exc:
+                print(_colored_output("\n\nPipeline interrupted by user.", "red"))
+                raise ValueError("Pipeline interrupted by user") from exc
 
     def _confirm_forced_paired_with_single_data(self) -> bool:
         """Prompt user interactively when ``--paired`` was specified on apparent single-end data."""
-        try:
-            from ...utils.file_manager import colored_output
+        print(_colored_output("\nWARNING: DATA TYPE MISMATCH", "red"))
+        print(_colored_output("You specified --paired but your data appears to be single-end.", "white"))
+        print(_colored_output("This might cause errors during processing.\n", "white"))
+        print(_colored_output("Options:", "cyan"))
+        print(_colored_output("  [C] Continue with paired-end mode (may cause errors)", "white"))
+        print(_colored_output("  [A] Abort - Exit to review data and remove --paired flag", "white"))
 
-            print(colored_output("\nWARNING: DATA TYPE MISMATCH", "red"))
-            print(colored_output("You specified --paired but your data appears to be single-end.", "white"))
-            print(colored_output("This might cause errors during processing.\n", "white"))
-            print(colored_output("Options:", "cyan"))
-            print(colored_output("  [C] Continue with paired-end mode (may cause errors)", "white"))
-            print(colored_output("  [A] Abort - Exit to review data and remove --paired flag", "white"))
-
-            while True:
-                try:
-                    choice = input(colored_output("\nYour choice [C/A]: ", "green")).strip().upper()
-                    if choice in {"C", "CONTINUE"}:
-                        self.logger.warning("User chose to continue with --paired despite single-end data")
-                        return True
-                    if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
-                        self.logger.info("User chose to abort due to data type mismatch")
-                        raise ValueError("Pipeline aborted due to --paired flag with single-end data")
-                    print(colored_output("Invalid choice. Please enter C or A.", "red"))
-                except KeyboardInterrupt as exc:
-                    print(colored_output("\n\nPipeline interrupted by user.", "red"))
-                    raise ValueError("Pipeline interrupted by user") from exc
-        except ImportError:
-            print("\nWARNING: DATA TYPE MISMATCH")
-            print("You specified --paired but your data appears to be single-end.")
-            while True:
-                try:
-                    choice = input("Continue with paired-end mode anyway? [y/N]: ").strip().lower()
-                    if choice in {"y", "yes"}:
-                        return True
-                    if choice in {"", "n", "no"}:
-                        raise ValueError("Pipeline aborted due to data type mismatch")
-                    print("Please enter Y or N.")
-                except KeyboardInterrupt as exc:
-                    raise ValueError("Pipeline interrupted by user") from exc
+        while True:
+            try:
+                choice = input(_colored_output("\nYour choice [C/A]: ", "green")).strip().upper()
+                if choice in {"C", "CONTINUE"}:
+                    self.logger.warning("User chose to continue with --paired despite single-end data")
+                    return True
+                if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
+                    self.logger.info("User chose to abort due to data type mismatch")
+                    raise ValueError("Pipeline aborted due to --paired flag with single-end data")
+                print(_colored_output("Invalid choice. Please enter C or A.", "red"))
+            except (KeyboardInterrupt, EOFError) as exc:
+                print(_colored_output("\n\nPipeline interrupted by user.", "red"))
+                raise ValueError("Pipeline interrupted by user") from exc
 
     def _confirm_forced_single_with_paired_data(self) -> bool:
         """Prompt user interactively when ``--single-end`` was specified on apparent paired-end data."""
-        try:
-            from ...utils.file_manager import colored_output
+        print(_colored_output("\nWARNING: DATA TYPE MISMATCH", "yellow"))
+        print(_colored_output("You specified --single-end but your data appears to be paired-end.", "white"))
+        print(_colored_output("You might be missing out on better analysis with paired-end mode.\n", "white"))
+        print(_colored_output("Options:", "cyan"))
+        print(_colored_output("  [C] Continue with single-end mode (only use R1 files)", "white"))
+        print(_colored_output("  [A] Abort - Exit to review data and remove --single-end flag", "white"))
 
-            print(colored_output("\nWARNING: DATA TYPE MISMATCH", "yellow"))
-            print(colored_output("You specified --single-end but your data appears to be paired-end.", "white"))
-            print(colored_output("You might be missing out on better analysis with paired-end mode.\n", "white"))
-            print(colored_output("Options:", "cyan"))
-            print(colored_output("  [C] Continue with single-end mode (only use R1 files)", "white"))
-            print(colored_output("  [A] Abort - Exit to review data and remove --single-end flag", "white"))
-
-            while True:
-                try:
-                    choice = input(colored_output("\nYour choice [C/A]: ", "green")).strip().upper()
-                    if choice in {"C", "CONTINUE"}:
-                        self.logger.warning("User chose to continue with --single-end despite paired-end data")
-                        return False
-                    if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
-                        self.logger.info("User chose to abort due to data type mismatch")
-                        raise ValueError("Pipeline aborted due to --single-end flag with paired-end data")
-                    print(colored_output("Invalid choice. Please enter C or A.", "red"))
-                except KeyboardInterrupt as exc:
-                    print(colored_output("\n\nPipeline interrupted by user.", "red"))
-                    raise ValueError("Pipeline interrupted by user") from exc
-        except ImportError:
-            print("\nWARNING: DATA TYPE MISMATCH")
-            print("You specified --single-end but your data appears to be paired-end.")
-            while True:
-                try:
-                    choice = input("Continue with single-end mode anyway? [C/A]: ").strip().upper()
-                    if choice in {"C", "CONTINUE"}:
-                        return False
-                    if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
-                        raise ValueError("Pipeline aborted due to data type mismatch")
-                    print("Please enter C or A.")
-                except KeyboardInterrupt as exc:
-                    raise ValueError("Pipeline interrupted by user") from exc
+        while True:
+            try:
+                choice = input(_colored_output("\nYour choice [C/A]: ", "green")).strip().upper()
+                if choice in {"C", "CONTINUE"}:
+                    self.logger.warning("User chose to continue with --single-end despite paired-end data")
+                    return False
+                if choice in {"A", "ABORT", "EXIT", "Q", "QUIT"}:
+                    self.logger.info("User chose to abort due to data type mismatch")
+                    raise ValueError("Pipeline aborted due to --single-end flag with paired-end data")
+                print(_colored_output("Invalid choice. Please enter C or A.", "red"))
+            except (KeyboardInterrupt, EOFError) as exc:
+                print(_colored_output("\n\nPipeline interrupted by user.", "red"))
+                raise ValueError("Pipeline interrupted by user") from exc
 
 
 __author__ = "Naveen Duhan"

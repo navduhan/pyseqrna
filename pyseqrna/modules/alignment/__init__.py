@@ -49,12 +49,12 @@ def create_aligner(
     genome: str,
     out_dir: str,
     param_dir: Optional[str] = None,
-    logger=None,
+    logger: Optional[Any] = None,
     dryrun: bool = False,
     cpu_threads: Optional[int] = None,
     slurm: bool = False,
     dep: str = "",
-    dry_run_manager=None,
+    dry_run_manager: Optional[Any] = None,
     slurm_config: Optional[Dict[str, str]] = None,
 ) -> BaseAligner:
     """
@@ -139,3 +139,5 @@ __all__ = [
     "AVAILABLE_ALIGNERS",
     "DEFAULT_ALIGNER",
 ]
+
+__author__ = "Naveen Duhan"

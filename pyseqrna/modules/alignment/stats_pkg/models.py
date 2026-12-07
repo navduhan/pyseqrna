@@ -93,7 +93,7 @@ def _is_mocked_callable(func: Any) -> bool:
 
 
 def load_known_read_counts(
-    trimming_stats: Optional[Dict[str, Any]],
+    trimming_stats: Optional[Any],
     out_dir: Path,
     logger: Optional[Any] = None,
 ) -> Dict[str, Tuple[Optional[int], Optional[int]]]:
@@ -144,12 +144,10 @@ def load_known_read_counts(
             for _, row in df_trim.iterrows():
                 sid = str(row["Sample_ID"])
                 prev_raw, prev_trim = known.get(sid, (None, None))
-                csv_raw = int(row["Raw_Reads"]) if "Raw_Reads" in df_trim.columns and pd.notna(row["Raw_Reads"]) else None
-                csv_trim = (
-                    int(row["Trimmed_Reads"])
-                    if "Trimmed_Reads" in df_trim.columns and pd.notna(row["Trimmed_Reads"])
-                    else None
-                )
+                raw_cell: Any = row["Raw_Reads"] if "Raw_Reads" in df_trim.columns else None
+                trim_cell: Any = row["Trimmed_Reads"] if "Trimmed_Reads" in df_trim.columns else None
+                csv_raw = int(float(raw_cell)) if raw_cell is not None and bool(pd.notna(raw_cell)) else None
+                csv_trim = int(float(trim_cell)) if trim_cell is not None and bool(pd.notna(trim_cell)) else None
                 known[sid] = (
                     prev_raw if prev_raw is not None else (csv_raw or None),
                     prev_trim if prev_trim is not None else (csv_trim or None),

@@ -32,9 +32,11 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import pandas as pd
+import importlib
+from typing import Any, Dict, List, Optional
+
 import numpy as np
-from typing import Dict, List
+import pandas as pd
 
 from .base import BaseDiffExp, DifferentialExpressionError
 
@@ -72,16 +74,16 @@ class DESeq2DiffExp(BaseDiffExp):
     def _check_r_dependencies(self) -> None:
         """Check if R and required packages are available."""
         try:
-            # Try to import rpy2
-            import rpy2.robjects as robjects
-            from rpy2.robjects.packages import importr
+            # Try to import rpy2 dynamically so optional R runtime stays decoupled
+            importlib.import_module("rpy2.robjects")
+            r_packages = importlib.import_module("rpy2.robjects.packages")
 
             # Record dependency check
             self._record_internal_operation("dependency_check", "Checking R and DESeq2 dependencies")
 
             # Try to import DESeq2
             try:
-                importr("DESeq2")
+                r_packages.importr("DESeq2")
                 self.logger.info("DESeq2 R package found and loaded successfully")
                 self._record_internal_operation("dependency_found", "DESeq2 R package is available")
             except Exception:
@@ -95,13 +97,20 @@ class DESeq2DiffExp(BaseDiffExp):
     def _run_deseq2_analysis(self, count_df: pd.DataFrame, sample_df: pd.DataFrame, comparison: str) -> pd.DataFrame:
         """Run DESeq2 analysis using the exact working original approach."""
         try:
-            # Import R packages exactly like the original working code
-            import rpy2.robjects as robjects
-            from rpy2.robjects.packages import importr
-            from rpy2.robjects import pandas2ri, numpy2ri, Formula, default_converter
-            from rpy2.robjects.conversion import localconverter
-            from rpy2.rinterface_lib.callbacks import logger as rpy2_logger
             import logging
+
+            robjects = importlib.import_module("rpy2.robjects")
+            r_packages = importlib.import_module("rpy2.robjects.packages")
+            r_conv = importlib.import_module("rpy2.robjects.conversion")
+            r_callbacks = importlib.import_module("rpy2.rinterface_lib.callbacks")
+
+            pandas2ri = robjects.pandas2ri
+            numpy2ri = robjects.numpy2ri
+            Formula = robjects.Formula
+            default_converter = robjects.default_converter
+            localconverter = r_conv.localconverter
+            rpy2_logger = r_callbacks.logger
+            importr = r_packages.importr
 
             # Suppress R warnings
             rpy2_logger.setLevel(logging.ERROR)
@@ -174,12 +183,12 @@ class DESeq2DiffExp(BaseDiffExp):
             result = result.reset_index(drop=True)
 
             # Add gene IDs back
-            gene_id = count_df[[self.gene_column]].values
-            result[self.gene_column] = gene_id.flatten()
+            gene_ids = count_df[self.gene_column].to_numpy()
+            result[self.gene_column] = gene_ids
 
             # Reorder columns to put gene column first
             cols = [self.gene_column] + [col for col in result.columns if col != self.gene_column]
-            result = result[cols]
+            result = pd.DataFrame(result.loc[:, cols])
 
             self._record_internal_operation(
                 "deseq2_analysis_complete",
@@ -194,7 +203,9 @@ class DESeq2DiffExp(BaseDiffExp):
             raise DifferentialExpressionError(f"DESeq2 analysis failed for {comparison}: {str(e)}")
 
     def analyze_differential_expression(
-        self, count_df: pd.DataFrame = None, sample_df: pd.DataFrame = None
+        self,
+        count_df: Optional[pd.DataFrame] = None,
+        sample_df: Optional[pd.DataFrame] = None,
     ) -> Dict[str, pd.DataFrame]:
         """
         Implement the exact original DESeq2 approach that works.
@@ -212,10 +223,12 @@ class DESeq2DiffExp(BaseDiffExp):
                 count_df = self.count_data
             if sample_df is None:
                 sample_df = self.sample_data
+            if count_df is None or sample_df is None:
+                raise DifferentialExpressionError("Count matrix and sample metadata are required")
 
-            # Initialize results DataFrame with gene names exactly like original
-            gene_id = count_df[[self.gene_column]].values
-            deseq_results = pd.DataFrame(gene_id, columns=[self.gene_column])
+            # Initialize results DataFrame with gene names
+            gene_ids = count_df[self.gene_column].to_numpy()
+            deseq_results = pd.DataFrame({self.gene_column: gene_ids})
             successful_comparisons: List[str] = []
             failed_comparisons: List[str] = []
 
@@ -247,8 +260,14 @@ class DESeq2DiffExp(BaseDiffExp):
             if not successful_comparisons:
                 raise DifferentialExpressionError("DESeq2 failed for all comparisons: " + ", ".join(failed_comparisons))
 
+            if self.add_gene_names and self.gene_annotator is not None:
+                deseq_results = self.add_gene_annotations(deseq_results)
+
             # Return combined results DataFrame in the expected format
             return {"combined_results": deseq_results}
 
         except Exception as e:
             raise DifferentialExpressionError(f"DESeq2 differential expression analysis failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

@@ -27,7 +27,14 @@ from .base import BaseTranscriptAssembler, TranscriptAssemblyError
 class StringTieAssembler(BaseTranscriptAssembler):
     """Run StringTie transcript assembly for aligned RNA-seq BAM files."""
 
-    def __init__(self, *args, merge: bool = True, estimate_abundance: bool = False, ballgown: bool = False, **kwargs):
+    def __init__(
+        self,
+        *args: Any,
+        merge: bool = True,
+        estimate_abundance: bool = False,
+        ballgown: bool = False,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the StringTie assembler."""
         self.merge = bool(merge)
         self.estimate_abundance = bool(estimate_abundance)
@@ -70,7 +77,7 @@ class StringTieAssembler(BaseTranscriptAssembler):
 
         extra = self._config_section().get("extra_args", "").strip()
         if extra and extra.upper() != "NA":
-            parts.append(extra)
+            parts.extend(shlex.quote(tok) for tok in shlex.split(extra))
 
         return " ".join(parts)
 
@@ -90,7 +97,7 @@ class StringTieAssembler(BaseTranscriptAssembler):
 
         extra = self._config_section().get("merge_extra_args", "").strip()
         if extra and extra.upper() != "NA":
-            parts.append(extra)
+            parts.extend(shlex.quote(tok) for tok in shlex.split(extra))
 
         return " ".join(parts)
 
@@ -128,8 +135,12 @@ class StringTieAssembler(BaseTranscriptAssembler):
         if not commands:
             raise TranscriptAssemblyError("No StringTie commands were generated")
 
-        self._execute_commands(commands, "stringtie", self.out_dir)
-        if not self.dryrun:
+        sample_job_ids = self._execute_commands(commands, "stringtie", self.out_dir)
+        pending_sample_slurm = bool(self.slurm and sample_job_ids)
+        if pending_sample_slurm:
+            self.job_id = ",".join(str(jid) for jid in sample_job_ids.values() if jid)
+
+        if not self.dryrun and not pending_sample_slurm:
             missing_outputs = [
                 output["gtf"]
                 for output in output_files.values()
@@ -150,12 +161,17 @@ class StringTieAssembler(BaseTranscriptAssembler):
                     for sample_id in self.bam_dict:
                         handle.write(f"{output_files[sample_id]['gtf']}\n")
             merge_command = self._build_merge_command(assembly_list, merged_gtf)
-            self._execute_commands({"stringtie_merge": merge_command}, "stringtie_merge", self.out_dir)
-            if not self.dryrun and (not merged_gtf.is_file() or merged_gtf.stat().st_size == 0):
+            merge_job_ids = self._execute_commands({"stringtie_merge": merge_command}, "stringtie_merge", self.out_dir)
+            pending_merge_slurm = bool(self.slurm and merge_job_ids)
+            if pending_merge_slurm:
+                self.job_id = ",".join(str(jid) for jid in merge_job_ids.values() if jid)
+            if not self.dryrun and not pending_merge_slurm and (
+                not merged_gtf.is_file() or merged_gtf.stat().st_size == 0
+            ):
                 raise TranscriptAssemblyError(f"StringTie merge completed without a valid merged GTF: {merged_gtf}")
             merged_output = str(merged_gtf)
 
-        results = {
+        results: Dict[str, Any] = {
             "tool": "stringtie",
             "output_files": output_files,
             "assembly_list": str(assembly_list),
@@ -165,6 +181,8 @@ class StringTieAssembler(BaseTranscriptAssembler):
             "estimate_abundance": bool(self.estimate_abundance),
             "ballgown": bool(self.ballgown),
         }
+        if self.slurm and self.job_id:
+            results["job_id"] = self.job_id
 
         self.logger.info("StringTie transcript assembly completed successfully")
         return results

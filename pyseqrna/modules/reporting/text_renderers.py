@@ -20,18 +20,21 @@ Classes:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+import importlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
 import pandas as pd
 
 from ...__version__ import __version__
-from .constants import ReportContext, ReportGenerationError
+from .constants import ReportContext, ReportGenerationError, _ReportMixinBase
 
 
-class ReportTextRenderersMixin:
+class ReportTextRenderersMixin(_ReportMixinBase):
     """Mixin rendering JSON, Markdown, DOCX, and PDF run reports."""
 
     def _write_json(self, context: ReportContext) -> str:
@@ -57,12 +60,14 @@ class ReportTextRenderersMixin:
             "stage_summary": self._json_safe(stage_summary),
             "dashboard_metrics": self._json_safe(self._dashboard_metrics(context, stage_summary)),
             "output_inventory": self._json_safe(context.inventory),
-            "table_previews": {
-                key: {k: v for k, v in value.items() if k not in {"html", "markdown"}}
-                for key, value in context.previews.items()
-            },
+            "table_previews": self._json_safe(
+                {
+                    key: {k: v for k, v in value.items() if k not in {"html", "markdown"}}
+                    for key, value in context.previews.items()
+                }
+            ),
         }
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        path.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
         return str(path)
 
     def _write_markdown(self, context: ReportContext) -> str:
@@ -165,14 +170,16 @@ class ReportTextRenderersMixin:
             String path to the written DOCX report.
         """
         try:
-            from docx import Document
-            from docx.shared import Inches
+            docx_mod = importlib.import_module("docx")
+            docx_shared = importlib.import_module("docx.shared")
+            document_cls = docx_mod.Document
+            inches_cls = docx_shared.Inches
         except Exception as exc:
             raise ReportGenerationError("DOCX report requires python-docx. Install with: pip install python-docx") from exc
 
         path = context.report_dir / "pyseqrna_report.docx"
         stage_summary = self._stage_summary(context)
-        doc = Document()
+        doc = document_cls()
         doc.add_heading(context.title, 0)
         doc.add_paragraph(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} with PySeqRNA {__version__}.")
 
@@ -231,10 +238,10 @@ class ReportTextRenderersMixin:
             )
 
         for section in doc.sections:
-            section.top_margin = Inches(0.7)
-            section.bottom_margin = Inches(0.7)
-            section.left_margin = Inches(0.7)
-            section.right_margin = Inches(0.7)
+            section.top_margin = inches_cls(0.7)
+            section.bottom_margin = inches_cls(0.7)
+            section.left_margin = inches_cls(0.7)
+            section.right_margin = inches_cls(0.7)
 
         doc.save(path)
         return str(path)
@@ -261,23 +268,27 @@ class ReportTextRenderersMixin:
         with PdfPages(path) as pdf:
             for title, body in pages:
                 fig = plt.figure(figsize=(8.5, 11))
-                fig.patch.set_facecolor("white")
-                fig.text(0.08, 0.95, title, fontsize=16, weight="bold", va="top")
-                fig.text(0.08, 0.90, body, fontsize=9, va="top", family="monospace", wrap=True)
-                pdf.savefig(fig, bbox_inches="tight")
-                plt.close(fig)
+                try:
+                    fig.patch.set_facecolor("white")
+                    fig.text(0.08, 0.95, title, fontsize=16, weight="bold", va="top")
+                    fig.text(0.08, 0.90, body, fontsize=9, va="top", family="monospace", wrap=True)
+                    pdf.savefig(fig, bbox_inches="tight")
+                finally:
+                    plt.close(fig)
             for plot in self._pdf_plot_pages(context, limit=30):
                 try:
                     image = mpimg.imread(plot["path"])
                 except Exception:
                     continue
                 fig, ax = plt.subplots(figsize=(8.5, 11))
-                fig.patch.set_facecolor("white")
-                ax.imshow(image)
-                ax.set_axis_off()
-                fig.text(0.08, 0.96, plot["relative_path"], fontsize=11, weight="bold", va="top")
-                pdf.savefig(fig, bbox_inches="tight")
-                plt.close(fig)
+                try:
+                    fig.patch.set_facecolor("white")
+                    ax.imshow(image)
+                    ax.set_axis_off()
+                    fig.text(0.08, 0.96, plot["relative_path"], fontsize=11, weight="bold", va="top")
+                    pdf.savefig(fig, bbox_inches="tight")
+                finally:
+                    plt.close(fig)
         return str(path)
 
     def _pdf_plot_pages(self, context: ReportContext, limit: int = 30) -> List[Dict[str, Any]]:
@@ -347,14 +358,22 @@ class ReportTextRenderersMixin:
 
     def _markdown_table(self, rows: List[List[Any]], headers: List[str]) -> str:
         """Format rows and headers into a pipe-delimited GitHub-flavored Markdown table."""
-        clean_rows = [[self._short_value(cell).replace("\n", " ") for cell in row] for row in rows]
-        header = "| " + " | ".join(headers) + " |"
-        sep = "| " + " | ".join(["---"] * len(headers)) + " |"
+        if not headers:
+            return ""
+        clean_headers = [str(h).replace("\r", " ").replace("\n", " ").replace("|", "\\|") for h in headers]
+        clean_rows = [
+            [self._short_value(cell).replace("\r", " ").replace("\n", " ").replace("|", "\\|") for cell in row]
+            for row in rows
+        ]
+        header = "| " + " | ".join(clean_headers) + " |"
+        sep = "| " + " | ".join(["---"] * len(clean_headers)) + " |"
         body = ["| " + " | ".join(row) + " |" for row in clean_rows]
         return "\n".join([header, sep, *body])
 
     def _docx_table(self, doc: Any, rows: List[List[Any]], headers: List[str]) -> None:
         """Append a bordered grid table populated with ``headers`` and ``rows`` to a DOCX document."""
+        if not headers:
+            return
         table = doc.add_table(rows=1, cols=len(headers))
         table.style = "Table Grid"
         for idx, header in enumerate(headers):
@@ -366,7 +385,9 @@ class ReportTextRenderersMixin:
 
     def _docx_dataframe(self, doc: Any, df: pd.DataFrame) -> None:
         """Render a pandas DataFrame into a DOCX grid table."""
-        rows = df.fillna("").astype(str).values.tolist()
+        if df.shape[1] == 0:
+            return
+        rows = df.fillna("").astype(str).to_numpy().tolist()
         self._docx_table(doc, rows, [str(col) for col in df.columns])
 
     def _short_value(self, value: Any, limit: int = 180) -> str:
@@ -374,24 +395,46 @@ class ReportTextRenderersMixin:
         if isinstance(value, (dict, list, tuple)):
             value = json.dumps(self._json_safe(value), ensure_ascii=True)
         text = str(value)
+        if limit <= 3:
+            return text[: max(0, limit)]
         if len(text) > limit:
             return text[: limit - 3] + "..."
         return text
 
     def _json_safe(self, value: Any) -> Any:
-        """Recursively coerce Paths, NumPy scalars, and nested containers into JSON-serializable objects."""
+        """Recursively coerce Paths, NumPy/Pandas scalars, NaNs, and containers into strict JSON-serializable values."""
+        if value is None or isinstance(value, (str, bool, int)):
+            return value
+        if isinstance(value, float):
+            return None if (math.isnan(value) or math.isinf(value)) else value
         if isinstance(value, dict):
             return {str(k): self._json_safe(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, (list, tuple, set, frozenset)):
             return [self._json_safe(v) for v in value]
         if isinstance(value, Path):
             return str(value)
-        if hasattr(value, "item"):
+        if isinstance(value, (datetime, date, pd.Timestamp)):
+            return value.isoformat()
+        if isinstance(value, (np.ndarray, pd.Series, pd.Index)):
+            return [self._json_safe(v) for v in value.tolist()]
+        if isinstance(value, (bytes, bytearray)):
+            return value.decode("utf-8", errors="replace")
+        if value is pd.NA or value is pd.NaT:
+            return None
+        if isinstance(value, np.generic):
+            return self._json_safe(value.item())
+        if hasattr(value, "item") and callable(value.item):
             try:
-                return value.item()
+                return self._json_safe(value.item())
             except Exception:
                 return str(value)
-        return value
+        try:
+            na_res = pd.isna(value)
+            if isinstance(na_res, (bool, np.bool_)) and bool(na_res):
+                return None
+        except Exception:
+            pass
+        return str(value)
 
 
 __all__ = ["ReportTextRenderersMixin"]

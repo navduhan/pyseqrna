@@ -37,16 +37,16 @@ class ResourceManager:
     DEFAULT_CPU_COUNT = 1
     DEFAULT_MEMORY_GB = 8.0
 
-    def __init__(self, logger: logging.Logger):
+    def __init__(self, logger: Optional[logging.Logger] = None):
         """
         Initialize ResourceManager.
 
         Parameters
         ----------
-        logger : logging.Logger
+        logger : Optional[logging.Logger]
             Logger instance for recording operations
         """
-        self.logger = logger
+        self.logger = logger or logging.getLogger(__name__)
 
     def get_cpu_count(self, percentage: float = 0.8) -> int:
         """
@@ -228,11 +228,11 @@ class ResourceManager:
         # Add required parameters if they're not "NA"
         if partition != "NA":
             slurm_config["partition"] = partition
-        if cpus != "NA":
+        if str(cpus) != "NA":
             slurm_config["cpus"] = str(cpus)
-        if memory != "NA":
+        if str(memory) != "NA":
             slurm_config["memory"] = str(memory)
-        if ntasks != "NA":
+        if str(ntasks) != "NA":
             slurm_config["ntasks"] = str(ntasks)
 
         # Add optional parameters only if they have values
@@ -379,3 +379,6 @@ class ResourceManager:
                 )
 
         return {"threads": final_threads, "memory": final_memory}
+
+
+__author__ = "Naveen Duhan"

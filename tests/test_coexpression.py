@@ -19,6 +19,7 @@ import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -302,7 +303,7 @@ def test_downstream_runner_coexpression_with_none_ctx_fields(temp_outdir):
         """Create target output directory cleanly."""
         dir_path.mkdir(parents=True, exist_ok=True)
 
-    ctx = SimpleNamespace(
+    ctx: Any = SimpleNamespace(
         enable_coexpression=True,
         coexpression_tool="pycoexpression",
         coexpression_tightness=None,

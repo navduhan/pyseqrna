@@ -42,7 +42,7 @@ Classes / Functions / Exceptions:
 from collections import Counter
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union, cast
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
@@ -258,12 +258,18 @@ class PyCoexpression(BaseCoexpression):
 
         gene_col = df.columns[0]
         df = df.rename(columns={gene_col: "Gene"})
-        df["Gene"] = df["Gene"].astype(str)
+        raw_genes = df["Gene"].tolist()
+        cleaned_genes = ["" if pd.isna(val) else str(val).strip() for val in raw_genes]
+        keep_rows = [idx for idx, val in enumerate(cleaned_genes) if val]
+        if not keep_rows:
+            raise CoexpressionError(f"Expression matrix is empty: {path}")
+        df = df.iloc[keep_rows].reset_index(drop=True)
+        df["Gene"] = [cleaned_genes[idx] for idx in keep_rows]
         return df
 
     def _collapse_replicates(self, df: pd.DataFrame) -> pd.DataFrame:
         """Collapse replicate columns by averaging them based on common prefix patterns."""
-        cols = df.columns
+        cols = list(df.columns)
         group_map: Dict[Any, str] = {}
         for col in cols:
             col_str = str(col)
@@ -291,14 +297,22 @@ class PyCoexpression(BaseCoexpression):
 
         self._log("info", "Collapsing replicates using grouping: %s", str(group_map))
 
-        collapsed = df.T.groupby(group_map).mean().T
-
+        numeric_df = df.apply(pd.to_numeric, errors="coerce")
         unique_groups: List[str] = []
+        group_to_cols: Dict[str, List[Any]] = {}
         for col in cols:
             g = group_map[col]
-            if g not in unique_groups:
+            if g not in group_to_cols:
                 unique_groups.append(g)
-        return collapsed[unique_groups]
+                group_to_cols[g] = []
+            group_to_cols[g].append(col)
+
+        collapsed_data: Dict[str, np.ndarray] = {}
+        for g in unique_groups:
+            sub_df = numeric_df.loc[:, group_to_cols[g]]
+            collapsed_data[g] = sub_df.mean(axis=1).to_numpy(dtype=float)
+
+        return pd.DataFrame(collapsed_data, index=df.index)
 
     @staticmethod
     def _compute_cluster_metrics(cluster_matrix: np.ndarray, centroid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -332,53 +346,56 @@ class PyCoexpression(BaseCoexpression):
         """Plot and save a headless-safe co-expression cluster profile figure using LineCollection."""
         fig = Figure(figsize=(8, 5), dpi=300)
         FigureCanvasAgg(fig)
-        ax = fig.add_subplot(111)
+        try:
+            ax = fig.add_subplot(111)
 
-        n_cols = len(sample_labels)
-        x_coords = np.arange(n_cols, dtype=float)
+            n_cols = len(sample_labels)
+            x_coords = np.arange(n_cols, dtype=float)
 
-        if cluster_matrix.shape[0] > 0:
-            segments = np.empty((cluster_matrix.shape[0], n_cols, 2), dtype=float)
-            segments[:, :, 0] = x_coords[np.newaxis, :]
-            segments[:, :, 1] = cluster_matrix
-            line_collection = LineCollection(segments, colors="#1f77b4", linewidths=1.0, alpha=0.15)
-            ax.add_collection(line_collection)
+            if cluster_matrix.shape[0] > 0:
+                segments = np.empty((cluster_matrix.shape[0], n_cols, 2), dtype=float)
+                segments[:, :, 0] = x_coords[np.newaxis, :]
+                segments[:, :, 1] = cluster_matrix
+                line_collection = LineCollection(list(segments), colors="#1f77b4", linewidths=1.0, alpha=0.15)
+                ax.add_collection(line_collection)
 
-        ax.plot(
-            x_coords,
-            centroid,
-            color="#d62728",
-            linewidth=3.2,
-            label="Centroid",
-        )
+            ax.plot(
+                x_coords,
+                centroid,
+                color="#d62728",
+                linewidth=3.2,
+                label="Centroid",
+            )
 
-        ax.set_xlim(0.0, float(max(n_cols - 1, 1)))
-        y_min = float(min(cluster_matrix.min(), centroid.min())) if cluster_matrix.size else -1.0
-        y_max = float(max(cluster_matrix.max(), centroid.max())) if cluster_matrix.size else 1.0
-        y_pad = max(0.15 * (y_max - y_min), 0.25)
-        ax.set_ylim(y_min - y_pad, y_max + y_pad)
+            ax.set_xlim(0.0, float(max(n_cols - 1, 1)))
+            y_min = float(min(cluster_matrix.min(), centroid.min())) if cluster_matrix.size else -1.0
+            y_max = float(max(cluster_matrix.max(), centroid.max())) if cluster_matrix.size else 1.0
+            y_pad = max(0.15 * (y_max - y_min), 0.25)
+            ax.set_ylim(y_min - y_pad, y_max + y_pad)
 
-        ax.set_xticks(x_coords)
-        if n_cols > 5:
-            ax.set_xticklabels([str(s) for s in sample_labels], rotation=45, ha="right")
-        else:
-            ax.set_xticklabels([str(s) for s in sample_labels])
+            ax.set_xticks(x_coords)
+            if n_cols > 5:
+                ax.set_xticklabels([str(s) for s in sample_labels], rotation=45, ha="right")
+            else:
+                ax.set_xticklabels([str(s) for s in sample_labels])
 
-        ax.set_title(
-            f"Cluster {cluster_id} (N = {cluster_matrix.shape[0]} genes)",
-            fontsize=14,
-            fontweight="bold",
-            pad=15,
-        )
-        ax.set_xlabel("Samples / Conditions", fontsize=12, labelpad=10)
-        ax.set_ylabel("Z-score Normalized Expression", fontsize=12, labelpad=10)
+            ax.set_title(
+                f"Cluster {cluster_id} (N = {cluster_matrix.shape[0]} genes)",
+                fontsize=14,
+                fontweight="bold",
+                pad=15,
+            )
+            ax.set_xlabel("Samples / Conditions", fontsize=12, labelpad=10)
+            ax.set_ylabel("Z-score Normalized Expression", fontsize=12, labelpad=10)
 
-        ax.grid(True, linestyle="--", alpha=0.5)
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
+            ax.grid(True, linestyle="--", alpha=0.5)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
 
-        fig.tight_layout()
-        fig.savefig(output_path, dpi=300, bbox_inches="tight")
+            fig.tight_layout()
+            fig.savefig(output_path, dpi=300, bbox_inches="tight")
+        finally:
+            fig.clf()
 
     def run(
         self,
@@ -427,10 +444,13 @@ class PyCoexpression(BaseCoexpression):
         if expression_df.shape[1] < 2:
             raise CoexpressionError("At least 2 sample columns are required for co-expression clustering.")
 
-        expression_df = expression_df.apply(pd.to_numeric, errors="coerce").fillna(0.0)
+        expr_arr = expression_df.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+        expr_arr = np.where(np.isfinite(expr_arr), expr_arr, 0.0)
 
         if eff_preprocessing:
-            expression_df = np.log2(np.clip(expression_df, a_min=0.0, a_max=None) + 1.0)
+            expr_arr = np.log2(np.clip(expr_arr, a_min=0.0, a_max=None) + 1.0)
+
+        expression_df = pd.DataFrame(expr_arr, index=expression_df.index, columns=expression_df.columns)
 
         if eff_replicates:
             expression_df = self._collapse_replicates(expression_df)
@@ -441,8 +461,9 @@ class PyCoexpression(BaseCoexpression):
                 )
 
         sample_labels = [str(col) for col in expression_df.columns]
+        expr_values = np.nan_to_num(expression_df.to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
 
-        row_stds = expression_df.std(axis=1).to_numpy(dtype=float)
+        row_stds = np.std(expr_values, axis=1, ddof=1)
         non_flat_mask = np.isfinite(row_stds) & (row_stds >= 0.1)
         flat_count = int(np.sum(~non_flat_mask))
         self._log("info", "Filtered out %d flat/non-responsive genes (SD < 0.1)", flat_count)
@@ -451,12 +472,13 @@ class PyCoexpression(BaseCoexpression):
         if n_non_flat < 2:
             raise CoexpressionError("Not enough non-flat genes available for clustering.")
 
-        filtered_expr = expression_df.iloc[np.flatnonzero(non_flat_mask)]
+        filtered_values = expr_values[non_flat_mask]
         filtered_genes = genes[non_flat_mask]
 
-        mean_profiles = filtered_expr.mean(axis=1)
-        std_profiles = filtered_expr.std(axis=1).replace(0.0, 1.0)
-        scaled_values = filtered_expr.sub(mean_profiles, axis=0).div(std_profiles, axis=0).to_numpy(dtype=float)
+        mean_profiles = np.mean(filtered_values, axis=1, keepdims=True)
+        std_profiles = np.std(filtered_values, axis=1, ddof=1, keepdims=True)
+        safe_stds = np.where(std_profiles > 1e-12, std_profiles, 1.0)
+        scaled_values = (filtered_values - mean_profiles) / safe_stds
 
         valid_k_candidates = [k for k in k_range if 2 <= k < n_non_flat]
         if not valid_k_candidates:
@@ -481,7 +503,7 @@ class PyCoexpression(BaseCoexpression):
             for k in valid_k_candidates:
                 if k >= sub_data.shape[0]:
                     continue
-                kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+                kmeans = KMeans(n_clusters=k, random_state=42, n_init=cast(Any, 10))
                 labels = kmeans.fit_predict(sub_data)
                 if len(np.unique(labels)) < 2:
                     continue
@@ -496,7 +518,7 @@ class PyCoexpression(BaseCoexpression):
             k_opt = valid_k_candidates[0]
             self._log("info", "Using specified K = %d", k_opt)
 
-        kmeans = KMeans(n_clusters=k_opt, random_state=42, n_init=20)
+        kmeans = KMeans(n_clusters=k_opt, random_state=42, n_init=cast(Any, 20))
         initial_labels = kmeans.fit_predict(scaled_values) + 1
 
         filtered_assignments: List[Dict[str, Any]] = []

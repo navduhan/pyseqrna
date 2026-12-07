@@ -20,9 +20,7 @@ import argparse
 from pathlib import Path
 from textwrap import dedent
 
-import pandas as pd
-
-from ...modules.pymmg import create_pymmg_analyzer
+from ..formatter import ModernHelpFormatter
 from .pyfeatcount_cmd import resolve_direct_bam_inputs
 
 
@@ -42,7 +40,7 @@ def create_pymmg_parser() -> argparse.ArgumentParser:
               pyseqrna pymmg -a genes.gff3 -b S1.bam S2.bam -g genome.fa -o pymmg_out
               pyseqrna pymmg -a wheat.gtf --bam-dir star_bams/ -g wheat.fa --min-count 50 -T 8 -o pymmg_out
         """),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=ModernHelpFormatter,
     )
     req = parser.add_argument_group("Required Inputs")
     req.add_argument("-a", "--annotation", required=True, help="Annotation file (.gtf, .gff, .gff3, or .gz)")
@@ -92,6 +90,10 @@ def create_pymmg_parser() -> argparse.ArgumentParser:
 
 def run_pymmg_subcommand(args: argparse.Namespace, pyseqrna_logger) -> int:
     """Execute ``pyseqrna pymmg`` and write ``Raw_MMGcounts.tsv`` / ``.xlsx`` + FASTA/BED outputs."""
+    import pandas as pd
+
+    from ...modules.pymmg import create_pymmg_analyzer
+
     bam_map = resolve_direct_bam_inputs(args.bams, args.bam_dir, dryrun=args.dryrun)
     outdir = Path(args.outdir)
     if not args.dryrun:

@@ -35,6 +35,7 @@ from textwrap import dedent
 from typing import Optional, Sequence
 
 from pyseqrna.__version__ import __version__
+from ..formatter import ModernHelpFormatter
 
 
 class NativeParsersMixin:
@@ -59,7 +60,7 @@ class NativeParsersMixin:
                 Examples:
                   pyseqrna clustering --matrix RPKM_normalized_counts.xlsx --cluster-target samples
             """),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=ModernHelpFormatter,
         )
 
         required = parser.add_argument_group("Required")
@@ -170,7 +171,7 @@ class NativeParsersMixin:
                   pyseqrna report --pipeline-dir pySeqRNA_results
                   pyseqrna report --pipeline-dir run_test4 --formats html,docx,pdf --input-file data/input_samples.txt
             """),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=ModernHelpFormatter,
         )
 
         required = parser.add_argument_group("Required")

@@ -26,16 +26,17 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import pandas as pd
 
-try:
-    import pysam
-
-    HAS_PYSAM = True
-except ImportError:
-    pysam = None
-    HAS_PYSAM = False
-
 from .bam_counter import collect_bam_footprints_worker
 from .collapsing import normalize_group_key
+
+pysam: Any = None
+try:
+    import pysam as _pysam  # type: ignore[import-not-found]
+
+    pysam = _pysam
+    HAS_PYSAM = True
+except ImportError:
+    HAS_PYSAM = False
 
 _REVCOMP_TABLE = str.maketrans("ACGTUacgtuNn", "TGCAAtgcaaNn")
 
@@ -49,7 +50,8 @@ def wrap_fasta_sequence(seq: str, width: int = 80) -> str:
     """Wrap a nucleotide sequence into fixed-width FASTA lines."""
     if not seq:
         return ""
-    return "\n".join(seq[i : i + width] for i in range(0, len(seq), width))
+    step = max(1, int(width))
+    return "\n".join(seq[i : i + step] for i in range(0, len(seq), step))
 
 
 def estimate_pairwise_identity_pct(sequences: List[str]) -> Optional[float]:
@@ -86,14 +88,15 @@ class GenomeSequenceAccessor:
     def __init__(self, fasta_path: Union[str, Path]) -> None:
         """Open ``fasta_path`` via ``pysam.FastaFile`` or stream into memory when ``.gz``/unindexed."""
         self.fasta_path = Path(fasta_path)
-        self._pysam_fasta: Optional[Any] = None
+        self._pysam_fasta: Any = None
         self._memory_seqs: Dict[str, str] = {}
         self._contig_alias: Dict[str, str] = {}
 
         if HAS_PYSAM and not str(self.fasta_path).endswith(".gz"):
             try:
-                self._pysam_fasta = pysam.FastaFile(str(self.fasta_path))
-                for ref in self._pysam_fasta.references:
+                fasta_handle: Any = pysam.FastaFile(str(self.fasta_path))
+                self._pysam_fasta = fasta_handle
+                for ref in fasta_handle.references:
                     self._register_contig(ref)
                 return
             except Exception:
@@ -106,8 +109,12 @@ class GenomeSequenceAccessor:
         self._contig_alias[contig] = contig
         if contig.startswith("chr"):
             self._contig_alias.setdefault(contig[3:], contig)
+            if contig == "chrM":
+                self._contig_alias.setdefault("MT", contig)
         else:
             self._contig_alias.setdefault(f"chr{contig}", contig)
+            if contig == "MT":
+                self._contig_alias.setdefault("chrM", contig)
 
     def _load_fasta_into_memory(self) -> None:
         """Load uncompressed or ``.gz`` FASTA contigs into memory."""
@@ -212,7 +219,11 @@ def collect_shared_footprints(
     if not target_loci or not HAS_PYSAM or not bam_files:
         return {}
 
-    indexed_bams = [b for b in bam_files.values() if Path(b).exists() and Path(f"{b}.bai").exists()]
+    indexed_bams = [
+        b
+        for b in bam_files.values()
+        if Path(b).exists() and (Path(f"{b}.bai").exists() or Path(b).with_suffix(".bai").exists())
+    ]
     if not indexed_bams:
         return {}
 

@@ -85,10 +85,10 @@ class ReportGenerator(
         self.reference_genome = reference_genome
         self.feature_file = feature_file
         self.config = config or {}
-        self.max_preview_rows = max_preview_rows
+        self.max_preview_rows = max(1, int(max_preview_rows))
         self.logger = logger
 
-    def generate(self, formats: Iterable[str] = ("html", "md", "json")) -> Dict[str, str]:
+    def generate(self, formats: Iterable[str] | str = ("html", "md", "json")) -> Dict[str, str]:
         """
         Generate the requested report formats and return a mapping of format name to output path.
 
@@ -174,13 +174,16 @@ class ReportGenerator(
 
     def _stage_summary(self, context: ReportContext) -> List[Dict[str, Any]]:
         """Evaluate completion status, health badges, tools, and action notes across all pipeline stages."""
-        checkpoint = context.checkpoint
-        details = checkpoint.get("stage_metadata", {})
-        completed = set(checkpoint.get("completed_stages", []))
+        checkpoint = context.checkpoint if isinstance(context.checkpoint, dict) else {}
+        raw_details = checkpoint.get("stage_metadata", {})
+        details = raw_details if isinstance(raw_details, dict) else {}
+        raw_completed = checkpoint.get("completed_stages", [])
+        completed = set(raw_completed) if isinstance(raw_completed, (list, tuple, set)) else set()
         stage_order = list(CheckpointManager.AVAILABLE_STAGES.keys())
         summary = []
         for stage in stage_order:
-            metadata = details.get(stage, {})
+            raw_meta = details.get(stage, {})
+            metadata = raw_meta if isinstance(raw_meta, dict) else {}
             files = [item for item in context.inventory if item["stage"] == stage]
             artifact_complete = self._stage_has_completion_evidence(stage, files)
             is_complete = stage in completed or artifact_complete
@@ -419,7 +422,7 @@ class ReportGenerator(
 
 def generate_report(
     output_dir: str | Path,
-    formats: Iterable[str] = ("html", "md", "json"),
+    formats: Iterable[str] | str = ("html", "md", "json"),
     report_dir: str | Path | None = None,
     **kwargs: Any,
 ) -> Dict[str, str]:

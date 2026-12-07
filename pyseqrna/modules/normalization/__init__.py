@@ -25,7 +25,8 @@ Functions:
 :Version: 1.0.0
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional, Type, Union
+import pandas as pd
 from .base import BaseNormalizer, NormalizationError
 from .cpm import CPMNormalizer
 from .rpkm import RPKMNormalizer
@@ -35,7 +36,7 @@ from .median_ratio import MedianRatioNormalizer
 from .tmm import TMMNormalizer
 
 # Available normalizers mapping
-AVAILABLE_NORMALIZERS = {
+AVAILABLE_NORMALIZERS: Dict[str, Type[BaseNormalizer]] = {
     "cpm": CPMNormalizer,
     "rpkm": RPKMNormalizer,
     "tpm": TPMNormalizer,
@@ -50,14 +51,14 @@ DEFAULT_NORMALIZER = "rpkm"
 
 def create_normalizer(
     normalizer_name: str,
-    count_matrix_file: str,
+    count_matrix_file: Union[str, pd.DataFrame],
     annotation_file: Optional[str] = None,
     out_dir: str = ".",
-    logger=None,
+    logger: Optional[Any] = None,
     dryrun: bool = False,
-    dry_run_manager=None,
+    dry_run_manager: Optional[Any] = None,
     **kwargs: Any,
-) -> "BaseNormalizer":
+) -> BaseNormalizer:
     """
     Factory function to create normalizer instances.
 
@@ -130,6 +131,7 @@ __all__ = [
     "get_default_normalizer",
     "AVAILABLE_NORMALIZERS",
     "DEFAULT_NORMALIZER",
+    "__version__",
 ]
 
 from pyseqrna.__version__ import __version__

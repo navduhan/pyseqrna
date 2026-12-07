@@ -31,9 +31,15 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
 
+import numpy as np
 import pandas as pd
+
+if TYPE_CHECKING:
+    from ...utils import LogManager
+    from ...utils.dry_run_manager import DryRunManager
+    from ..pipeline import _RawLoggerAdapter
 
 
 def _fallback_filter_mmg_fasta_by_ids(
@@ -85,7 +91,10 @@ def _fallback_filter_mmg_fasta_by_ids(
     return dst
 
 
-def _get_mmg_fasta_filter():
+def _get_mmg_fasta_filter() -> Callable[
+    [Union[str, Path], Union[str, Path], Dict[str, List[str]]],
+    Optional[Path],
+]:
     """
     Resolve ``filter_mmg_fasta_by_ids`` from ``pyseqrna.modules.pymmg`` with fallback.
 
@@ -121,6 +130,24 @@ class MMGDiffExpMixin:
     Mixin providing Multimapped Gene Group (MMG) differential expression methods for ``Pipeline``.
     """
 
+    quantification_results: Optional[Any]
+    output_dir: str
+    logger: Union[LogManager, _RawLoggerAdapter]
+    diffexp_tool: str
+    param_dir: Optional[str]
+    organism_type: str
+    fdr_threshold: float
+    log2fc_threshold: float
+    dryrun: bool
+    dry_run_manager: DryRunManager
+    subset: bool
+    diffexp_normalization: str
+    diffexp_abundance: str
+    diffexp_dispersion: str
+    diffexp_test: str
+    diffexp_shrinkage: str
+    diffexp_filter_by_expr: bool
+
     def _load_unique_gene_counts_for_mmg(self, sample_cols: List[str]) -> Optional[pd.DataFrame]:
         """
         Load the primary unique-gene count matrix so MMG differential expression estimates
@@ -147,9 +174,15 @@ class MMGDiffExpMixin:
                     path = Path(str(cand))
                     if not path.is_file():
                         continue
-                    df = pd.read_csv(path, sep="\t") if path.suffix.lower() == ".tsv" else pd.read_excel(path)
+                    suffix = path.suffix.lower()
+                    if suffix == ".tsv":
+                        df = pd.read_csv(path, sep="\t")
+                    elif suffix == ".csv":
+                        df = pd.read_csv(path)
+                    else:
+                        df = pd.read_excel(path)
                 if "Gene" in df.columns and all(col in df.columns for col in sample_cols):
-                    return df[["Gene"] + sample_cols].copy()
+                    return pd.DataFrame(df.loc[:, ["Gene", *sample_cols]]).copy()
             except Exception:
                 continue
         return None
@@ -235,7 +268,9 @@ class MMGDiffExpMixin:
 
             self.logger.info("Starting MMG differential expression analysis with %s", self.diffexp_tool)
             raw_mmg_counts = (
-                pd.read_csv(raw_mmg_file, sep="\t") if raw_mmg_file.suffix == ".tsv" else pd.read_excel(raw_mmg_file)
+                pd.read_csv(raw_mmg_file, sep="\t")
+                if raw_mmg_file.suffix.lower() == ".tsv"
+                else pd.read_excel(raw_mmg_file)
             )
             if raw_mmg_counts.empty or "MMG" not in raw_mmg_counts.columns or "Gene" not in raw_mmg_counts.columns:
                 self.logger.warning(
@@ -243,15 +278,35 @@ class MMGDiffExpMixin:
                 )
                 return None
 
-            sample_cols = [col for col in raw_mmg_counts.columns if col not in {"MMG", "Gene"}]
-            mmg_gene_map = raw_mmg_counts[["MMG", "Gene"]].drop_duplicates()
-            mmg_count_matrix = raw_mmg_counts[["MMG"] + sample_cols].rename(columns={"MMG": "Gene"})
-            mmg_id_set = set(mmg_count_matrix["Gene"].astype(str))
+            if self.dryrun:
+                expected_outputs = [
+                    str(diffexp_dir / "All_MMG_expression.xlsx"),
+                    str(diffexp_dir / "Filtered_MMGs.xlsx"),
+                    str(diffexp_dir / "Filtered_upMMGs.xlsx"),
+                    str(diffexp_dir / "Filtered_downMMGs.xlsx"),
+                    str(diffexp_dir / "Filtered_MMGs_summary.xlsx"),
+                ]
+                self.logger.info("DRYRUN: Would execute MMG differential expression for %d MMG(s)", len(raw_mmg_counts))
+                return {
+                    "summary": {
+                        "tool": self.diffexp_tool,
+                        "total_mmgs": len(raw_mmg_counts),
+                        "filtered_mmgs": 0,
+                        "comparisons": len(actual_combinations),
+                    },
+                    "output_files": expected_outputs,
+                }
+
+            sample_cols = [str(col) for col in raw_mmg_counts.columns if col not in {"MMG", "Gene"}]
+            mmg_gene_map = pd.DataFrame(raw_mmg_counts.loc[:, ["MMG", "Gene"]]).drop_duplicates()
+            mmg_gene_map["MMG"] = mmg_gene_map["MMG"].astype(str)
+            mmg_count_matrix = pd.DataFrame(raw_mmg_counts.loc[:, ["MMG", *sample_cols]]).rename(columns={"MMG": "Gene"})
+            mmg_id_list = list(dict.fromkeys(mmg_count_matrix["Gene"].astype(str)))
 
             base_gene_counts = self._load_unique_gene_counts_for_mmg(sample_cols)
             used_joint_library = False
             if base_gene_counts is not None and not base_gene_counts.empty:
-                base_filtered = base_gene_counts[~base_gene_counts["Gene"].astype(str).isin(mmg_id_set)].copy()
+                base_filtered = base_gene_counts[~base_gene_counts["Gene"].astype(str).isin(mmg_id_list)].copy()
                 if not base_filtered.empty:
                     de_input_matrix = pd.concat([base_filtered, mmg_count_matrix], ignore_index=True)
                     used_joint_library = True
@@ -266,8 +321,8 @@ class MMGDiffExpMixin:
 
             mmg_module = create_diffexp_analyzer(
                 tool_name=self.diffexp_tool,
-                count_matrix_file=de_input_matrix,
-                sample_info_file=processed_targets,
+                count_matrix_file=cast(Any, de_input_matrix),
+                sample_info_file=cast(Any, processed_targets),
                 comparisons=actual_combinations,
                 out_dir=str(diffexp_dir),
                 param_dir=self.param_dir,
@@ -296,7 +351,7 @@ class MMGDiffExpMixin:
                 return None
 
             if used_joint_library:
-                combined_results = combined_results[combined_results["Gene"].astype(str).isin(mmg_id_set)].copy()
+                combined_results = combined_results[combined_results["Gene"].astype(str).isin(mmg_id_list)].copy()
                 for comp in actual_combinations:
                     for p_prefix, fdr_prefix in (
                         ("pvalue", "FDR"),
@@ -307,7 +362,10 @@ class MMGDiffExpMixin:
                         p_col = f"{p_prefix}({comp})"
                         f_col = f"{fdr_prefix}({comp})"
                         if p_col in combined_results.columns and f_col in combined_results.columns:
-                            p_vals = pd.to_numeric(combined_results[p_col], errors="coerce").to_numpy()
+                            p_vals: List[float] = np.asarray(
+                                pd.to_numeric(combined_results[p_col], errors="coerce"),
+                                dtype=float,
+                            ).tolist()
                             combined_results[f_col] = adjust_pvalues(p_vals, method="fdr_bh")
 
             if combined_results.empty:
@@ -315,6 +373,7 @@ class MMGDiffExpMixin:
                 return None
 
             combined_results = combined_results.rename(columns={"Gene": "MMG"})
+            combined_results["MMG"] = combined_results["MMG"].astype(str)
             combined_results = combined_results.merge(mmg_gene_map, on="MMG", how="left")
 
             mmg_meta_tsv = self._resolve_mmg_metadata_file()
@@ -335,7 +394,9 @@ class MMGDiffExpMixin:
                         if col in meta_df.columns
                     ]
                     if "MMG" in keep_meta and len(keep_meta) > 1:
-                        combined_results = combined_results.merge(meta_df[keep_meta], on="MMG", how="left")
+                        meta_sub = pd.DataFrame(meta_df.loc[:, keep_meta]).copy()
+                        meta_sub["MMG"] = meta_sub["MMG"].astype(str)
+                        combined_results = combined_results.merge(meta_sub, on="MMG", how="left")
                         extra_meta_cols = [col for col in keep_meta if col != "MMG"]
                 except Exception:
                     extra_meta_cols = []
@@ -461,10 +522,10 @@ class MMGDiffExpMixin:
             expanded: List[str] = []
             for raw_val in df["Gene"].dropna().astype(str):
                 expanded.extend(_split_mmg_member_genes(raw_val))
-            genes = pd.Series(expanded, dtype=str)
-            genes = genes[genes.astype(bool)].drop_duplicates().str.upper()
-            if genes.empty:
+            unique_genes = list(dict.fromkeys(tok.upper() for tok in expanded if tok))
+            if not unique_genes:
                 continue
+            genes = pd.Series(unique_genes, dtype=str)
 
             gene_file = diff_genes_dir / f"{comparison}_mmg.txt"
             genes.to_csv(gene_file, sep="\t", index=False, header=False)

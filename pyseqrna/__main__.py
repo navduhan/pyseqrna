@@ -173,7 +173,9 @@ def main():
         if args.species:
             from .utils.supported_species import SupportedSpecies
 
-            species_validator = SupportedSpecies(logger=pyseqrna_logger.logger)
+            species_validator = SupportedSpecies(
+                logger=pyseqrna_logger.logger if pyseqrna_logger is not None else None
+            )
             species_validator.validate_options(args)
 
         from .pipeline.pipeline import Pipeline

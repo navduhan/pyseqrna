@@ -39,7 +39,7 @@ import math
 import platform
 import os
 import shutil
-from typing import Dict, List, Optional, Union, Any
+from typing import Any, Dict, List, Mapping, Optional, Union
 from .base import BaseAligner, AlignmentError
 from ...utils.command_builder import config_option_args, join_command, split_option
 
@@ -61,10 +61,10 @@ class StarAligner(BaseAligner):
         dryrun: bool = False,
         dep: str = "",
         cpu_threads: Optional[int] = None,
-        logger=None,
-        dry_run_manager=None,
+        logger: Optional[Any] = None,
+        dry_run_manager: Optional[Any] = None,
         slurm_config: Optional[Dict[str, str]] = None,
-    ):
+    ) -> None:
         """
         Initialize the STAR aligner.
 
@@ -259,10 +259,12 @@ class StarAligner(BaseAligner):
                 return ",".join(job_ids.values())
             return None
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"STAR index building failed: {str(e)}")
 
-    def run_alignment(self, target: Optional[Dict[str, List[str]]] = None, paired: bool = False) -> Dict[str, Any]:
+    def run_alignment(self, target: Optional[Mapping[str, Any]] = None, paired: bool = False) -> Dict[str, Any]:
         """
         Run STAR alignment on RNA-seq reads.
 
@@ -292,10 +294,15 @@ class StarAligner(BaseAligner):
                 skip_flags={"--genomeDir", "--runThreadN", "--outFileNamePrefix", "--readFilesIn", "--readFilesCommand"},
             )
 
+            bam_suffix = (
+                "Aligned.sortedByCoord.out.bam" if "SortedByCoordinate" in extra_args else "Aligned.out.bam"
+            )
+
             commands = {}
             results = {}
 
             for sample_id, file_paths in target.items():
+                reads = self._extract_sample_reads(sample_id, file_paths, paired)
                 # Build STAR alignment command
                 cmd_parts = ["STAR"]
                 cmd_parts.extend(["--genomeDir", str(self.index_dir)])
@@ -303,13 +310,13 @@ class StarAligner(BaseAligner):
                 cmd_parts.extend(["--outFileNamePrefix", str(self.results_dir / f"{sample_id}_")])
 
                 # Handle input files
-                if paired and len(file_paths) >= 2:
-                    cmd_parts.extend(["--readFilesIn", file_paths[0], file_paths[1]])
+                if paired:
+                    cmd_parts.extend(["--readFilesIn", reads[0], reads[1]])
                 else:
-                    cmd_parts.extend(["--readFilesIn", file_paths[0]])
+                    cmd_parts.extend(["--readFilesIn", reads[0]])
 
                 # Decompress reads on the fly only when they are gzipped
-                cmd_parts.extend(self._read_files_command_args(file_paths[:2] if paired else file_paths[:1]))
+                cmd_parts.extend(self._read_files_command_args(reads))
 
                 # Add extra options from the [alignment] section; values hold full flags
                 cmd_parts.extend(extra_args)
@@ -319,7 +326,7 @@ class StarAligner(BaseAligner):
 
                 # Store expected output files
                 results[sample_id] = {
-                    "bam": str(self.results_dir / f"{sample_id}_Aligned.out.bam"),
+                    "bam": str(self.results_dir / f"{sample_id}_{bam_suffix}"),
                     "log": str(self.results_dir / f"{sample_id}_Log.final.out"),
                     "sj": str(self.results_dir / f"{sample_id}_SJ.out.tab"),
                 }
@@ -330,12 +337,18 @@ class StarAligner(BaseAligner):
             job_ids = self.execute_command(commands, str(self.alignment_dir), "star_alignment")
 
             # Add job IDs to results if using SLURM
-            if job_ids:
+            if self.slurm and job_ids:
                 for sample_id, job_id in job_ids.items():
-                    results[sample_id]["job_id"] = job_id
+                    if sample_id in results:
+                        results[sample_id]["job_id"] = job_id
 
             self.logger.info("STAR alignment completed successfully")
             return results
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"STAR alignment failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

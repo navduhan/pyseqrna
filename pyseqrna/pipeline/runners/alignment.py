@@ -31,17 +31,22 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 import shlex
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from ...modules.alignment import create_aligner, get_available_aligners
+
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
 
 
 class AlignmentRunner:
     """Coordinate genome indexing, read alignment, BAM preparation, and alignment statistics."""
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """
         Initialize the alignment runner with a pipeline context.
 
@@ -61,23 +66,27 @@ class AlignmentRunner:
             self.ctx.logger.info("Alignment skipped by user request")
             return True
 
-        # Only check for completed stages if we're in resume mode (not 'all')
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("alignment"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("alignment")
-            completed_tool = stage_metadata.get("tool", "unknown") if stage_metadata else "unknown"
+        ckpt = self.ctx.checkpoint_manager
+        aligner_name = str(self.ctx.alignment_tool).lower()
 
-            if completed_tool == self.ctx.alignment_tool:
+        # Only check for completed stages if we're in resume mode (not 'all')
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("alignment"):
+            stage_metadata = ckpt.get_stage_metadata("alignment")
+            completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
+
+            if completed_tool.lower() == aligner_name:
                 # Load alignment results from checkpoint
                 if stage_metadata and "output_files" in stage_metadata:
-                    self.ctx.alignment_results = stage_metadata["output_files"]
+                    loaded_align = stage_metadata["output_files"]
+                    self.ctx.alignment_results = loaded_align
                     # Validate results exist
-                    if self.ctx.validate_stage_results("alignment", self.ctx.alignment_results):
+                    if isinstance(loaded_align, dict) and self.ctx.validate_stage_results("alignment", loaded_align):
                         self.ctx.logger.info(
                             f"Alignment already completed with {self.ctx.alignment_tool}, loaded and validated results from checkpoint"
                         )
                         return True
                     self.ctx.logger.warning("Alignment results missing, will re-run stage")
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("alignment")
+                    ckpt.mark_stage_incomplete("alignment")
                     self.ctx.alignment_results = None
                     # Fall through and re-run the stage below
                 else:
@@ -88,13 +97,14 @@ class AlignmentRunner:
                     f"Alignment stage completed with {completed_tool}, but {self.ctx.alignment_tool} requested. Will re-run with {self.ctx.alignment_tool}"
                 )
                 # Mark the stage as incomplete so we can re-run with the new tool
-                self.ctx.checkpoint_manager.mark_stage_incomplete("alignment")
+                ckpt.mark_stage_incomplete("alignment")
+                self.ctx.alignment_results = None
 
         self.ctx.logger.info(f"Starting read alignment with {self.ctx.alignment_tool}")
 
         # Load trimming results from checkpoint if not already loaded
-        if self.ctx.trimming_results is None:
-            trimming_metadata = self.ctx.checkpoint_manager.get_stage_metadata("trimming")
+        if self.ctx.trimming_results is None and ckpt is not None:
+            trimming_metadata = ckpt.get_stage_metadata("trimming")
             if trimming_metadata and "output_files" in trimming_metadata:
                 self.ctx.trimming_results = trimming_metadata["output_files"]
                 self.ctx.logger.info("Loaded trimming results from checkpoint")
@@ -110,7 +120,7 @@ class AlignmentRunner:
 
             # Validate alignment tool
             available_aligners = get_available_aligners()
-            if self.ctx.alignment_tool not in available_aligners:
+            if aligner_name not in available_aligners:
                 self.ctx.logger.error(
                     f"Unknown alignment tool: {self.ctx.alignment_tool}. Available: {', '.join(available_aligners)}"
                 )
@@ -118,7 +128,7 @@ class AlignmentRunner:
 
             # Create the alignment module
             aligner = create_aligner(
-                aligner_name=self.ctx.alignment_tool,
+                aligner_name=aligner_name,
                 genome=self.ctx.reference_genome,
                 out_dir=str(self.ctx.output_dir),
                 param_dir=self.ctx.param_dir,
@@ -160,7 +170,7 @@ class AlignmentRunner:
                 paired = self.ctx._detect_paired_end_data()
 
                 # Determine which files to use for alignment
-                alignment_target = {}
+                alignment_target: Dict[str, List[str]] = {}
 
                 if self.ctx.skip_trim or self.ctx.trimming_results is None:
                     # Use original input files when trimming was skipped or not performed
@@ -181,9 +191,16 @@ class AlignmentRunner:
                             # Get the trimmed file path from trimming results
                             trimmed_file = self.ctx.trimming_results[sample_name]
                             if paired and isinstance(trimmed_file, (list, tuple)) and len(trimmed_file) >= 2:
-                                file_path = [trimmed_file[0], trimmed_file[1]]
-                            elif isinstance(trimmed_file, str):
+                                file_path = [str(trimmed_file[0]), str(trimmed_file[1])]
+                            elif isinstance(trimmed_file, str) and trimmed_file:
                                 file_path = [trimmed_file]
+                            elif (
+                                not paired
+                                and isinstance(trimmed_file, (list, tuple))
+                                and len(trimmed_file) >= 1
+                                and trimmed_file[0]
+                            ):
+                                file_path = [str(trimmed_file[0])]
                             else:
                                 # Fallback to original file if trimmed file not found
                                 self.ctx.logger.warning(f"Trimmed file not found for {sample_name}, using original file")
@@ -199,7 +216,7 @@ class AlignmentRunner:
                         alignment_target[sample_name] = file_path
 
                 alignment_threads, alignment_slurm_config = self.ctx._get_sample_parallel_resources(
-                    f"{self.ctx.alignment_tool}_alignment", len(alignment_target)
+                    f"{aligner_name}_alignment", len(alignment_target)
                 )
                 aligner.cpu_threads = alignment_threads
                 aligner.slurm_config = alignment_slurm_config
@@ -213,27 +230,31 @@ class AlignmentRunner:
                 self.ctx.alignment_results = results
 
                 # Capture SLURM job IDs for dependency chaining
-                if self.ctx.slurm and results:
+                if self.ctx.slurm:
                     job_ids = [
-                        info.get("job_id", "") for info in results.values() if isinstance(info, dict) and info.get("job_id")
+                        str(info.get("job_id", ""))
+                        for info in (results or {}).values()
+                        if isinstance(info, dict) and info.get("job_id")
                     ]
-                    if job_ids:
-                        self.ctx._last_slurm_job_id = ",".join(job_ids)
+                    self.ctx._last_slurm_job_id = ",".join(job_ids) if job_ids else ""
 
                 # Record executed commands from the module
-                if hasattr(aligner, "command_executor") and hasattr(aligner.command_executor, "executed_commands"):
-                    self.ctx.dry_run_manager.record_executed_commands(aligner.command_executor.executed_commands)
+                cmd_exec = getattr(aligner, "command_executor", None)
+                executed = getattr(cmd_exec, "executed_commands", None)
+                if isinstance(executed, list):
+                    self.ctx.dry_run_manager.record_executed_commands(executed)
 
                 # Mark alignment as complete and save results in checkpoint
-                self.ctx.checkpoint_manager.mark_stage_complete(
-                    "alignment",
-                    metadata={
-                        "tool": self.ctx.alignment_tool,
-                        "output_files": results,
-                        "input_files": alignment_target,
-                    },
-                    dry_run=self.ctx.dryrun,
-                )
+                if ckpt is not None:
+                    ckpt.mark_stage_complete(
+                        "alignment",
+                        metadata={
+                            "tool": aligner_name,
+                            "output_files": results,
+                            "input_files": alignment_target,
+                        },
+                        dry_run=self.ctx.dryrun,
+                    )
                 return True
             except Exception as e:
                 self.ctx.logger.error(f"{self.ctx.alignment_tool} alignment failed: {e}")
@@ -378,10 +399,11 @@ class AlignmentRunner:
             self.ctx.logger.info("Skipping BAM preparation because alignment is skipped")
             return True
 
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("bam_preparation"):
+        ckpt = self.ctx.checkpoint_manager
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("bam_preparation"):
             if self._load_prepared_bams_from_checkpoint():
                 return True
-            self.ctx.checkpoint_manager.mark_stage_incomplete("bam_preparation")
+            ckpt.mark_stage_incomplete("bam_preparation")
 
         if not self._load_alignment_results_from_checkpoint():
             self.ctx.logger.error("Alignment must be completed before BAM preparation")
@@ -460,7 +482,7 @@ class AlignmentRunner:
             elif commands:
                 self.ctx.logger.info(f"Preparing {len(commands)} BAM file(s) for downstream reuse")
                 if self.ctx.slurm:
-                    self.ctx.command_executor.execute_slurm(
+                    slurm_jobs = self.ctx.command_executor.execute_slurm(
                         commands=commands,
                         tool_name="bam_preparation",
                         job_name="bam_preparation",
@@ -468,6 +490,7 @@ class AlignmentRunner:
                         dependency=self.ctx._last_slurm_job_id,
                         slurm_config=slurm_config,
                     )
+                    self.ctx._last_slurm_job_id = ",".join(slurm_jobs.values()) if slurm_jobs else ""
                 else:
                     local_results = self.ctx.command_executor.execute_local(
                         commands=commands,
@@ -497,15 +520,16 @@ class AlignmentRunner:
             prepared_results = self._merge_alignment_metadata(prepared_results, source_alignment=raw_alignment_snapshot)
             self.ctx.prepared_bam_results = prepared_results
             self.ctx.alignment_results = prepared_results
-            self.ctx.checkpoint_manager.mark_stage_complete(
-                "bam_preparation",
-                metadata={
-                    "tool": "samtools",
-                    "output_files": prepared_results,
-                    "samples_processed": len(prepared_results),
-                },
-                dry_run=self.ctx.dryrun,
-            )
+            if ckpt is not None:
+                ckpt.mark_stage_complete(
+                    "bam_preparation",
+                    metadata={
+                        "tool": "samtools",
+                        "output_files": prepared_results,
+                        "samples_processed": len(prepared_results),
+                    },
+                    dry_run=self.ctx.dryrun,
+                )
             self.ctx.logger.info("BAM preparation completed successfully")
             return True
 
@@ -519,7 +543,8 @@ class AlignmentRunner:
             self.ctx.logger.info("Skipping alignment statistics as requested")
             return True
 
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("alignment_stats"):
+        ckpt = self.ctx.checkpoint_manager
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("alignment_stats"):
             self.ctx.logger.info("Alignment statistics already completed, skipping")
             return True
 
@@ -527,8 +552,8 @@ class AlignmentRunner:
             self.ctx.logger.error("Alignment or BAM preparation must be completed before alignment statistics")
             return False
 
-        if self.ctx.trimming_results is None and self.ctx.checkpoint_manager.is_stage_complete("trimming"):
-            trim_meta = self.ctx.checkpoint_manager.get_stage_metadata("trimming") or {}
+        if self.ctx.trimming_results is None and ckpt is not None and ckpt.is_stage_complete("trimming"):
+            trim_meta = ckpt.get_stage_metadata("trimming") or {}
             if "output_files" in trim_meta:
                 self.ctx.trimming_results = trim_meta["output_files"]
 
@@ -536,11 +561,19 @@ class AlignmentRunner:
         try:
             from pyseqrna.modules.alignment import AlignmentStats
 
+            trimmed_dict: Dict[str, Union[str, List[str]]] = {}
+            if isinstance(self.ctx.trimming_results, dict):
+                for sample_key, paths in self.ctx.trimming_results.items():
+                    if isinstance(paths, (list, tuple)):
+                        trimmed_dict[sample_key] = [str(p) for p in paths]
+                    elif isinstance(paths, str):
+                        trimmed_dict[sample_key] = paths
+
             alignment_stats_dir = Path(self.ctx.output_dir) / "2.Alignment" / "alignment_stats"
             stats_module = AlignmentStats(
                 sample_dict=self.ctx.sample_dict,
-                trimmed_dict=self.ctx.trimming_results,
-                bam_dict=self.ctx.alignment_results,
+                trimmed_dict=trimmed_dict,
+                bam_dict=self.ctx.alignment_results or {},
                 trimming_stats=self.ctx.trimming_stats_results,
                 out_dir=str(alignment_stats_dir),
                 cpu_threads=self.ctx.threads,
@@ -552,22 +585,31 @@ class AlignmentRunner:
                 alignment_tool=self.ctx.alignment_tool,
             )
 
-            self.ctx.alignment_stats_results = stats_module.run()
+            stats_ok = stats_module.run()
+            if stats_ok is False:
+                self.ctx.logger.error("Alignment statistics calculation reported failure")
+                return False
+            self.ctx.alignment_stats_results = (
+                stats_ok
+                if isinstance(stats_ok, dict)
+                else dict(getattr(stats_module, "sample_stats", {}) or {})
+            )
             summary = stats_module.summarize_results(self.ctx.alignment_stats_results)
             self.ctx.logger.info("Alignment statistics summary:")
             for line in summary.split("\n"):
                 if line.strip():
                     self.ctx.logger.info(line)
 
-            self.ctx.checkpoint_manager.mark_stage_complete(
-                "alignment_stats",
-                metadata={
-                    "tool": "alignment_stats",
-                    "source": stats_module.resolved_source,
-                    "output_dir": str(alignment_stats_dir),
-                },
-                dry_run=self.ctx.dryrun,
-            )
+            if ckpt is not None:
+                ckpt.mark_stage_complete(
+                    "alignment_stats",
+                    metadata={
+                        "tool": "alignment_stats",
+                        "source": stats_module.resolved_source,
+                        "output_dir": str(alignment_stats_dir),
+                    },
+                    dry_run=self.ctx.dryrun,
+                )
             self.ctx.logger.info("Alignment statistics completed successfully")
             return True
 

@@ -23,7 +23,7 @@ Functions:
 :Version: 1.0.0
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Mapping, Optional
 from .base import BaseQuantifier, QuantificationError
 from .featurecounts import FeatureCountsQuantifier
 from .htseq import HTSeqQuantifier
@@ -58,7 +58,7 @@ def get_default_quantifier() -> str:
 
 def create_quantifier(
     quantifier_name: str,
-    bam_dict: Dict[str, List[str]],
+    bam_dict: Mapping[str, Any],
     annotation_file: str,
     out_dir: str,
     param_dir: Optional[str] = None,
@@ -69,8 +69,8 @@ def create_quantifier(
     cpu_threads: Optional[int] = None,
     memory: Optional[int] = None,
     logger: Optional[Any] = None,
-    dry_run_manager=None,
-    **kwargs,
+    dry_run_manager: Optional[Any] = None,
+    **kwargs: Any,
 ) -> BaseQuantifier:
     """
     Factory function to create quantifier instances.

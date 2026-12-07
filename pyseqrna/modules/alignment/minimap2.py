@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
 """
 
 import os
-from typing import Dict, List, Optional, Union, Any
+from typing import Any, Dict, List, Mapping, Optional, Union
 from .base import BaseAligner, AlignmentError
 from ...utils.command_builder import join_command, split_option
 
@@ -53,14 +53,14 @@ class Minimap2Aligner(BaseAligner):
         genome: str,
         out_dir: str,
         param_dir: Optional[str] = None,
-        logger=None,
+        logger: Optional[Any] = None,
         dryrun: bool = False,
         cpu_threads: Optional[int] = None,
         slurm: bool = False,
         dep: str = "",
-        dry_run_manager=None,
+        dry_run_manager: Optional[Any] = None,
         slurm_config: Optional[Dict[str, str]] = None,
-    ):
+    ) -> None:
         """
         Initialize Minimap2 aligner.
 
@@ -100,7 +100,9 @@ class Minimap2Aligner(BaseAligner):
         """
         try:
             # Check for Minimap2 index file
-            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self.genome))
+            genome_base = self.file_manager.extract_name_without_extension(
+                os.path.basename(self._genome_index_path())
+            )
             index_file = self.index_dir / f"{genome_base}.mmi"
 
             # Check if index file exists (quietly)
@@ -170,10 +172,12 @@ class Minimap2Aligner(BaseAligner):
                 return ",".join(job_ids.values())
             return None
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"Minimap2 index building failed: {str(e)}")
 
-    def run_alignment(self, target: Optional[Dict[str, List[str]]] = None, paired: bool = False) -> Dict[str, Any]:
+    def run_alignment(self, target: Optional[Mapping[str, Any]] = None, paired: bool = False) -> Dict[str, Any]:
         """
         Run Minimap2 alignment on RNA-seq reads.
 
@@ -197,37 +201,40 @@ class Minimap2Aligner(BaseAligner):
 
             # Get Minimap2 alignment parameters from config
             alignment_config = self.minimap2_config.get("alignment", {})
+            extra_flags: List[str] = []
+            for param, value in alignment_config.items():
+                if param not in ["threads", "index_dir", "reference"] and value and str(value).strip().upper() != "NA":
+                    if str(value).strip().startswith("-"):
+                        extra_flags.extend(split_option(value))
+            # samtools view requires SAM output (-a or combined -ax)
+            if not any(tok == "-a" or (tok.startswith("-a") and not tok.startswith("--")) for tok in extra_flags):
+                extra_flags.insert(0, "-a")
+
+            genome_base = self.file_manager.extract_name_without_extension(
+                os.path.basename(self._genome_index_path())
+            )
+            index_file = str(self.index_dir / f"{genome_base}.mmi")
 
             commands = {}
             results = {}
 
             for sample_id, file_paths in target.items():
-                # Build Minimap2 alignment command
-                genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self.genome))
-                index_file = str(self.index_dir / f"{genome_base}.mmi")
+                reads = self._extract_sample_reads(sample_id, file_paths, paired)
                 # Put output files directly in tool results directory
                 output_bam = str(self.results_dir / f"{sample_id}_aligned.bam")
 
                 # Minimap2 alignment command - start with base command
-                cmd_parts = ["minimap2"]
-                cmd_parts.extend(["-t", str(self.cpu_threads)])
-
-                # Add all parameters from config including preset and SAM output
-                alignment_config = self.minimap2_config.get("alignment", {})
-                for param, value in alignment_config.items():
-                    if param not in ["threads", "index_dir", "reference"] and value and value != "NA":
-                        # Handle parameters that already include the flag
-                        if value.startswith("-"):
-                            cmd_parts.extend(split_option(value))
+                cmd_parts = ["minimap2", "-t", str(self.cpu_threads)]
+                cmd_parts.extend(extra_flags)
 
                 # Add index file
                 cmd_parts.append(index_file)
 
                 # Handle input files
-                if paired and len(file_paths) >= 2:
-                    cmd_parts.extend([file_paths[0], file_paths[1]])
+                if paired:
+                    cmd_parts.extend([reads[0], reads[1]])
                 else:
-                    cmd_parts.append(file_paths[0])
+                    cmd_parts.append(reads[0])
 
                 # Add output processing pipeline
                 cmd_parts.extend(["|", "samtools", "view", "-bS", "-"])
@@ -254,12 +261,18 @@ class Minimap2Aligner(BaseAligner):
             job_ids = self.execute_command(commands, str(self.alignment_dir), "minimap2_alignment")
 
             # Add job IDs to results if using SLURM
-            if job_ids:
+            if self.slurm and job_ids:
                 for sample_id, job_id in job_ids.items():
-                    results[sample_id]["job_id"] = job_id
+                    if sample_id in results:
+                        results[sample_id]["job_id"] = job_id
 
             self.logger.info("Minimap2 alignment completed successfully")
             return results
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"Minimap2 alignment failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

@@ -57,6 +57,8 @@ from .base import (
 
 __author__ = "Naveen Duhan"
 
+_NORMAL_MAD_SCALE = 0.6744897501960817  # norm.ppf(0.75), equivalent to scale='normal'
+
 
 class MAPDispersionEstimator(BaseDispersionEstimator):
     """Empirical Bayes MAP dispersion estimator with parametric, local, or mean trend prior.
@@ -257,7 +259,7 @@ class MAPDispersionEstimator(BaseDispersionEstimator):
         # Step 3: Empirical Bayes log-dispersion prior variance & outlier detection
         if np.sum(above_floor) >= 3:
             log_resid = np.log(alpha_gw[above_floor]) - np.log(alpha_trend[above_floor])
-            mad_sd = float(median_abs_deviation(log_resid, scale="normal", nan_policy="omit"))
+            mad_sd = float(median_abs_deviation(log_resid, scale=_NORMAL_MAD_SCALE, nan_policy="omit"))
             if not np.isfinite(mad_sd) or mad_sd <= 0:
                 mad_sd = float(np.std(log_resid))
             obs_var = mad_sd**2

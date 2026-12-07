@@ -44,7 +44,7 @@ except ImportError:
     # Fallback for Python < 3.9
     pass
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any
+from typing import Any, Dict, List, Mapping, Optional, Union
 from abc import ABC, abstractmethod
 
 # Import utility modules
@@ -103,7 +103,7 @@ class BaseAligner(ABC):
         dep: str = "",
         cpu_threads: Optional[int] = None,
         logger: Any = None,
-        dry_run_manager=None,
+        dry_run_manager: Optional[Any] = None,
         slurm_config: Optional[Dict[str, str]] = None,
     ) -> None:
         """
@@ -158,17 +158,12 @@ class BaseAligner(ABC):
         self.slurm_config = slurm_config or {}
         self.local_jobs = max(1, int((self.slurm_config or {}).get("local_jobs", 1) or 1))
 
-        # Initialize threads to None, will be set after config load
-        self.cpu_threads = None
-
-        # Load configuration if provided
-        self.config = None
-        if param_dir:
-            self.config = self.load_config(param_dir)
-
         # Determine aligner name from class name
         self.name = self.__class__.__name__.replace("Aligner", "").lower()
         self.logger.debug(f"Initializing {self.name} aligner")
+
+        # Tool-specific configurations are loaded via load_config() using self.param_dir
+        self.config: Optional[Dict[str, Any]] = None
 
         # Set up alignment directories
         self.alignment_dir = self.out_dir / "2.Alignment"
@@ -186,6 +181,7 @@ class BaseAligner(ABC):
             self.results_dir.mkdir(parents=True, exist_ok=True)
 
         # Set up CPU threads with intelligent fallback strategy
+        self.cpu_threads: int = 1
         self._setup_cpu_threads(cpu_threads)
 
         self.logger.debug(f"{self.name} aligner initialization complete")
@@ -293,7 +289,7 @@ class BaseAligner(ABC):
         pass
 
     @abstractmethod
-    def run_alignment(self, target: Optional[Dict[str, List[str]]] = None, paired: bool = False) -> Dict[str, Any]:
+    def run_alignment(self, target: Optional[Mapping[str, Any]] = None, paired: bool = False) -> Dict[str, Any]:
         """
         Align reads against the indexed reference genome.
 
@@ -308,6 +304,41 @@ class BaseAligner(ABC):
             AlignmentError: If alignment fails
         """
         pass
+
+    def _extract_sample_reads(self, sample_id: str, file_paths: Any, paired: bool) -> List[str]:
+        """
+        Extract R1 (and R2 when ``paired=True``) FASTQ paths from any PySeqRNA sample entry shape.
+
+        Supports single string paths (single-end ``trimmed_dict``), 1- or 2-element lists/tuples,
+        and 3- or 4-element raw ``sample_dict`` entries ``[sample_id, group, R1, (R2)]``.
+        """
+        if isinstance(file_paths, (str, Path)):
+            entries = [str(file_paths)] if str(file_paths) else []
+        elif isinstance(file_paths, (list, tuple)):
+            entries = [str(item) for item in file_paths if item is not None and str(item) != ""]
+        elif isinstance(file_paths, Mapping):
+            raw_reads = file_paths.get("reads")
+            if isinstance(raw_reads, (list, tuple)):
+                entries = [str(item) for item in raw_reads if item]
+            else:
+                entries = [str(v) for k in ("r1", "r2", "fastq") if (v := file_paths.get(k))]
+        else:
+            raise AlignmentError(f"Unsupported read entry for sample '{sample_id}': {file_paths!r}")
+
+        if paired:
+            if len(entries) >= 4:
+                return [entries[2], entries[3]]
+            if len(entries) == 2:
+                return [entries[0], entries[1]]
+            raise AlignmentError(
+                f"Paired-end alignment requires 2 read files for sample '{sample_id}', got {len(entries)}"
+            )
+
+        if len(entries) >= 3:
+            return [entries[2]]
+        if len(entries) >= 1:
+            return [entries[0]]
+        raise AlignmentError(f"No read files provided for sample '{sample_id}'")
 
     def load_config(self, default_config_name: str) -> Dict[str, Any]:
         """
@@ -379,10 +410,13 @@ class BaseAligner(ABC):
                     outdir=output_dir,
                     max_workers=self.local_jobs,
                 )
-                failed = [sample for sample, ok in local_results.items() if not ok]
-                if failed:
-                    raise AlignmentError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
-                return local_results
+                if isinstance(local_results, dict):
+                    failed = [sample for sample, ok in local_results.items() if not ok]
+                    if failed:
+                        raise AlignmentError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
+                return {}
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"Command execution failed: {str(e)}")
 
@@ -466,6 +500,8 @@ class BaseAligner(ABC):
 
     def _genome_index_path(self) -> str:
         """Return the path of the genome copy inside the index directory (.gz removed)."""
+        if not self.genome:
+            raise AlignmentError("No genome file provided")
         genome_basename = os.path.basename(self.genome)
         if genome_basename.endswith(".gz"):
             genome_basename = genome_basename[: -len(".gz")]
@@ -498,7 +534,7 @@ class BaseAligner(ABC):
         # Handle gzipped files
         if self.genome.endswith(".gz"):
             # Remove .gz extension from basename for the copied file
-            genome_basename = genome_basename.replace(".gz", "")
+            genome_basename = genome_basename[: -len(".gz")]
 
             if not self.dryrun:
                 # Decompress and copy
@@ -538,3 +574,6 @@ class BaseAligner(ABC):
                 self.logger.info(f"DRYRUN: Would copy {self.genome} to {genome_path_in_index}")
 
         return str(genome_path_in_index)
+
+
+__author__ = "Naveen Duhan"

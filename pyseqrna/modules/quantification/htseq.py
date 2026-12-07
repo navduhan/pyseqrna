@@ -37,7 +37,7 @@ Classes / Functions / Exceptions:
 
 import os
 import shutil
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from .base import BaseQuantifier, QuantificationError
@@ -56,7 +56,7 @@ class HTSeqQuantifier(BaseQuantifier):
         executable_path (str): Path to htseq-count executable
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Initialize HTSeqQuantifier.
 
@@ -65,7 +65,7 @@ class HTSeqQuantifier(BaseQuantifier):
             **kwargs: Keyword arguments passed to BaseQuantifier
         """
         super().__init__(*args, **kwargs)
-        self.executable_path = None
+        self.executable_path: Optional[str] = None
         self._find_executable()
 
     def _find_executable(self) -> None:
@@ -93,16 +93,6 @@ class HTSeqQuantifier(BaseQuantifier):
             bool: True if htseq-count is available, False otherwise
         """
         return self.executable_path is not None
-
-    def _detect_annotation_format(self) -> str:
-        """
-        Detect if the annotation file is GTF or GFF based on extension.
-        Returns 'GTF' or 'GFF'.
-        """
-        ext = os.path.splitext(self.annotation_file)[1].lower()
-        if ext in [".gtf"]:
-            return "GTF"
-        return "GFF"
 
     def _get_config_parameters(self) -> Dict[str, str]:
         """
@@ -186,7 +176,7 @@ class HTSeqQuantifier(BaseQuantifier):
             DataFrame containing the final count matrix
         """
         try:
-            count_data = None
+            count_data: Optional[pd.DataFrame] = None
             sample_columns = ["Gene"]
             for sample_id in self.bam_dict.keys():
                 output_file = self.out_dir / f"{sample_id}_counts.txt"
@@ -195,13 +185,14 @@ class HTSeqQuantifier(BaseQuantifier):
                     continue
                 try:
                     df = pd.read_csv(output_file, sep="\t", header=None, names=["Gene", "Count"])
-                    df_clean = df[~df["Gene"].str.startswith("__")].copy()
-                    if len(df_clean) == 0:
+                    gene_series = df["Gene"].astype(str)
+                    df_clean = pd.DataFrame(df.loc[~gene_series.str.startswith("__")]).copy()
+                    if df_clean.empty:
                         self.logger.warning(f"No gene counts found in {output_file}")
                         continue
                     if count_data is None:
-                        count_data = df_clean[["Gene"]].copy()
-                    count_data[sample_id] = df_clean["Count"].values
+                        count_data = pd.DataFrame({"Gene": df_clean["Gene"].astype(str).to_numpy()})
+                    count_data[sample_id] = df_clean["Count"].to_numpy()
                     sample_columns.append(sample_id)
                     if not self.dryrun:
                         output_file.unlink()
@@ -209,7 +200,7 @@ class HTSeqQuantifier(BaseQuantifier):
                 except Exception as e:
                     self.logger.error(f"Error processing output file for {sample_id}: {str(e)}")
                     continue
-            if count_data is None or len(count_data) == 0:
+            if count_data is None or count_data.empty:
                 self.logger.error("No valid count data found")
                 return pd.DataFrame()
             count_data = self._clean_gene_column(count_data, gene_col="Gene")
@@ -259,9 +250,17 @@ class HTSeqQuantifier(BaseQuantifier):
                 raise QuantificationError("No valid commands generated")
 
             # Execute commands
-            self.execute_command(commands, str(self.out_dir), "htseq-count")
+            job_ids = self.execute_command(commands, str(self.out_dir), "htseq-count")
+            if self.slurm and job_ids:
+                self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
 
             if not self.dryrun:
+                if self.slurm and job_ids and not any(
+                    (self.out_dir / f"{sid}_counts.txt").exists() for sid in self.bam_dict
+                ):
+                    self.logger.info(f"Submitted htseq-count SLURM job(s): {self.job_id}")
+                    return pd.DataFrame()
+
                 # Process output files and create count matrix
                 count_matrix = self._process_output_files()
 
@@ -287,6 +286,8 @@ class HTSeqQuantifier(BaseQuantifier):
                 ]
                 return pd.DataFrame(mock_data, columns=sample_names)
 
+        except QuantificationError:
+            raise
         except Exception as e:
             self.logger.error(f"HTSeq-count quantification failed: {str(e)}")
             raise QuantificationError(f"HTSeq-count quantification failed: {str(e)}")

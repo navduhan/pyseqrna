@@ -1,11 +1,26 @@
-import pytest
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Unit tests for optional R-backed DESeq2 differential expression wrapper initialization and execution.
+
+:Created: September 4, 2021
+:Updated: April 19, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
+
+from unittest.mock import MagicMock, patch
+
 import pandas as pd
-from unittest.mock import patch, MagicMock
+import pytest
+
 from pyseqrna.modules.diffexp.deseq2 import DESeq2DiffExp
 
 
 @pytest.fixture
 def mock_deseq2_config():
+    """Return minimal mock DESeq2 configuration dictionary."""
     return {"deseq2": {"fitType": "parametric"}}
 
 
@@ -77,3 +92,6 @@ def test_run_analysis_mock(mock_verify, mock_check_r, mock_deseq2_config, temp_o
         results = de.run(save_results=False, filter_results=False)
 
         assert "combined_results" in results["results"]
+
+
+__author__ = "Naveen Duhan"

@@ -37,7 +37,7 @@ Classes / Functions / Exceptions:
 
 import shutil
 import subprocess
-from typing import List, Union, Tuple
+from typing import Any, List, Tuple, Union
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
@@ -52,14 +52,14 @@ class TrimGaloreTrimmer(ReadTrimmer):
     automated quality and adapter trimming optimized for Illumina data.
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         """Initialize TrimGalore trimmer with tool-specific attributes."""
         self.name = "trim_galore"
         self.has_fastqc = True  # Trim Galore has built-in FastQC support
 
         super().__init__(**kwargs)
 
-    def _init_specific(self, **kwargs):
+    def _init_specific(self, **kwargs: Any) -> None:
         """
         Perform TrimGalore-specific initialization after base initialization.
 
@@ -112,7 +112,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
 
         self.logger.debug(f"TrimGalore trimmer initialization complete. FastQC available: {self.has_fastqc}")
 
-    def _resolve_config_threads(self):
+    def _resolve_config_threads(self) -> None:
         """Pre-resolve thread counts in config to avoid repeated ResourceManager calls."""
         trim_galore_config = self.trim_galore_config.get("trim_galore", {})
 
@@ -215,7 +215,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
         config = self.trim_galore_config
 
         # Get trim_galore-specific config
-        trim_galore_config = config["trim_galore"]
+        trim_galore_config = config.get("trim_galore", {})
 
         # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
@@ -310,15 +310,15 @@ class TrimGaloreTrimmer(ReadTrimmer):
             return True
         return super().validate_output_files(output_files)
 
-    def prepare_output_file(self, sample_name: str) -> str:
+    def prepare_output_file(self, sample_name: str) -> Union[str, Tuple[str, str]]:
         """
-        Override base method to return the actual trimmed file path.
+        Override base method to return the actual trimmed file path(s).
 
         Args:
             sample_name: Name of the sample
 
         Returns:
-            Path to the trimmed file for the sample
+            Path (single-end) or ``(R1, R2)`` tuple (paired-end) to the trimmed file(s) for the sample.
         """
         # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
@@ -341,7 +341,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
         else:
             # For single-end
             trimmed_file = output_dir / f"{sample_name}_trimmed.fq.gz"
+            return str(trimmed_file)
 
-        return str(trimmed_file)
 
-        return False
+__author__ = "Naveen Duhan"

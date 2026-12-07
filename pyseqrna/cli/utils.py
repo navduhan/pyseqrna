@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
@@ -45,7 +46,7 @@ Classes / Functions / Exceptions:
 """
 
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import Any, Dict, List, Optional
 import pandas as pd
 
 
@@ -301,13 +302,17 @@ def _find_first_bam(alignment_dir: Path, patterns: List[str], dryrun: bool = Fal
 
 
 def _default_bam_patterns(alignment_tool: Optional[str]) -> List[str]:
-    """Return PySeqRNA and common external BAM patterns."""
+    """Return PySeqRNA and common external BAM patterns, prioritizing prepared sorted BAMs."""
     tool_patterns = {
-        "star": ["star_results/{sample}_Aligned.out.bam"],
-        "hisat2": ["hisat2_results/{sample}_aligned.bam"],
-        "bowtie2": ["bowtie2_results/{sample}_aligned.bam"],
-        "bwa": ["bwa_results/{sample}_aligned.bam"],
-        "minimap2": ["minimap2_results/{sample}_aligned.bam"],
+        "star": [
+            "bam_preparation/{sample}_sorted.bam",
+            "star_results/{sample}_Aligned.sortedByCoord.out.bam",
+            "star_results/{sample}_Aligned.out.bam",
+        ],
+        "hisat2": ["bam_preparation/{sample}_sorted.bam", "hisat2_results/{sample}_aligned.bam"],
+        "bowtie2": ["bam_preparation/{sample}_sorted.bam", "bowtie2_results/{sample}_aligned.bam"],
+        "bwa": ["bam_preparation/{sample}_sorted.bam", "bwa_results/{sample}_aligned.bam"],
+        "minimap2": ["bam_preparation/{sample}_sorted.bam", "minimap2_results/{sample}_aligned.bam"],
     }
     patterns = []
     if alignment_tool:
@@ -411,9 +416,9 @@ def _read_gene_ids_for_annotation(file_path: Path) -> List[str]:
     return df["Gene"].dropna().astype(str).tolist()
 
 
-def _prepare_annotation_inputs(gene_files: List[Path], outdir: Path, dryrun: bool) -> List[Dict[str, object]]:
+def _prepare_annotation_inputs(gene_files: List[Path], outdir: Path, dryrun: bool) -> List[Dict[str, Any]]:
     """Prepare GO txt and KEGG csv inputs for annotation modules."""
-    prepared = []
+    prepared: List[Dict[str, Any]] = []
     prep_dir = outdir / "annotation_inputs"
     if not dryrun:
         prep_dir.mkdir(parents=True, exist_ok=True)
@@ -438,3 +443,6 @@ def _prepare_annotation_inputs(gene_files: List[Path], outdir: Path, dryrun: boo
         )
 
     return prepared
+
+
+__author__ = "Naveen Duhan"

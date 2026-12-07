@@ -121,4 +121,5 @@ __all__ = [
     "get_default_annotation_service",
     "AVAILABLE_SERVICES",
     "DEFAULT_SERVICE",
+    "__version__",
 ]

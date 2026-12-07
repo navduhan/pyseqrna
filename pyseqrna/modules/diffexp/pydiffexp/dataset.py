@@ -36,6 +36,7 @@ References:
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
@@ -76,7 +77,7 @@ def _read_table(path: Union[str, Path]) -> pd.DataFrame:
 
 def filter_by_expr(
     counts: np.ndarray,
-    group: Optional[Sequence[Any]] = None,
+    group: Optional[Union[Sequence[Any], np.ndarray]] = None,
     lib_sizes: Optional[np.ndarray] = None,
     min_count: float = 10.0,
     min_total_count: float = 15.0,
@@ -184,14 +185,14 @@ class DiffExpDataset:
         if resolved_sample_col is not None:
             if resolved_sample_col not in meta_df.columns:
                 raise DataValidationError(f"sample_column '{resolved_sample_col}' not found in sample_metadata")
-            sample_id_series = meta_df[resolved_sample_col].astype(str)
-            if sample_id_series.duplicated().any():
-                dups = sample_id_series[sample_id_series.duplicated()].unique().tolist()
+            sample_id_series = pd.Series(meta_df[resolved_sample_col], dtype="object").astype(str)
+            if bool(sample_id_series.duplicated().any()):
+                dups = pd.unique(sample_id_series[sample_id_series.duplicated()]).tolist()
                 raise DataValidationError(f"Duplicate sample IDs in sample_metadata: {dups}")
-            meta_df = meta_df.set_index(sample_id_series, drop=False)
+            meta_df = meta_df.set_index(pd.Index(sample_id_series), drop=False)
         else:
             meta_df.index = meta_df.index.astype(str)
-            if meta_df.index.duplicated().any():
+            if bool(meta_df.index.duplicated().any()):
                 raise DataValidationError("Duplicate sample index entries found in sample_metadata")
         meta_df.index.name = "sample"
 
@@ -200,18 +201,19 @@ class DiffExpDataset:
         if isinstance(counts, pd.DataFrame):
             cdf = counts.copy()
             if gene_column and gene_column in cdf.columns:
-                feature_ids = cdf[gene_column].astype(str)
-                if feature_ids.duplicated().any():
-                    dups = feature_ids[feature_ids.duplicated()].unique()[:5].tolist()
+                feature_ids = pd.Series(cdf[gene_column], dtype="object").astype(str)
+                if bool(feature_ids.duplicated().any()):
+                    dups = pd.unique(feature_ids[feature_ids.duplicated()])[:5].tolist()
                     raise DataValidationError(f"Duplicate feature IDs in '{gene_column}': {dups}")
                 cdf = cdf.drop(columns=[gene_column])
-                cdf.index = feature_ids
+                cdf.index = pd.Index(feature_ids)
             else:
                 # Check if first non-numeric column holds gene IDs when index is RangeIndex
                 non_numeric = [c for c in cdf.columns if not pd.api.types.is_numeric_dtype(cdf[c])]
                 if len(non_numeric) == 1 and isinstance(cdf.index, pd.RangeIndex):
                     gcol = non_numeric[0]
-                    cdf = cdf.set_index(cdf[gcol].astype(str)).drop(columns=[gcol])
+                    gcol_series = pd.Series(cdf[gcol], dtype="object").astype(str)
+                    cdf = cdf.set_index(pd.Index(gcol_series)).drop(columns=[gcol])
 
             col_str = [str(c) for c in cdf.columns]
             idx_str = [str(i) for i in cdf.index]
@@ -260,6 +262,15 @@ class DiffExpDataset:
             )
             if len(resolved_genes) != count_array.shape[1]:
                 raise DataValidationError("Length of gene_names must match gene dimension of counts")
+
+        if len(set(resolved_genes)) != len(resolved_genes):
+            seen_g: set[str] = set()
+            dup_g: list[str] = []
+            for g_id in resolved_genes:
+                if g_id in seen_g and g_id not in dup_g:
+                    dup_g.append(g_id)
+                seen_g.add(g_id)
+            raise DataValidationError(f"Duplicate feature IDs found in count matrix: {dup_g[:5]}")
 
         if not np.all(np.isfinite(count_array)):
             raise DataValidationError("counts contain NaN or infinite values")
@@ -323,7 +334,7 @@ class DiffExpDataset:
     @property
     def shape(self) -> tuple[int, int]:
         """Return dataset shape as (n_samples, n_genes)."""
-        return self._counts.shape
+        return (int(self._counts.shape[0]), int(self._counts.shape[1]))
 
     @property
     def library_sizes(self) -> np.ndarray:
@@ -514,10 +525,11 @@ class DiffExpDataset:
             AnnData object with `.X` holding raw counts, `.obs` sample metadata, and `.var` gene metadata.
         """
         try:
-            from anndata import AnnData
+            anndata_mod = importlib.import_module("anndata")
+            ann_cls = anndata_mod.AnnData
         except ImportError as exc:
             raise ImportError("Optional dependency 'anndata' is required for to_anndata()") from exc
-        adata = AnnData(
+        adata = ann_cls(
             X=self._counts.copy(),
             obs=self._sample_metadata.copy(),
             var=self._gene_metadata.copy(),

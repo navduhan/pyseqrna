@@ -197,10 +197,7 @@ def fit_nb_glm(
         mean_scale = np.mean(scales, axis=0, keepdims=True)
         scaled_prior = prior_count * (scales / np.maximum(mean_scale, 1e-12))
         y = y_raw + scaled_prior
-        # Scale offset correspondingly (analogous to edgeR mglmLevenberg prior.count)
-        off_work = np.log(scales + 2.0 * scaled_prior * 0.0 + 1e-300)
-        # Note: for intercept-included designs, proportional prior counts shift all means equally when
-        # added to counts while preserving relative library offsets:
+        # Proportional prior counts shift expected counts equally while preserving relative log offsets
         off_work = off
     else:
         y = y_raw
@@ -355,7 +352,10 @@ def fit_nb_glm(
             w_final = w_final * w_obs_v
 
         a_mat = np.einsum("ni,nm,nj->mij", x_mat, w_final, x_mat)
-        b_inv = np.linalg.inv(a_mat + ridge_mat[None, :, :])
+        try:
+            b_inv = np.linalg.inv(a_mat + ridge_mat[None, :, :])
+        except np.linalg.LinAlgError:
+            b_inv = np.linalg.pinv(a_mat + ridge_mat[None, :, :])
         # Exact ridge sandwich covariance: B @ A @ B
         cov_v = b_inv @ a_mat @ b_inv
         var_diag = np.maximum(np.diagonal(cov_v, axis1=1, axis2=2), 0.0)

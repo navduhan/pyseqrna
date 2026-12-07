@@ -27,12 +27,13 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+import numpy as np
 import pandas as pd
 
-from .constants import COLUMN_GLOSSARY, FILE_PATTERNS, TABLE_EXTENSIONS
+from .constants import COLUMN_GLOSSARY, FILE_PATTERNS, TABLE_EXTENSIONS, _ReportMixinBase
 
 
-class ReportInventoryMixin:
+class ReportInventoryMixin(_ReportMixinBase):
     """Mixin scanning pipeline directories and building preview tables for reporting."""
 
     def _load_checkpoint(self) -> Dict[str, Any]:
@@ -42,7 +43,8 @@ class ReportInventoryMixin:
             return {}
         try:
             with checkpoint_file.open("r", encoding="utf-8") as handle:
-                return json.load(handle)
+                data = json.load(handle)
+                return data if isinstance(data, dict) else {}
         except Exception as exc:
             self._log("warning", f"Could not read checkpoint file: {exc}")
             return {}
@@ -60,6 +62,11 @@ class ReportInventoryMixin:
                 return pd.read_excel(path)
             if suffix == ".csv":
                 return pd.read_csv(path, comment="#")
+            if suffix == ".tsv":
+                try:
+                    return pd.read_csv(path, sep="\t", comment="#")
+                except Exception:
+                    return pd.read_csv(path, sep=r"\s+", comment="#")
             return pd.read_csv(path, sep=r"\s+", comment="#")
         except Exception as exc:
             self._log("warning", f"Could not read sample table for report: {exc}")
@@ -68,14 +75,20 @@ class ReportInventoryMixin:
     def _build_inventory(self) -> List[Dict[str, Any]]:
         """Recursively catalog all files in the run output directory outside the report folder."""
         files: List[Dict[str, Any]] = []
+        if not self.output_dir.exists():
+            return files
         excluded = {self.report_dir.resolve()}
         for path in sorted(self.output_dir.rglob("*")):
-            if not path.is_file():
+            try:
+                if not path.is_file():
+                    continue
+                resolved = path.resolve()
+                if any(parent == resolved or parent in resolved.parents for parent in excluded):
+                    continue
+                rel = path.relative_to(self.output_dir)
+                stat = path.stat()
+            except OSError:
                 continue
-            if any(parent == path.resolve() or parent in path.resolve().parents for parent in excluded):
-                continue
-            rel = path.relative_to(self.output_dir)
-            stat = path.stat()
             files.append(
                 {
                     "path": str(path),
@@ -138,9 +151,15 @@ class ReportInventoryMixin:
         body_rows = []
         for _, row in df.iterrows():
             cells = []
-            for col in df.columns:
-                val = row[col]
-                text = "" if pd.isna(val) else str(val).strip()
+            for col_idx, col_name in enumerate(df.columns):
+                col = str(col_name)
+                val = row.iloc[col_idx]
+                if isinstance(val, (list, tuple, dict, set, pd.Series, pd.Index, np.ndarray)):
+                    is_missing = False
+                else:
+                    na_check = pd.isna(val)
+                    is_missing = bool(na_check) if isinstance(na_check, (bool, np.bool_)) else False
+                text = "" if is_missing else str(val).strip()
                 if col == "KEGG_URL" and text.startswith("https://www.kegg.jp/"):
                     safe_url = html.escape(text, quote=True)
                     cells.append(f'<td><a href="{safe_url}" target="_blank" rel="noopener">Open KEGG Map ↗</a></td>')
@@ -170,23 +189,48 @@ class ReportInventoryMixin:
             f'<table class="dataframe data-table"><thead><tr>{headers}</tr></thead><tbody>{"".join(body_rows)}</tbody></table>'
         )
 
+    @staticmethod
+    def _dataframe_to_markdown(df: pd.DataFrame) -> str:
+        """Render a DataFrame preview as a Markdown table without failing when ``tabulate`` is absent."""
+        if df.shape[1] == 0:
+            return ""
+        try:
+            md_text = df.to_markdown(index=False)
+            return md_text if isinstance(md_text, str) else ""
+        except ImportError:
+            headers = [str(col).replace("\n", " ").replace("|", "\\|") for col in df.columns]
+            header_line = "| " + " | ".join(headers) + " |"
+            sep_line = "| " + " | ".join(["---"] * len(headers)) + " |"
+            body_lines = []
+            for row in df.fillna("").astype(str).to_numpy().tolist():
+                escaped = [str(cell).replace("\n", " ").replace("|", "\\|") for cell in row]
+                body_lines.append("| " + " | ".join(escaped) + " |")
+            return "\n".join([header_line, sep_line, *body_lines])
+
     def _preview_table(self, path: Path) -> Optional[Dict[str, Any]]:
         """Read the top rows of an Excel, CSV, or TSV file and build HTML/Markdown previews."""
         try:
             suffix = path.suffix.lower()
             if suffix in {".xlsx", ".xls"}:
-                xls = pd.ExcelFile(path)
-                sheet = xls.sheet_names[0]
-                df = pd.read_excel(path, sheet_name=sheet, nrows=self.max_preview_rows)
-                total_rows = pd.read_excel(path, sheet_name=sheet, usecols=[0]).shape[0]
+                with pd.ExcelFile(path) as xls:
+                    if not xls.sheet_names:
+                        return None
+                    sheet = xls.sheet_names[0]
+                    df = pd.read_excel(xls, sheet_name=sheet, nrows=self.max_preview_rows)
+                    total_rows = (
+                        0
+                        if df.shape[1] == 0
+                        else pd.read_excel(xls, sheet_name=sheet, usecols=[0]).shape[0]
+                    )
+                    sheet_list = list(xls.sheet_names[:20])
                 return {
-                    "sheet": sheet,
-                    "sheets": xls.sheet_names[:20],
+                    "sheet": str(sheet),
+                    "sheets": [str(s) for s in sheet_list],
                     "columns": [str(col) for col in df.columns],
                     "rows_previewed": len(df),
                     "estimated_rows": int(total_rows),
                     "html": self._dataframe_to_html(df),
-                    "markdown": df.to_markdown(index=False),
+                    "markdown": self._dataframe_to_markdown(df),
                     "column_descriptions": self._column_descriptions(df.columns),
                 }
             if suffix == ".csv":
@@ -200,7 +244,7 @@ class ReportInventoryMixin:
                 "columns": [str(col) for col in df.columns],
                 "rows_previewed": len(df),
                 "html": self._dataframe_to_html(df),
-                "markdown": df.to_markdown(index=False),
+                "markdown": self._dataframe_to_markdown(df),
                 "column_descriptions": self._column_descriptions(df.columns),
             }
         except Exception:
@@ -220,15 +264,19 @@ class ReportInventoryMixin:
 
     def _infer_stage(self, rel_path: Path) -> str:
         """Infer the canonical PySeqRNA pipeline stage name from an output file's relative path."""
-        text = str(rel_path).lower()
+        text = rel_path.as_posix().lower()
         top = str(rel_path.parts[0]).lower() if rel_path.parts else ""
 
-        if "gene_ontology" in text or "/go_" in text or "go_" in text:
+        if "visualization" in top:
+            return "visualization"
+        if "gene_ontology" in text or "/go_" in text or text.startswith("go_"):
             return "gene_ontology"
         if "kegg" in text or "pathway" in text:
             return "pathway_enrichment"
         if "multimapped" in text or "pymmg" in text or "raw_mmg" in text or "/mmg" in text:
             return "multimapped_groups"
+        if "transcript_assembly" in text or "stringtie" in text:
+            return "transcript_assembly"
         if "trim_fastqc" in text or "_val_1_fastqc" in text or "_val_2_fastqc" in text:
             return "quality_trim"
         if (
@@ -246,6 +294,7 @@ class ReportInventoryMixin:
 
         mapping = [
             ("alignment", "alignment"),
+            ("transcript_assembly", "transcript_assembly"),
             ("multimapped", "multimapped_groups"),
             ("normalization", "normalization"),
             ("coexpression", "coexpression"),

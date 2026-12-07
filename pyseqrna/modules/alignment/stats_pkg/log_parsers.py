@@ -36,12 +36,12 @@ Classes / Functions / Exceptions:
 
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .models import SampleStats, apply_known_read_counts
 
 
-def extract_bam_path(bam_dict: Optional[Dict[str, Any]], sample_id: str) -> Optional[str]:
+def extract_bam_path(bam_dict: Optional[Mapping[str, Any]], sample_id: str) -> Optional[str]:
     """
     Resolve the BAM path for a sample from either a plain string map or a metadata-rich BAM dict.
 
@@ -64,7 +64,7 @@ def extract_bam_path(bam_dict: Optional[Dict[str, Any]], sample_id: str) -> Opti
 
 def discover_candidate_log_files(
     sample_id: str,
-    bam_dict: Optional[Dict[str, Any]],
+    bam_dict: Optional[Mapping[str, Any]],
     out_dir: Path,
     alignment_tool: str = "",
 ) -> List[Path]:

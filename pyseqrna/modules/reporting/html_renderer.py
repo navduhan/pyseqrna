@@ -25,14 +25,15 @@ import html
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import quote
 
 import pandas as pd
 
 from ...__version__ import __version__
-from .constants import IMAGE_EXTENSIONS, ReportContext
+from .constants import IMAGE_EXTENSIONS, ReportContext, _ReportMixinBase
 
 
-class ReportHtmlRendererMixin:
+class ReportHtmlRendererMixin(_ReportMixinBase):
     """Mixin rendering interactive HTML run reports and component fragments."""
 
     def _write_html(self, context: ReportContext) -> str:
@@ -55,7 +56,7 @@ class ReportHtmlRendererMixin:
             plots = self._stage_plots(files)
             file_rows = "\n".join(
                 "<tr>"
-                f"<td><a href='{html.escape(self._relative_report_link(context, f['path']))}'>{html.escape(f['relative_path'])}</a></td>"
+                f'<td><a href="{html.escape(self._relative_report_link(context, f["path"]))}">{html.escape(f["relative_path"])}</a></td>'
                 f"<td>{html.escape(f['description'])}</td>"
                 f"<td>{f['size_kb']} KB</td>"
                 "</tr>"
@@ -266,7 +267,7 @@ class ReportHtmlRendererMixin:
             rows.append(
                 "<tr>"
                 f"<td>{html.escape(item['stage'])}</td>"
-                f"<td><a href='{html.escape(self._relative_report_link(context, item['path']))}'>{html.escape(item['relative_path'])}</a></td>"
+                f'<td><a href="{html.escape(self._relative_report_link(context, item["path"]))}">{html.escape(item["relative_path"])}</a></td>'
                 f"<td>{html.escape(item['description'])}</td>"
                 f"<td>{html.escape(item['extension'] or 'none')}</td>"
                 f"<td>{item['size_kb']} KB</td>"
@@ -288,15 +289,14 @@ class ReportHtmlRendererMixin:
         return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
     def _relative_report_link(self, context: ReportContext, target: str | Path) -> str:
-        """Compute a POSIX relative URL from the report directory to a target output file."""
+        """Compute a URL-encoded POSIX relative link from the report directory to a target output file."""
+        target_path = Path(target).resolve()
+        report_root = context.report_dir.resolve()
         try:
-            return Path(target).resolve().relative_to(context.report_dir.resolve()).as_posix()
+            rel_posix = Path(os.path.relpath(target_path, report_root)).as_posix()
+            return quote(rel_posix, safe="/")
         except ValueError:
-            return (
-                Path(target).resolve().relative_to(context.output_dir.resolve()).as_posix()
-                if context.report_dir.resolve() == context.output_dir.resolve()
-                else Path(os.path.relpath(Path(target).resolve(), context.report_dir.resolve())).as_posix()
-            )
+            return target_path.as_uri()
 
     def _dict_as_html(self, data: Dict[str, Any]) -> str:
         """Render a key-value mapping as a two-column Metric/Value HTML table."""

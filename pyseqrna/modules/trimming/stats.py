@@ -46,7 +46,7 @@ import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import pandas as pd
 
@@ -58,9 +58,11 @@ from pyseqrna.utils.resource_manager import ResourceManager
 from pyseqrna.utils.dry_run_manager import DryRunManager
 
 # Optional dependencies
+pyfastx: Any = None
 try:
-    import pyfastx
+    import pyfastx as _pyfastx  # type: ignore[import-not-found]
 
+    pyfastx = _pyfastx
     HAS_PYFASTX = True
 except ImportError:
     HAS_PYFASTX = False
@@ -71,6 +73,8 @@ try:
 
     HAS_PLOTTING = True
 except ImportError:
+    plt = None  # type: ignore[assignment]
+    sns = None  # type: ignore[assignment]
     HAS_PLOTTING = False
 
 
@@ -198,15 +202,15 @@ class TrimmingStats:
 
     def __init__(
         self,
-        samples_dict: Dict[str, List[str]],
-        trimmed_dict: Dict[str, Union[str, List[str]]],
+        samples_dict: Mapping[str, List[str]],
+        trimmed_dict: Optional[Mapping[str, Any]],
         out_dir: str,
         cpu_threads: int = 1,
         paired: bool = False,
         dryrun: bool = False,
         logger: Optional[Any] = None,
         dry_run_manager: Optional[DryRunManager] = None,
-    ):
+    ) -> None:
         """
         Initialize the TrimmingStats calculator.
 
@@ -228,8 +232,8 @@ class TrimmingStats:
             self.logger = logger
 
         # Store configuration
-        self.samples_dict = samples_dict
-        self.trimmed_dict = trimmed_dict
+        self.samples_dict: Dict[str, List[str]] = dict(samples_dict)
+        self.trimmed_dict: Dict[str, Any] = dict(trimmed_dict) if trimmed_dict else {}
         self.out_dir = Path(out_dir)
         self.cpu_threads = max(1, int(cpu_threads or 1))
         self.paired = paired
@@ -272,21 +276,29 @@ class TrimmingStats:
             if self.paired:
                 if len(sample_info) >= 4:
                     raw_r1, raw_r2 = sample_info[2], sample_info[3]
-                    if os.path.exists(raw_r1) and os.path.exists(raw_r2):
-                        _add_if_exists(raw_r1)
-                        _add_if_exists(raw_r2)
+                elif len(sample_info) == 2:
+                    raw_r1, raw_r2 = sample_info[0], sample_info[1]
+                else:
+                    raw_r1, raw_r2 = "", ""
+                if raw_r1 and raw_r2 and os.path.exists(raw_r1) and os.path.exists(raw_r2):
+                    _add_if_exists(raw_r1)
+                    _add_if_exists(raw_r2)
                 trimmed_files = self.trimmed_dict.get(sample_id, [])
                 if isinstance(trimmed_files, (list, tuple)) and len(trimmed_files) >= 2:
-                    trimmed_r1, trimmed_r2 = trimmed_files[0], trimmed_files[1]
+                    trimmed_r1, trimmed_r2 = str(trimmed_files[0]), str(trimmed_files[1])
                     if os.path.exists(trimmed_r1) and os.path.exists(trimmed_r2):
                         _add_if_exists(trimmed_r1)
                         _add_if_exists(trimmed_r2)
             else:
                 if len(sample_info) >= 3:
                     _add_if_exists(sample_info[2])
-                trimmed_file = self.trimmed_dict.get(sample_id, None)
-                if isinstance(trimmed_file, str):
-                    _add_if_exists(trimmed_file)
+                elif len(sample_info) >= 1:
+                    _add_if_exists(sample_info[0])
+                trimmed_entry = self.trimmed_dict.get(sample_id, None)
+                if isinstance(trimmed_entry, (list, tuple)) and trimmed_entry:
+                    _add_if_exists(str(trimmed_entry[0]))
+                elif isinstance(trimmed_entry, str):
+                    _add_if_exists(trimmed_entry)
 
         return unique_files
 
@@ -371,16 +383,20 @@ class TrimmingStats:
         stats = TrimmingSampleStats(sample_id=sample_id)
         try:
             if self.paired:
-                if len(sample_info) < 4:
+                if len(sample_info) >= 4:
+                    raw_r1 = sample_info[2]
+                    raw_r2 = sample_info[3]
+                elif len(sample_info) == 2:
+                    raw_r1 = sample_info[0]
+                    raw_r2 = sample_info[1]
+                else:
                     self.logger.error(f"Insufficient sample info for paired-end sample {sample_id}: {sample_info}")
                     return stats
-                raw_r1 = sample_info[2]
-                raw_r2 = sample_info[3]
                 trimmed_files = self.trimmed_dict.get(sample_id, [])
                 if not trimmed_files or not isinstance(trimmed_files, (list, tuple)) or len(trimmed_files) < 2:
                     self.logger.warning(f"Trimmed files not found for {sample_id} in trimmed_dict: {trimmed_files}")
                     return stats
-                trimmed_r1, trimmed_r2 = trimmed_files[0], trimmed_files[1]
+                trimmed_r1, trimmed_r2 = str(trimmed_files[0]), str(trimmed_files[1])
                 # Analyze raw files
                 if os.path.exists(raw_r1) and os.path.exists(raw_r2):
                     raw_r1_reads, raw_r1_bases, avg_r1_length = self._analyze_fastq_file(raw_r1)
@@ -410,14 +426,23 @@ class TrimmingStats:
                 else:
                     self.logger.warning(f"Trimmed files not found for {sample_id}: {trimmed_r1}, {trimmed_r2}")
             else:
-                if len(sample_info) < 3:
+                if len(sample_info) >= 3:
+                    raw_file = sample_info[2]
+                elif len(sample_info) == 1:
+                    raw_file = sample_info[0]
+                else:
                     sanitized_sample_info = str(sample_info).replace("\n", "\\n").replace("\r", "\\r")
                     self.logger.error(f"Insufficient sample info for {sample_id}: {sanitized_sample_info}")
                     return stats
-                raw_file = sample_info[2]
-                trimmed_file = self.trimmed_dict.get(sample_id, None)
+                trimmed_entry = self.trimmed_dict.get(sample_id, None)
+                if isinstance(trimmed_entry, (list, tuple)):
+                    trimmed_file: Optional[str] = str(trimmed_entry[0]) if trimmed_entry else None
+                elif isinstance(trimmed_entry, str):
+                    trimmed_file = trimmed_entry or None
+                else:
+                    trimmed_file = None
                 if not trimmed_file:
-                    self.logger.warning(f"Trimmed file not found for {sample_id} in trimmed_dict: {trimmed_file}")
+                    self.logger.warning(f"Trimmed file not found for {sample_id} in trimmed_dict: {trimmed_entry}")
                     return stats
                 # Analyze raw file
                 if os.path.exists(raw_file):
@@ -575,6 +600,7 @@ class TrimmingStats:
         if not HAS_PLOTTING:
             self.logger.warning("Matplotlib/seaborn not available, skipping visualizations")
             return False
+        assert plt is not None and sns is not None
 
         if not self.sample_stats:
             self.logger.warning("No statistics available for plotting")
@@ -607,7 +633,7 @@ class TrimmingStats:
             ax.set_xlabel("Sample ID", fontsize=12, fontweight="bold")
             ax.set_ylabel("Read Retention Rate (%)", fontsize=12, fontweight="bold")
             ax.set_title("Read Retention Rate After Trimming", fontsize=14, fontweight="bold")
-            ax.set_ylim(0, 100)
+            ax.set_ylim(0, 105)
 
             # Add value labels on bars
             for bar, value in zip(bars, df["Read_Retention_Rate"]):
@@ -629,7 +655,7 @@ class TrimmingStats:
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 8))
 
             # Read counts
-            x = range(len(df))
+            x = list(range(len(df)))
             width = 0.35
             ax1.bar(
                 [i - width / 2 for i in x],
@@ -715,7 +741,7 @@ class TrimmingStats:
             self.logger.error(f"Error creating visualizations: {str(e)}")
             return False
 
-    def summarize_results(self, results) -> str:
+    def summarize_results(self, results: Any) -> str:
         """
         Generate a text summary of the trimming statistics results.
 

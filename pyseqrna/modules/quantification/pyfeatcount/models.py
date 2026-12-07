@@ -130,11 +130,11 @@ class Gene:
         if not all_exons:
             return []
 
-        all_exons.sort(key=lambda x: x.start)
+        all_exons.sort(key=lambda x: (x.chromosome, x.start, x.end))
         merged = [all_exons[0]]
         for current in all_exons[1:]:
             last = merged[-1]
-            if current.start <= last.end + 1:
+            if current.chromosome == last.chromosome and current.start <= last.end + 1:
                 merged[-1] = GenomicInterval(
                     chromosome=last.chromosome,
                     start=last.start,

@@ -1,6 +1,18 @@
-import pytest
-import os
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Unit tests for PySeqRNA Pipeline initialization, stage registry, resume policy, and CLI formatting.
+
+:Created: August 14, 2021
+:Updated: December 2, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
+
 import json
+import os
+import pytest
 from pyseqrna.pipeline.pipeline import Pipeline
 from pyseqrna.utils.checkpoint_manager import CheckpointManager
 from pyseqrna.utils.file_manager import FileManager
@@ -260,3 +272,31 @@ def test_existing_output_dir_fails_non_interactive(temp_outdir):
 
     with pytest.raises(FileExistsError, match="Non-interactive"):
         file_manager.create_main_output_directory(temp_outdir, allow_prompt=False)
+
+
+def test_modern_cli_help_has_no_double_negatives_or_duplicate_aliases():
+    """Verify visual --help formatting eliminates --no-skip-* and --slurm_* clutter while preserving flags."""
+    am = ArgumentManager()
+    main_help = am.parser.format_help()
+    assert "--no-skip-" not in main_help
+    assert "--no-mmg-no-" not in main_help
+    assert "--slurm_partition" not in main_help
+    assert "[default: False]" not in main_help
+
+    # Legacy underscore SLURM flags remain functional on the CLI
+    parsed = am.parser.parse_args(
+        ["samples.tsv", "reads_dir", "genome.fa", "genes.gtf", "--slurm_partition", "gpu", "--skip-quality"]
+    )
+    assert parsed.slurm_partition == "gpu"
+    assert parsed.skip_quality is True
+
+    # Standalone diffexp parser supports --no-add-gene-names
+    de_parser = am.create_diffexp_parser()
+    assert "--no-add-gene-names" in de_parser.format_help()
+    de_args = de_parser.parse_args(
+        ["--counts", "raw.tsv", "--sample-info", "meta.tsv", "--no-add-gene-names"]
+    )
+    assert de_args.add_gene_names is False
+
+
+__author__ = "Naveen Duhan"

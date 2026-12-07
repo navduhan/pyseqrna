@@ -31,16 +31,98 @@ from __future__ import annotations
 
 from pathlib import Path
 import shutil
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 from ...utils.stage_registry import PIPELINE_STAGE_NAMES
+
+if TYPE_CHECKING:
+    from ...utils import CheckpointManager, LogManager
+    from ..pipeline import _RawLoggerAdapter
 
 
 class CheckpointResumeMixin:
     """Mixin providing checkpoint recovery, resume prerequisite checks, and stage readiness helpers."""
 
+    checkpoint_manager: Optional[CheckpointManager]
+    logger: Union[LogManager, _RawLoggerAdapter]
+    output_dir: str
+    feature_file: str
+    dryrun: bool
+    resume: str
+    resume_policy: str
+    skip_quality: bool
+    skip_trim: bool
+    skip_alignment: bool
+    alignment_tool: str
+    alignment_stats: bool
+    enable_transcript_assembly: bool
+    enable_multimapped_groups: bool
+    skip_quantification: bool
+    normalize_counts: bool
+    skip_diffexp: bool
+    diffexp_tool: str
+    run_clustering: bool
+    enable_coexpression: bool
+    skip_functional_annotation: bool
+    gene_ontology: bool
+    kegg_pathway: bool
+    reactome_pathway: bool
+    interpro_domains: bool
+    anatomy_ontology: bool
+    species: Optional[str]
+    gmt_file: Optional[str]
+    gaf_file: Optional[str]
+    xref_file: Optional[str]
+    sample_dict: Dict[str, List[str]]
+    alignment_results: Optional[Dict[str, Any]]
+    quantification_results: Optional[Any]
+    quantification_annotation_file: str
+    differential_expression_results: Optional[Any]
+
+    if TYPE_CHECKING:
+
+        def validate_stage_results(self, stage_name: str, results: Dict[str, Any]) -> bool:
+            """Verify that all file and directory paths in a stage results dictionary exist on disk."""
+            ...
+
+        def _validate_stage_files(self, stage_name: str, metadata: Dict[str, Any]) -> bool:
+            """Validate checkpoint-recorded stage output files including existence and size tolerance."""
+            ...
+
+        def _can_prompt_user(self) -> bool:
+            """Return True when running interactively on a local TTY outside SLURM."""
+            ...
+
+        def _write_run_record(self, success: bool, error: Optional[str] = None) -> Path:
+            """Write a structured pyseqrna_run_record.json file for reproducibility and support."""
+            ...
+
+        def _load_prepared_bams_from_checkpoint(self) -> bool:
+            """Load coordinate-sorted prepared BAM outputs from checkpoint into pipeline state."""
+            ...
+
+        def _load_alignment_results_from_checkpoint(self) -> bool:
+            """Load per-sample alignment outputs from checkpoint into pipeline state."""
+            ...
+
+        def run_bam_preparation(self) -> bool:
+            """Coordinate-sort and index alignment BAMs once for downstream reuse."""
+            ...
+
     def validate_resume_prerequisites(self, resume_stage: str) -> bool:
         """Validate that direct upstream prerequisites for resuming from ``resume_stage`` are satisfied."""
+        if resume_stage == "all":
+            return True
+        if resume_stage not in PIPELINE_STAGE_NAMES:
+            self.logger.error(
+                f"Invalid resume stage: '{resume_stage}'. Valid stages: all, {', '.join(PIPELINE_STAGE_NAMES)}"
+            )
+            return False
+        if self.checkpoint_manager is None:
+            self.logger.error("Checkpoint manager is not initialized")
+            return False
+        ckpt = self.checkpoint_manager
+
         stage_dependencies = {
             "quality": [],
             "trimming": [] if self.skip_quality else ["quality"],
@@ -50,7 +132,7 @@ class CheckpointResumeMixin:
             "alignment_stats": ["alignment"],
             "transcript_assembly": ["alignment"],
             "quantification": ["alignment"],
-            "multimapped_groups": ["alignment", "quantification"],
+            "multimapped_groups": ["alignment"] if self.skip_quantification else ["alignment", "quantification"],
             "normalization": ["quantification"],
             "sample_clustering": ["normalization"],
             "coexpression": ["normalization"],
@@ -63,12 +145,12 @@ class CheckpointResumeMixin:
         invalid_stages: List[str] = []
 
         for stage in stage_dependencies.get(resume_stage, []):
-            if not self.checkpoint_manager.is_stage_complete(stage):
+            if not ckpt.is_stage_complete(stage):
                 if stage == "differential":
                     recovered = self._discover_differential_results()
                     if recovered:
                         self.differential_expression_results = recovered["output_file"]
-                        self.checkpoint_manager.mark_stage_complete("differential", metadata=recovered, dry_run=self.dryrun)
+                        ckpt.mark_stage_complete("differential", metadata=recovered, dry_run=self.dryrun)
                         self.logger.info("Recovered differential expression results from existing files")
                         continue
                 if stage == "alignment":
@@ -76,13 +158,13 @@ class CheckpointResumeMixin:
                     if discovered:
                         self.alignment_results = discovered
                         meta = {"tool": self.alignment_tool, "output_files": discovered, "recovered_from_filesystem": True}
-                        self.checkpoint_manager.mark_stage_complete("alignment", metadata=meta, dry_run=self.dryrun)
+                        ckpt.mark_stage_complete("alignment", metadata=meta, dry_run=self.dryrun)
                         self.logger.info("Recovered alignment results from existing BAM files")
                         continue
                 missing_stages.append(stage)
                 continue
 
-            metadata = self.checkpoint_manager.get_stage_metadata(stage)
+            metadata = ckpt.get_stage_metadata(stage)
             validation_targets = self._get_stage_validation_targets(stage, metadata, resume_stage)
 
             if validation_targets:
@@ -92,7 +174,7 @@ class CheckpointResumeMixin:
                         if discovered and self.validate_stage_results(stage, discovered):
                             self.alignment_results = discovered
                             meta = {"tool": self.alignment_tool, "output_files": discovered, "recovered_from_filesystem": True}
-                            self.checkpoint_manager.mark_stage_complete("alignment", metadata=meta, dry_run=self.dryrun)
+                            ckpt.mark_stage_complete("alignment", metadata=meta, dry_run=self.dryrun)
                             self.logger.info("Recovered alignment results from existing BAM files")
                             continue
                     invalid_stages.append(stage)
@@ -126,8 +208,10 @@ class CheckpointResumeMixin:
 
         output_files: List[str] = []
         main_output = diffexp_dir / "All_gene_expression.xlsx"
+        main_tsv = diffexp_dir / "All_gene_expression.tsv"
         candidates = (
             "All_gene_expression.xlsx",
+            "All_gene_expression.tsv",
             "All_gene_expression_sheet.xlsx",
             "Filtered_DEGs.xlsx",
             "Filtered_upDEGs.xlsx",
@@ -144,9 +228,10 @@ class CheckpointResumeMixin:
         if not output_files:
             return None
 
+        primary_file = main_output if main_output.exists() else (main_tsv if main_tsv.exists() else Path(output_files[0]))
         return {
             "tool": self.diffexp_tool,
-            "output_file": str(main_output if main_output.exists() else output_files[0]),
+            "output_file": str(primary_file),
             "output_files": output_files,
             "recovered_from_filesystem": True,
         }
@@ -241,8 +326,10 @@ class CheckpointResumeMixin:
 
     def _log_resume_status(self, resume_stage: str) -> None:
         """Log completed and scheduled stages when resuming from ``resume_stage``."""
-        completed_stages = self.checkpoint_manager.get_completed_stages()
+        completed_stages = self.checkpoint_manager.get_completed_stages() if self.checkpoint_manager else []
         pipeline_stages = list(PIPELINE_STAGE_NAMES)
+        if resume_stage not in pipeline_stages:
+            return
         stages_to_run = pipeline_stages[pipeline_stages.index(resume_stage) :]
         self.logger.info(f"Resuming PySeqRNA pipeline from: {resume_stage}")
         self.logger.info(f"Completed stages: {', '.join(completed_stages)}")
@@ -275,6 +362,8 @@ class CheckpointResumeMixin:
         """Inspect and log prerequisite directory status across scheduled resume stages."""
         self.logger.info("Checking required directories...")
         pipeline_stages = list(PIPELINE_STAGE_NAMES)
+        if resume_stage not in pipeline_stages:
+            return
         for stage in pipeline_stages[pipeline_stages.index(resume_stage) :]:
             for dir_path in self._get_required_directories_for_stage(stage):
                 msg = "Using existing directory" if Path(dir_path).exists() else "Will create directory"
@@ -433,7 +522,11 @@ class CheckpointResumeMixin:
                 self.logger.info(msg)
                 return "skip"
             label = "normalization" if is_norm else "differential expression"
-            if self.quantification_results is None and self.checkpoint_manager.is_stage_complete("quantification"):
+            if (
+                self.quantification_results is None
+                and self.checkpoint_manager is not None
+                and self.checkpoint_manager.is_stage_complete("quantification")
+            ):
                 meta = self.checkpoint_manager.get_stage_metadata("quantification")
                 if meta and "output_file" in meta:
                     self.quantification_results = meta["output_file"]
@@ -446,12 +539,18 @@ class CheckpointResumeMixin:
 
         if stage_name in {"sample_clustering", "coexpression"}:
             is_clust = stage_name == "sample_clustering"
+            label = "sample clustering" if is_clust else "co-expression analysis"
             if not (self.run_clustering if is_clust else self.enable_coexpression):
-                self.logger.info(f"Skipping {'sample clustering' if is_clust else 'co-expression analysis'} as requested")
+                self.logger.info(f"Skipping {label} as requested")
                 return "skip"
             if not self.normalize_counts:
-                self.logger.warning(f"Skipping {'sample clustering' if is_clust else 'co-expression analysis'} as normalization is disabled")
+                self.logger.warning(f"Skipping {label} as normalization is disabled")
+                skipped_stages.add(stage_name)
                 return "skip"
+            if "normalization" in skipped_stages:
+                return self._handle_missing_stage_inputs(
+                    stage_name, label, "normalized counts", ("normalization",), skipped_stages
+                )
             return "ready"
 
         if stage_name == "annotation":
@@ -473,11 +572,12 @@ class CheckpointResumeMixin:
             if not self.species and not self.gmt_file and not self.gaf_file and not getattr(self, "xref_file", None):
                 self.logger.warning("Skipping functional annotation: neither species nor custom GMT/GAF specified")
                 return "skip"
-            if not self.checkpoint_manager.is_stage_complete("differential"):
+            if self.checkpoint_manager is None or not self.checkpoint_manager.is_stage_complete("differential"):
                 recovered = self._discover_differential_results()
                 if recovered:
                     self.differential_expression_results = recovered["output_file"]
-                    self.checkpoint_manager.mark_stage_complete("differential", metadata=recovered, dry_run=self.dryrun)
+                    if self.checkpoint_manager is not None:
+                        self.checkpoint_manager.mark_stage_complete("differential", metadata=recovered, dry_run=self.dryrun)
                     self.logger.info("Recovered differential expression results from existing files")
                 else:
                     return self._handle_missing_stage_inputs(

@@ -38,7 +38,7 @@ Classes / Functions / Exceptions:
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 import pandas as pd
 
 # Import utility modules
@@ -73,7 +73,7 @@ class BaseQuantifier(ABC):
 
     def __init__(
         self,
-        bam_dict: Dict[str, List[str]],
+        bam_dict: Mapping[str, Any],
         annotation_file: str,
         out_dir: Optional[str] = None,
         param_dir: Optional[str] = None,
@@ -87,7 +87,7 @@ class BaseQuantifier(ABC):
         dry_run_manager: Optional[DryRunManager] = None,
         slurm_config: Optional[Dict[str, str]] = None,
         **kwargs: Any,
-    ):
+    ) -> None:
         """
         Initialize the BaseQuantifier.
 
@@ -144,13 +144,11 @@ class BaseQuantifier(ABC):
         # Initialize config to None - will be loaded by tool-specific classes
         self.config = None
 
-        # Initialize threads to None, will be set after config load
-        self.cpu_threads = None
-
         # Set up CPU threads with intelligent fallback strategy:
         # 1. Use explicitly provided threads if available
         # 2. Otherwise check config file
         # 3. Finally fall back to ResourceManager
+        self.cpu_threads: int = 1
         self._setup_cpu_threads(cpu_threads)
 
         # Set up memory allocation
@@ -323,21 +321,30 @@ class BaseQuantifier(ABC):
         if missing_files:
             raise QuantificationError(f"Missing BAM files: {missing_files}")
 
-    def _extract_bam_path(self, sample_info: Union[str, List[str], Dict[str, str]]) -> str:
+    def _extract_bam_path(self, sample_info: Any) -> str:
         """
-        Extract the BAM file path from sample_info, which may be a string, list, or dict with 'bam' key.
+        Extract the BAM file path from ``sample_info`` (string, Path, list/tuple, or dict with ``'bam'``).
         """
-        if isinstance(sample_info, dict) and "bam" in sample_info:
-            return sample_info["bam"]
-        elif isinstance(sample_info, (list, tuple)):
-            # Use the last element if it's a path, or fallback to index 2
-            if len(sample_info) > 2:
-                return sample_info[2]
-            return sample_info[-1]
-        elif isinstance(sample_info, str):
-            return sample_info
-        else:
-            raise ValueError(f"Cannot extract BAM path from sample_info: {sample_info}")
+        if isinstance(sample_info, Mapping):
+            bam_val = sample_info.get("bam") or sample_info.get("prepared_bam")
+            if bam_val:
+                return str(bam_val)
+            raise ValueError(f"Cannot extract BAM path from mapping sample_info: {sample_info}")
+        if isinstance(sample_info, (list, tuple)):
+            seq_items = list(sample_info)
+            if not seq_items:
+                raise ValueError("Sample BAM list cannot be empty")
+            for item in reversed(seq_items):
+                if isinstance(item, str) and item.endswith(".bam"):
+                    return item
+            if len(seq_items) > 2 and seq_items[2]:
+                return str(seq_items[2])
+            if seq_items[-1]:
+                return str(seq_items[-1])
+            raise ValueError(f"Cannot extract BAM path from sequence sample_info: {sample_info}")
+        if isinstance(sample_info, (str, Path)) and str(sample_info):
+            return str(sample_info)
+        raise ValueError(f"Cannot extract BAM path from sample_info: {sample_info}")
 
     def _detect_annotation_format(self) -> str:
         """
@@ -434,8 +441,10 @@ class BaseQuantifier(ABC):
         Clean up the gene column by removing 'gene:' and 'gene-'.
         """
         if gene_col in df.columns:
-            df[gene_col] = df[gene_col].str.replace("gene:", "", regex=False)
-            df[gene_col] = df[gene_col].str.replace("gene-", "", regex=False)
+            cleaned = df[gene_col].astype(str)
+            cleaned = cleaned.str.replace("gene:", "", regex=False)
+            cleaned = cleaned.str.replace("gene-", "", regex=False)
+            df[gene_col] = cleaned
         return df
 
     def _build_sample_command_list(self) -> List[Tuple[str, str]]:
@@ -517,17 +526,25 @@ class BaseQuantifier(ABC):
                     tool_name=tool_name,
                     job_name=tool_name,
                     outdir=output_dir,
-                    dependency=self.job_id,
+                    dependency=self.job_id or "",
                     slurm_config=self.slurm_config,
                 )
             else:
-                self.command_executor.execute_local(
+                local_results = self.command_executor.execute_local(
                     commands=commands,
                     tool_name=tool_name,
                     outdir=output_dir,
                     max_workers=self.local_jobs,
                 )
+                if isinstance(local_results, dict):
+                    failed = [sample for sample, ok in local_results.items() if not ok]
+                    if failed:
+                        raise QuantificationError(
+                            f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}"
+                        )
                 return {}
+        except QuantificationError:
+            raise
         except Exception as e:
             raise QuantificationError(f"Command execution failed: {str(e)}")
 
@@ -586,9 +603,14 @@ class BaseQuantifier(ABC):
             commands = {sample_id: cmd for sample_id, cmd in command_list}
 
             # Execute commands
-            self.execute_command(commands, str(self.out_dir), self.tool_name)
+            job_ids = self.execute_command(commands, str(self.out_dir), self.tool_name)
+            if self.slurm and job_ids:
+                self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
 
             if not self.dryrun:
+                if self.slurm and job_ids:
+                    self.logger.info(f"Submitted {self.tool_name} SLURM job(s): {self.job_id}")
+                    return pd.DataFrame()
                 # Process output files and create count matrix
                 count_matrix = self._process_output_files()
 
@@ -604,6 +626,8 @@ class BaseQuantifier(ABC):
                 ]
                 return pd.DataFrame(mock_data, columns=sample_names)
 
+        except QuantificationError:
+            raise
         except Exception as e:
             self.logger.error(f"{self.tool_name} quantification failed: {str(e)}")
             raise QuantificationError(f"{self.tool_name} quantification failed: {str(e)}")

@@ -44,7 +44,7 @@ except ImportError:
     pass
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Set
+from typing import Any, Dict, List, Mapping, Optional, Set
 
 # Import utility modules
 from pyseqrna.utils import (
@@ -88,7 +88,7 @@ class QualityControl(ABC):
 
     def __init__(
         self,
-        sample_dict: Dict[str, List[str]],
+        sample_dict: Mapping[str, Any],
         out_dir: Optional[str] = None,
         param_dir: Optional[str] = None,
         paired: bool = False,
@@ -162,30 +162,25 @@ class QualityControl(ABC):
         # run standalone modules from a project directory but write elsewhere.
         self.out_dir = Path(out_dir or os.getcwd()).resolve()
 
-        # Load configuration if provided
-        self.config = None
-        if param_dir:
-            config_manager = ConfigManager(logger=self.logger)
-            self.config = config_manager.read_config(param_dir)
-
-        # Initialize threads to None, will be set after config load
-        self.cpu_threads = None
+        # Tool-specific configurations are loaded via load_config() using self.param_dir
+        self.config: Optional[Dict[str, Any]] = None
 
         # Initialize additional attributes from kwargs
         for key, value in kwargs.items():
             setattr(self, key, value)
+
+        # Set up CPU threads with intelligent fallback strategy before subclass hooks:
+        # 1. Use explicitly provided threads if available
+        # 2. Otherwise check config file
+        # 3. Finally fall back to ResourceManager
+        self.cpu_threads: int = 1
+        self._setup_cpu_threads(cpu_threads)
 
         # Perform additional initialization specific to the quality control tool type
         self._init_specific(**kwargs)
 
         # Log the paired status to help with debugging
         self.logger.debug(f"Paired-end mode: {self.paired}")
-
-        # Set up CPU threads with intelligent fallback strategy:
-        # 1. Use explicitly provided threads if available
-        # 2. Otherwise check config file
-        # 3. Finally fall back to ResourceManager
-        self._setup_cpu_threads(cpu_threads)
 
         self.logger.debug(f"{self.name} quality control tool initialization complete")
 
@@ -287,7 +282,7 @@ class QualityControl(ABC):
         """
         if not sample_dict:
             raise ValueError("sample_dict cannot be empty")
-        if not isinstance(sample_dict, dict):
+        if not isinstance(sample_dict, Mapping):
             raise ValueError("sample_dict must be a dictionary")
 
         normalized: Dict[str, List[str]] = {}
@@ -509,10 +504,13 @@ class QualityControl(ABC):
                     outdir=output_dir,
                     max_workers=self.local_jobs,
                 )
-                failed = [sample for sample, ok in local_results.items() if not ok]
-                if failed:
-                    raise QualityControlError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
-                return local_results
+                if isinstance(local_results, dict):
+                    failed = [sample for sample, ok in local_results.items() if not ok]
+                    if failed:
+                        raise QualityControlError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
+                return {}
+        except QualityControlError:
+            raise
         except Exception as e:
             raise QualityControlError(f"Command execution failed: {str(e)}")
 
@@ -558,7 +556,7 @@ class QualityControl(ABC):
                             sample_info[2],
                             sample_info[3],
                         ]
-                    elif len(sample_info) >= 2:
+                    elif len(sample_info) == 2:
                         self.logger.debug(f"Direct paired-end format detected for {sample_name}")
                         reads = [
                             sample_info[0],
@@ -566,7 +564,7 @@ class QualityControl(ABC):
                         ]
                     else:
                         self.logger.warning(
-                            f"Paired mode requires 2 read files, but only {len(sample_info)} "
+                            f"Paired mode requires 2 read files, but {len(sample_info)} "
                             f"elements provided for {sample_name}, skipping"
                         )
                         continue

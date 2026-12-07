@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Commands Package
 
@@ -11,3 +14,5 @@ Features:
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
+
+__author__ = "Naveen Duhan"

@@ -33,7 +33,7 @@ Classes / Functions / Exceptions:
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -75,19 +75,19 @@ class AlignmentStats:
 
     def __init__(
         self,
-        sample_dict: Dict[str, List[str]],
-        trimmed_dict: Dict[str, Union[str, List[str]]],
-        bam_dict: Dict[str, Any],
+        sample_dict: Mapping[str, List[str]],
+        trimmed_dict: Optional[Mapping[str, Any]],
+        bam_dict: Mapping[str, Any],
         out_dir: str,
         cpu_threads: int = 1,
         paired: bool = False,
         dryrun: bool = False,
         logger: Optional[Any] = None,
         dry_run_manager: Optional[DryRunManager] = None,
-        trimming_stats: Optional[Dict[str, Any]] = None,
+        trimming_stats: Optional[Any] = None,
         source: str = "auto",
         alignment_tool: Optional[str] = None,
-    ):
+    ) -> None:
         """
         Initialize the AlignmentStats calculator.
 
@@ -106,9 +106,9 @@ class AlignmentStats:
             alignment_tool: Optional name of the aligner used to produce BAMs/logs.
         """
         self.logger = LogManager().logger if logger is None else logger
-        self.sample_dict = sample_dict
-        self.trimmed_dict = trimmed_dict
-        self.bam_dict = bam_dict
+        self.sample_dict: Dict[str, List[str]] = dict(sample_dict)
+        self.trimmed_dict: Dict[str, Any] = dict(trimmed_dict) if trimmed_dict else {}
+        self.bam_dict: Dict[str, Any] = dict(bam_dict) if bam_dict else {}
         self.out_dir = Path(out_dir)
         self.cpu_threads = cpu_threads
         self.paired = paired
@@ -260,10 +260,12 @@ class AlignmentStats:
                 stats.total_reads = known_raw
                 stats.trimmed_reads = known_trim or known_raw
             elif len(sample_info) >= 3:
-                fastq_arg: Union[str, List[str]] = (
-                    [sample_info[2], sample_info[3]] if (self.paired and len(sample_info) >= 4) else sample_info[2]
+                cand_files = (
+                    [sample_info[2], sample_info[3]] if (self.paired and len(sample_info) >= 4) else [sample_info[2]]
                 )
-                stats.total_reads = self._count_fastq_reads(fastq_arg)
+                if all(os.path.exists(p) and os.path.getsize(p) <= 1_048_576 for p in cand_files):
+                    fastq_arg: Union[str, List[str]] = cand_files if len(cand_files) > 1 else cand_files[0]
+                    stats.total_reads = self._count_fastq_reads(fastq_arg)
             self.sample_stats[sample_id] = stats
             self.sample_sources[sample_id] = "dryrun"
         self.logger.info(f"DRYRUN: Simulated alignment statistics for {len(self.sample_stats)} samples")

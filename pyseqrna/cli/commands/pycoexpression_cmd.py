@@ -20,7 +20,7 @@ import argparse
 from pathlib import Path
 from textwrap import dedent
 
-from ...modules.coexpression import PyCoexpression
+from ..formatter import ModernHelpFormatter
 
 
 def create_pycoexpression_parser() -> argparse.ArgumentParser:
@@ -39,7 +39,7 @@ def create_pycoexpression_parser() -> argparse.ArgumentParser:
               pyseqrna pycoexpression -m RPKM_normalized_counts.xlsx -o coexp_out
               pyseqrna pycoexpression -m vst_counts.tsv -k "3-8" --replicates --tightness 1.0 -o coexp_out
         """),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=ModernHelpFormatter,
     )
     req = parser.add_argument_group("Required Inputs")
     req.add_argument("-m", "--matrix", required=True, help="Input expression matrix (.tsv, .csv, or .xlsx)")
@@ -74,6 +74,8 @@ def create_pycoexpression_parser() -> argparse.ArgumentParser:
 
 def run_pycoexpression_subcommand(args: argparse.Namespace, pyseqrna_logger) -> int:
     """Execute ``pyseqrna pycoexpression`` and export cluster tables and profile plots."""
+    from ...modules.coexpression import PyCoexpression
+
     outdir = Path(args.outdir)
     if not args.dryrun:
         outdir.mkdir(parents=True, exist_ok=True)

@@ -82,17 +82,19 @@ class Visualization(
         Returns:
             List of distinct comparison strings.
         """
-        found = set()
+        found: List[str] = []
         for col in df.columns:
-            match = re.search(r"logFC\((.+)\)", str(col))
+            match = re.match(r"^(?:logFC|log2FoldChange)\((.+)\)$", str(col).strip())
             if match:
-                found.add(match.group(1))
-        return sorted(found) if sorted_order else list(found)
+                comp = match.group(1)
+                if comp not in found:
+                    found.append(comp)
+        return sorted(found) if sorted_order else found
 
     def _run_sample_stage(
         self,
         norm_counts_file: Optional[str],
-        sample_dict: Optional[Dict],
+        sample_dict: Optional[Dict[Any, Any]],
         pca_plot: bool,
         tsne_plot: bool,
         sample_qc_plot: bool,
@@ -111,7 +113,17 @@ class Visualization(
 
             if tsne_plot and sample_dict:
                 try:
-                    targets_data = [{"sample": sample, "condition": info[1]} for sample, info in sample_dict.items()]
+                    targets_data = []
+                    for sample, info in sample_dict.items():
+                        if isinstance(info, dict) and "condition" in info:
+                            cond = info["condition"]
+                        elif isinstance(info, (list, tuple)) and len(info) > 1:
+                            cond = info[1]
+                        elif isinstance(info, (list, tuple)) and len(info) == 1:
+                            cond = info[0]
+                        else:
+                            cond = str(sample)
+                        targets_data.append({"sample": str(sample), "condition": str(cond)})
                     self.plot_tsne(
                         count_file=norm_counts_file,
                         targets=pd.DataFrame(targets_data),
@@ -157,7 +169,7 @@ class Visualization(
         self.logger.info(f"Found {label_kind}comparisons: {comparisons}")
 
         fold = 2**log2fc_threshold
-        can_plot_ma = bool(ma_plot and count_file and (prefix != "MMG_" or os.path.exists(count_file)))
+        can_plot_ma = bool(ma_plot and count_file and os.path.exists(count_file))
         for comp in comparisons:
             if volcano_plot:
                 self.plot_volcano(
@@ -170,7 +182,7 @@ class Visualization(
                 )
             if de_diagnostic_plots:
                 self.plot_pvalue_histogram(de_df, comp, prefix=prefix)
-            if can_plot_ma:
+            if can_plot_ma and count_file is not None:
                 self.plot_ma(
                     degDF=de_df,
                     countDF=count_file,
@@ -183,18 +195,19 @@ class Visualization(
         if deg_heatmap and comparisons:
             self.plot_heatmap(degDF=de_df, combinations=comparisons, num=heatmap_top_genes, prefix=heatmap_prefix)
 
-        if venn:
+        if venn or upset:
             if filtered_file is None:
                 candidate = Path(results_file).with_name(default_filtered_name)
                 filtered_file = str(candidate) if candidate.exists() else None
             if filtered_file:
-                self.plot_venn(
-                    deg_file=filtered_file,
-                    comparisons=venn_comparisons,
-                    fold=fold,
-                    deg_label=venn_label,
-                    prefix=prefix,
-                )
+                if venn:
+                    self.plot_venn(
+                        deg_file=filtered_file,
+                        comparisons=venn_comparisons,
+                        fold=fold,
+                        deg_label=venn_label,
+                        prefix=prefix,
+                    )
                 if upset:
                     self.plot_upset(
                         deg_file=filtered_file,

@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
 
 import pandas as pd
 import numpy as np
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from .base import BaseNormalizer, NormalizationError
 
@@ -66,8 +66,8 @@ class CPMNormalizer(BaseNormalizer):
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Perform CPM normalization on count data.
@@ -90,18 +90,7 @@ class CPMNormalizer(BaseNormalizer):
             # Record this operation for the execution report
             self._record_internal_operation("normalization_started", "Starting CPM normalization")
 
-            # Use pre-loaded data if available, otherwise load
-            if count_df is None:
-                df = self.load_count_matrix()
-            else:
-                df = count_df
-
-            # Extract gene names and count data
-            gene_names = df[self.gene_column]
-            count_df_indexed = df.set_index(self.gene_column)
-
-            # Convert to numpy array for calculation
-            counts = np.asarray(count_df_indexed, dtype=float)
+            gene_names, count_df_indexed, counts = self._prepare_counts_matrix(count_df, check_zero_library=True)
 
             # Record calculation start
             self._record_internal_operation(
@@ -111,12 +100,6 @@ class CPMNormalizer(BaseNormalizer):
 
             # Calculate CPM: (counts * 1e6) / total_counts_per_sample
             total_counts_per_sample = counts.sum(axis=0)
-
-            # Check for samples with zero total counts
-            if np.any(total_counts_per_sample == 0):
-                zero_samples = count_df_indexed.columns[total_counts_per_sample == 0].tolist()
-                raise NormalizationError(f"Samples with zero total counts found: {zero_samples}")
-
             cpm = (counts * 1e6) / total_counts_per_sample
 
             # Create CPM DataFrame
@@ -137,8 +120,8 @@ class CPMNormalizer(BaseNormalizer):
 
             # Create comparison plot if requested
             if plot:
-                sample_names = count_df_indexed.columns.tolist()
-                fig, ax = self.create_boxplot(
+                sample_names = [str(col) for col in count_df_indexed.columns]
+                fig, _ax = self.create_boxplot(
                     raw_data=counts,
                     normalized_data=cpm,
                     sample_names=sample_names,
@@ -275,3 +258,6 @@ class CPMNormalizer(BaseNormalizer):
 
         except Exception as e:
             raise NormalizationError(f"Validation failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

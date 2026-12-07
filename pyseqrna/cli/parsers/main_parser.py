@@ -34,8 +34,10 @@ import sys
 from textwrap import dedent
 
 from pyseqrna.__version__ import __version__
+from ..formatter import ModernHelpFormatter
 
 _BOOL_OPT = argparse.BooleanOptionalAction
+CleanHelpFormatter = ModernHelpFormatter
 
 
 class MainParserMixin:
@@ -46,27 +48,38 @@ class MainParserMixin:
     def _create_parser(self) -> argparse.ArgumentParser:
         """Create and configure the main full-pipeline argument parser."""
         parser = argparse.ArgumentParser(
-            description=f"pyseqrna {__version__}: a Python-based RNAseq data analysis package",
+            prog="pyseqrna",
+            description=(
+                f"PySeqRNA v{__version__} — Modular Pure-Python End-to-End RNA-Seq Analysis Suite\n"
+                "Quality Control • Alignment • PyFeatCount • PyMMG • PyDiffExp • PyCoexpression • Enrichment • Report"
+            ),
             usage=(
-                "%(prog)s input_file samples_path reference_genome feature_file [options]\n"
-                "       %(prog)s <subcommand> [options]"
+                "pyseqrna -c input_file.ini [options]\n"
+                "       pyseqrna input_file samples_path reference_genome feature_file [options]\n"
+                "       pyseqrna <subcommand> [options]"
             ),
             epilog=dedent("""\
-                Available Subcommands (run 'pyseqrna <subcommand> --help' for details):
+                Native Pure-Python Engine Subcommands (run 'pyseqrna <subcommand> --help'):
+                  pyfeatcount     Single-pass CIGAR-aware BAM feature & exon quantification
+                  pymmg           Multimapped gene-group paralog quantification & FASTA rescue
+                  pydiffexp       Negative Binomial & Quasi-Likelihood differential expression
+                  pycoexpression  Gene co-expression module clustering & trajectory plotting
+
+                Standalone Pipeline Stage Subcommands:
                   alignment       Run read alignment standalone
-                  annotation      Run functional annotation enrichment (GO/KEGG) standalone
+                  annotation      Run functional annotation enrichment (GO/KEGG/Reactome/InterPro/PO)
                   clustering      Run sample similarity clustering standalone
-                  diffexp         Run differential expression analysis standalone
+                  diffexp         Run differential expression stage standalone
                   normalization   Run count normalization standalone
-                  quantification  Run gene expression quantification standalone
-                  report          Generate comprehensive report standalone
+                  quantification  Run gene expression quantification stage standalone
+                  report          Generate comprehensive HTML/MD/JSON/DOCX/PDF report standalone
                   visualization   Generate analysis plots standalone
 
                 Written by Naveen Duhan (naveen.duhan@usu.edu),
                 Kaundal Bioinformatics Lab, Utah State University,
                 Released under the terms of GNU General Public License v3
             """),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         self._add_mandatory_arguments(parser)
@@ -97,8 +110,8 @@ class MainParserMixin:
         """Add general execution and output arguments to the main parser."""
         g = parser.add_argument_group("General Arguments")
         g.add_argument("--outdir", default="pySeqRNA_results", help="Output directory name to store results [default: %(default)s]")
-        g.add_argument("--dryrun", action=_BOOL_OPT, default=False, help="Run in dry-run mode (no execution) [default: %(default)s]")
-        g.add_argument("--force", action=_BOOL_OPT, default=False, help="Force overwrite existing output directory [default: %(default)s]")
+        g.add_argument("--dryrun", action="store_true", default=False, help="Run in dry-run mode (no execution) [default: %(default)s]")
+        g.add_argument("--force", action="store_true", default=False, help="Force overwrite existing output directory [default: %(default)s]")
         g.add_argument("--paired", action=_BOOL_OPT, default=False, help="Enable paired-end mode for analysis [default: %(default)s]")
         g.add_argument("--version", action="version", version=f"pyseqrna (version {__version__})", help="Show version information and exit")
         g.add_argument("--organism", action="store_true", help="Display supported organisms for functional annotation and exit")
@@ -156,10 +169,10 @@ class MainParserMixin:
     def _add_quality_control_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add raw/trimmed read quality control and trimming arguments to the main parser."""
         qc = parser.add_argument_group("Quality Control Arguments")
-        qc.add_argument("--skip-quality", action=_BOOL_OPT, default=False, help="Skip quality control on raw reads [default: %(default)s]")
+        qc.add_argument("--skip-quality", action="store_true", default=False, help="Skip quality control on raw reads")
         qc.add_argument("--quality-tool", type=str, default="fastqc", choices=["fastqc"], help="Quality control tool [default: %(default)s]")
-        qc.add_argument("--quality-trim", action=_BOOL_OPT, default=True, help="Run quality control on trimmed reads [default: %(default)s]")
-        qc.add_argument("--skip-trim", action=_BOOL_OPT, default=False, help="Skip read trimming [default: %(default)s]")
+        qc.add_argument("--quality-trim", action=_BOOL_OPT, default=True, help="Disable FastQC on trimmed reads [enabled by default]")
+        qc.add_argument("--skip-trim", action="store_true", default=False, help="Skip read trimming")
         qc.add_argument(
             "--trimming-tool",
             choices=["trim_galore", "trimmomatic", "flexbar"],
@@ -170,23 +183,23 @@ class MainParserMixin:
     def _add_alignment_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add read alignment and StringTie transcript-assembly arguments to the main parser."""
         al = parser.add_argument_group("Alignment Arguments")
-        al.add_argument("--skip-alignment", action=_BOOL_OPT, default=False, help="Skip read alignment [default: %(default)s]")
+        al.add_argument("--skip-alignment", action="store_true", default=False, help="Skip read alignment")
         al.add_argument(
             "--alignment-tool",
             choices=["star", "hisat2", "bowtie2", "bwa", "minimap2"],
             default="star",
             help="Select alignment tool to use [default: %(default)s]",
         )
-        al.add_argument("--alignment-stats", action=_BOOL_OPT, default=True, help="Generate alignment statistics [default: %(default)s]")
+        al.add_argument("--alignment-stats", action=_BOOL_OPT, default=True, help="Disable alignment statistics generation [enabled by default]")
         al.add_argument(
             "--alignment-stats-source",
             choices=["auto", "logs", "bam"],
             default="auto",
             help="Alignment statistics source: auto uses aligner logs when complete, then falls back to BAM [default: %(default)s]",
         )
-        al.add_argument("--run-transcript-assembly", action=_BOOL_OPT, default=False, help="Run transcript assembly [default: %(default)s]")
+        al.add_argument("--run-transcript-assembly", action=_BOOL_OPT, default=False, help="Run StringTie transcript assembly [default: %(default)s]")
         al.add_argument("--transcript-assembler", choices=["stringtie"], default="stringtie", help="Transcript assembler [default: %(default)s]")
-        al.add_argument("--stringtie-merge", action=_BOOL_OPT, default=True, help="Merge per-sample StringTie assemblies [default: %(default)s]")
+        al.add_argument("--stringtie-merge", action=_BOOL_OPT, default=True, help="Disable merging per-sample StringTie assemblies [enabled by default]")
         al.add_argument(
             "--stringtie-estimate-abundance",
             action=_BOOL_OPT,
@@ -205,7 +218,7 @@ class MainParserMixin:
             default="pyfeatcount",
             help="Quantification method to use: pyfeatcount (default), featureCounts, or htseq.",
         )
-        q.add_argument("--skip-quantification", action=_BOOL_OPT, default=False, help="Skip gene expression quantification [default: %(default)s]")
+        q.add_argument("--skip-quantification", action="store_true", default=False, help="Skip gene expression quantification")
         q.add_argument(
             "--quantification-annotation",
             choices=["reference", "stringtie", "both"],
@@ -242,36 +255,43 @@ class MainParserMixin:
         q.add_argument("--mmg-percent-sample", type=float, default=0.5, help="Minimum fraction of samples meeting min_count [default: %(default)s]")
         q.add_argument("--mmg-feature", type=str, default="exon", help="Feature interval granularity ('exon' or 'gene') [default: %(default)s]")
         q.add_argument("--mmg-stranded", choices=["no", "yes", "reverse"], default="no", help="MMG strand specificity [default: %(default)s]")
-        q.add_argument("--mmg-export-fasta", action=_BOOL_OPT, default=True, help="Export MMG FASTA/BED sequence files [default: %(default)s]")
+        q.add_argument("--mmg-export-fasta", action=_BOOL_OPT, default=True, help="Disable MMG FASTA/BED sequence export [enabled by default]")
         q.add_argument("--mmg-min-overlap", type=int, default=1, help="Minimum overlapping bases for MMG read matching [default: %(default)s]")
         q.add_argument("--mmg-fraction-overlap", type=float, default=0.0, help="Minimum aligned base overlap fraction [default: %(default)s]")
         q.add_argument(
             "--mmg-no-ambiguous-unique",
-            action=_BOOL_OPT,
+            action="store_true",
             default=False,
-            help="Do not include uniquely mapped reads that overlap multiple genes in MMG analysis [default: %(default)s]",
+            help="Do not include uniquely mapped reads that overlap multiple genes in MMG analysis",
         )
         q.add_argument(
             "--mmg-no-collapse-contained",
-            action=_BOOL_OPT,
+            action="store_true",
             default=False,
-            help="Do not collapse MMGs wholly contained within larger MMGs [default: %(default)s]",
+            help="Do not collapse MMGs wholly contained within larger MMGs",
         )
-        q.add_argument("--skip-normalization", action=_BOOL_OPT, default=False, help="Skip count normalization [default: %(default)s]")
+        q.add_argument("--skip-normalization", action="store_true", default=False, help="Skip count normalization")
         q.add_argument(
             "--normalization-method",
             choices=["cpm", "rpkm", "tpm", "fpkm", "median_ratio", "tmm"],
             default="rpkm",
             help="Normalization method: rpkm (default), cpm, tpm, fpkm, median_ratio, or tmm [default: %(default)s]",
         )
-        q.add_argument("--skip-normalization-plots", action=_BOOL_OPT, default=False, help="Skip normalization plots [default: %(default)s]")
+        q.add_argument("--skip-normalization-plots", action="store_true", default=False, help="Skip normalization diagnostic plots")
         self._add_clustering_arguments(parser)
         self._add_coexpression_arguments(parser)
 
     def _add_clustering_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add sample similarity clustering arguments to the main parser."""
         cl = parser.add_argument_group("Clustering Arguments")
-        cl.add_argument("--run-clustering", action=_BOOL_OPT, default=True, help="Run sample similarity clustering [default: %(default)s]")
+        cl.add_argument(
+            "--clustering",
+            "--run-clustering",
+            dest="run_clustering",
+            action=_BOOL_OPT,
+            default=True,
+            help="Disable sample similarity clustering [enabled by default]",
+        )
         cl.add_argument("--cluster-target", choices=["samples"], default="samples", help="Clustering target [default: %(default)s]")
         cl.add_argument("--cluster-method", choices=["hierarchical", "kmeans"], default="hierarchical", help="Clustering method [default: %(default)s]")
         cl.add_argument("--cluster-count", type=int, default=6, help="Number of sample clusters [default: %(default)s]")
@@ -279,14 +299,21 @@ class MainParserMixin:
         cl.add_argument("--cluster-linkage", default="average", help="Linkage method for hierarchical clustering [default: %(default)s]")
         cl.add_argument("--cluster-top-variable", type=int, default=1000, help="Top variable genes; 0 keeps all genes [default: %(default)s]")
         cl.add_argument("--cluster-scale", choices=["row", "column", "none"], default="row", help="Scaling mode [default: %(default)s]")
-        cl.add_argument("--cluster-no-log", action=_BOOL_OPT, default=False, help="Disable log2(x+1) transform [default: %(default)s]")
-        cl.add_argument("--cluster-no-heatmap", action=_BOOL_OPT, default=False, help="Skip clustered sample heatmap [default: %(default)s]")
+        cl.add_argument("--cluster-no-log", action="store_true", default=False, help="Disable log2(x+1) transform before sample clustering")
+        cl.add_argument("--cluster-no-heatmap", action="store_true", default=False, help="Skip clustered sample heatmap")
         cl.add_argument("--cluster-cmap", default="vlag", help="Sample clustering heatmap color map [default: %(default)s]")
 
     def _add_coexpression_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add gene co-expression clustering arguments to the main parser."""
         cx = parser.add_argument_group("Co-expression Arguments")
-        cx.add_argument("--run-coexpression", action=_BOOL_OPT, default=True, help="Run gene co-expression analysis [default: %(default)s]")
+        cx.add_argument(
+            "--coexpression",
+            "--run-coexpression",
+            dest="run_coexpression",
+            action=_BOOL_OPT,
+            default=True,
+            help="Disable gene co-expression analysis [enabled by default]",
+        )
         cx.add_argument("--coexpression-tool", choices=["pycoexpression"], default="pycoexpression", help="Co-expression tool [default: %(default)s]")
         cx.add_argument("--coexpression-tightness", type=float, default=None, help="Outlier correlation scaling factor [default: coexpression.ini]")
         cx.add_argument("--coexpression-k-values", default=None, help="Number of clusters K or range (e.g. '3 4 5') [default: coexpression.ini]")
@@ -298,7 +325,7 @@ class MainParserMixin:
     def _add_differential_expression_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add differential expression statistical arguments to the main parser."""
         de = parser.add_argument_group("Differential Expression Arguments")
-        de.add_argument("--skip-diffexp", action=_BOOL_OPT, default=False, help="Skip differential expression analysis [default: %(default)s]")
+        de.add_argument("--skip-diffexp", action="store_true", default=False, help="Skip differential expression analysis")
         de.add_argument(
             "--diffexp-tool",
             choices=["pydiffexp", "deseq2", "edger"],
@@ -324,13 +351,13 @@ class MainParserMixin:
         de.add_argument("--fdr-threshold", type=float, default=0.05, help="FDR threshold for differential expression [default: %(default)s]")
         de.add_argument("--fold-threshold", type=float, default=2.0, help="Fold-change threshold (converted to log2) [default: %(default)s]")
         de.add_argument("--pvalue-threshold", type=float, default=0.05, help="P-value threshold for differential expression [default: %(default)s]")
-        de.add_argument("--add-gene-names", action=_BOOL_OPT, default=True, help="Add gene names/descriptions to DE tables [default: %(default)s]")
+        de.add_argument("--add-gene-names", action=_BOOL_OPT, default=True, help="Do not add gene names/descriptions to DE tables [enabled by default]")
         de.add_argument("--subset", action=_BOOL_OPT, default=False, help="Subset count data for each comparison [default: %(default)s]")
 
     def _add_functional_annotation_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add GO, KEGG, Reactome, InterPro, Anatomy, and GSEA enrichment arguments."""
         fa = parser.add_argument_group("Functional Annotation Arguments")
-        fa.add_argument("--skip-functional-annotation", action=_BOOL_OPT, default=False, help="Skip functional annotation [default: %(default)s]")
+        fa.add_argument("--skip-functional-annotation", action="store_true", default=False, help="Skip functional annotation")
         fa.add_argument("--gene-ontology", action=_BOOL_OPT, default=False, help="Enable Gene Ontology enrichment [default: %(default)s]")
         fa.add_argument("--kegg-pathway", action=_BOOL_OPT, default=False, help="Enable KEGG pathway enrichment [default: %(default)s]")
         fa.add_argument("--reactome-pathway", action=_BOOL_OPT, default=False, help="Enable Reactome pathway enrichment [default: %(default)s]")
@@ -357,28 +384,28 @@ class MainParserMixin:
     def _add_visualization_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add full-pipeline visualization arguments to the main parser."""
         vz = parser.add_argument_group("Visualization Arguments")
-        vz.add_argument("--pca-plot", dest="pca_plot", action=_BOOL_OPT, default=True, help="Generate PCA plot [default: %(default)s]")
-        vz.add_argument("--tsne-plot", dest="tsne_plot", action=_BOOL_OPT, default=True, help="Generate t-SNE plot [default: %(default)s]")
-        vz.add_argument("--volcano-plot", dest="volcano_plot", action=_BOOL_OPT, default=True, help="Generate volcano plots [default: %(default)s]")
-        vz.add_argument("--ma-plot", dest="ma_plot", action=_BOOL_OPT, default=True, help="Generate MA plots [default: %(default)s]")
-        vz.add_argument("--deg-heatmap", dest="deg_heatmap", action=_BOOL_OPT, default=True, help="Generate DEG heatmap [default: %(default)s]")
+        vz.add_argument("--pca-plot", dest="pca_plot", action=_BOOL_OPT, default=True, help="Disable PCA plot [enabled by default]")
+        vz.add_argument("--tsne-plot", dest="tsne_plot", action=_BOOL_OPT, default=True, help="Disable t-SNE plot [enabled by default]")
+        vz.add_argument("--volcano-plot", dest="volcano_plot", action=_BOOL_OPT, default=True, help="Disable volcano plots [enabled by default]")
+        vz.add_argument("--ma-plot", dest="ma_plot", action=_BOOL_OPT, default=True, help="Disable MA plots [enabled by default]")
+        vz.add_argument("--deg-heatmap", dest="deg_heatmap", action=_BOOL_OPT, default=True, help="Disable DEG heatmap [enabled by default]")
         vz.add_argument("--heatmap-top-genes", type=int, default=50, help="Top differential genes in DEG heatmap [default: %(default)s]")
-        vz.add_argument("--sample-qc-plot", action=_BOOL_OPT, default=True, help="Generate sample QC diagnostic panel [default: %(default)s]")
-        vz.add_argument("--rle-plot", action=_BOOL_OPT, default=True, help="Generate RLE normalization diagnostic plot [default: %(default)s]")
-        vz.add_argument("--de-diagnostic-plots", action=_BOOL_OPT, default=True, help="Generate p-value calibration histograms [default: %(default)s]")
+        vz.add_argument("--sample-qc-plot", action=_BOOL_OPT, default=True, help="Disable sample QC diagnostic panel [enabled by default]")
+        vz.add_argument("--rle-plot", action=_BOOL_OPT, default=True, help="Disable RLE normalization diagnostic plot [enabled by default]")
+        vz.add_argument("--de-diagnostic-plots", action=_BOOL_OPT, default=True, help="Disable p-value calibration histograms [enabled by default]")
         vz.add_argument("--volcano-label-top-n", type=int, default=10, help="Top features labeled per volcano plot [default: %(default)s]")
-        vz.add_argument("--venn", dest="venn", action=_BOOL_OPT, default=True, help="Generate Venn plots from filtered DEGs [default: %(default)s]")
-        vz.add_argument("--upset", dest="upset", action=_BOOL_OPT, default=True, help="Generate UpSet DEG intersection plot [default: %(default)s]")
+        vz.add_argument("--venn", dest="venn", action=_BOOL_OPT, default=True, help="Disable Venn plots from filtered DEGs [enabled by default]")
+        vz.add_argument("--upset", dest="upset", action=_BOOL_OPT, default=True, help="Disable UpSet DEG intersection plot [enabled by default]")
         vz.add_argument("--upset-min-intersection", type=int, default=1, help="Minimum exact-intersection size in UpSet [default: %(default)s]")
         vz.add_argument("--upset-max-intersections", type=int, default=30, help="Maximum exact intersections in UpSet [default: %(default)s]")
-        vz.add_argument("--stringtie-summary-plot", action=_BOOL_OPT, default=True, help="Generate StringTie assembly summary [default: %(default)s]")
+        vz.add_argument("--stringtie-summary-plot", action=_BOOL_OPT, default=True, help="Disable StringTie assembly summary plot [enabled by default]")
         vz.add_argument("--venn-comparisons", default=None, help="Comma-separated list of 2-4 comparisons for one Venn plot")
         vz.add_argument("--venn-label", choices=["updown", "total"], default="updown", help="Venn label mode [default: %(default)s]")
 
     def _add_report_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add comprehensive report arguments to the main parser."""
         rp = parser.add_argument_group("Report Arguments")
-        rp.add_argument("--skip-report", action=_BOOL_OPT, default=False, help="Skip final comprehensive report generation [default: %(default)s]")
+        rp.add_argument("--skip-report", action="store_true", default=False, help="Skip final comprehensive report generation")
         rp.add_argument("--report-formats", default="html,md,json", help="Report formats: html,md,json,docx,pdf [default: %(default)s]")
         rp.add_argument("--report-title", default="PySeqRNA Analysis Report", help="Title used in generated reports [default: %(default)s]")
 
@@ -429,11 +456,11 @@ class MainParserMixin:
         """Add SLURM HPC scheduler arguments to the main parser."""
         sl = parser.add_argument_group("SLURM Arguments")
         sl.add_argument("--slurm", action=_BOOL_OPT, default=False, help="Enable SLURM job scheduling on HPC [default: %(default)s]")
-        sl.add_argument("--slurm_partition", dest="slurm_partition", default="compute", help="SLURM partition [default: %(default)s]")
-        sl.add_argument("--slurm_account", dest="slurm_account", default="", help="SLURM account to charge for resource usage")
-        sl.add_argument("--slurm_time", dest="slurm_time", default="24:00:00", help="SLURM time limit (HH:MM:SS) [default: %(default)s]")
-        sl.add_argument("--slurm_email", dest="slurm_email", default="", help="Email address for SLURM job notifications")
-        sl.add_argument("--slurm_qos", dest="slurm_qos", default="", help="Set the SLURM Quality of Service (QoS) level")
+        sl.add_argument("--slurm-partition", "--slurm_partition", dest="slurm_partition", default="compute", help="SLURM partition [default: %(default)s]")
+        sl.add_argument("--slurm-account", "--slurm_account", dest="slurm_account", default="", help="SLURM account to charge for resource usage")
+        sl.add_argument("--slurm-time", "--slurm_time", dest="slurm_time", default="24:00:00", help="SLURM time limit (HH:MM:SS) [default: %(default)s]")
+        sl.add_argument("--slurm-email", "--slurm_email", dest="slurm_email", default="", help="Email address for SLURM job notifications")
+        sl.add_argument("--slurm-qos", "--slurm_qos", dest="slurm_qos", default="", help="Set the SLURM Quality of Service (QoS) level")
         sl.add_argument(
             "--slurm-array-max-parallel",
             dest="slurm_array_max_parallel",

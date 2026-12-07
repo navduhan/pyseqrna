@@ -1,3 +1,15 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Unit tests for StringTie transcript assembly command construction, dry-run simulation, and executable checks.
+
+:Created: November 8, 2024
+:Updated: July 14, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,3 +88,6 @@ def test_stringtie_requires_executable_outside_dryrun(mock_verify, mock_which, t
             annotation_file="/path/to/genes.gtf",
             out_dir=temp_outdir,
         )
+
+
+__author__ = "Naveen Duhan"

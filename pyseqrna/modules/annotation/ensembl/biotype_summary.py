@@ -133,8 +133,8 @@ def build_gene_master_annotation(
         if c in merged.columns
     ]
     rest = [c for c in merged.columns if c not in front]
-    merged = merged[front + rest].fillna("")
-    return merged.reset_index(drop=True)
+    ordered = pd.DataFrame(merged.loc[:, front + rest]).fillna("")
+    return pd.DataFrame(ordered).reset_index(drop=True)
 
 
 def summarize_deg_biotypes(

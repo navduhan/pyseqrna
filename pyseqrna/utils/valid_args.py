@@ -311,7 +311,7 @@ _args_STAR = [
     "--limitOutSAMoneReadBytes",
     "--limitOutSJoneRead",
     "--limitOutSJcollapsed",
-    "--limitBAMsortRAM ",
+    "--limitBAMsortRAM",
     "--limitSjdbInsertNsj",
     "--outFileNamePrefix",
     "--outTmpDir",
@@ -365,7 +365,7 @@ _args_STAR = [
     "--outSJfilterIntronMaxVsReadN",
     "--scoreGap",
     "--scoreGapNoncan",
-    "--scoreGapGCAG ",
+    "--scoreGapGCAG",
     "--scoreGapATAC",
     "--scoreGenomicLengthLog2scale",
     "--scoreDelOpen",
@@ -699,9 +699,8 @@ _args_SAMTOOLS_VIEW = [
     "-B",
     "-?",
     "-S",
-    "O",
-    "T",
-    "@",
+    "-O",
+    "-T",
     "--input-fmt-option",
     "--output-fmt",
     "--output-fmt-option",
@@ -735,3 +734,5 @@ _args_SAMTOOLS = {}
 _args_SAMTOOLS["sort"] = _args_SAMTOOLS_SORT
 _args_SAMTOOLS["view"] = _args_SAMTOOLS_VIEW
 _args_SAMTOOLS["merge"] = _args_SAMTOOLS_MERGE
+
+__author__ = "Naveen Duhan"

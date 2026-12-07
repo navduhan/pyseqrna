@@ -30,9 +30,26 @@ unused engines:
 """
 
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyseqrna.__version__ import __version__
+
+if TYPE_CHECKING:
+    from . import (
+        alignment,
+        annotation,
+        clustering,
+        coexpression,
+        diffexp,
+        normalization,
+        pymmg,
+        quality,
+        quantification,
+        reporting,
+        transcript_assembly,
+        trimming,
+        visualization,
+    )
 
 __author__ = "Naveen Duhan"
 

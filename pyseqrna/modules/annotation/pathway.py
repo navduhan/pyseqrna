@@ -86,14 +86,16 @@ class PathwayPlotter(EnrichmentPlotterBase):
 
     def dotplotKEGG(
         self,
-        df=None,
-        nrows=20,
-        colorBy="logFDR",
-        sizeBy="Counts",
-        outdir=".",
-        prefix="pyseqrna",
-    ):
+        df: Optional[pd.DataFrame] = None,
+        nrows: int = 20,
+        colorBy: str = "logFDR",
+        sizeBy: str = "Counts",
+        outdir: str = ".",
+        prefix: str = "pyseqrna",
+    ) -> Optional[str]:
         """Render GeneRatio dotplot of top enriched KEGG pathways."""
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError("Input df must be a pandas DataFrame.")
         return self.render_dotplot(
             df=df,
             term_col="Description",
@@ -105,8 +107,17 @@ class PathwayPlotter(EnrichmentPlotterBase):
             ylabel="KEGG Pathway",
         )
 
-    def barplotKEGG(self, df=None, nrows=20, colorBy="logFDR", outdir=".", prefix="pyseqrna"):
+    def barplotKEGG(
+        self,
+        df: Optional[pd.DataFrame] = None,
+        nrows: int = 20,
+        colorBy: str = "logFDR",
+        outdir: str = ".",
+        prefix: str = "pyseqrna",
+    ) -> Optional[str]:
         """Render horizontal barplot of top enriched KEGG pathways."""
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError("Input df must be a pandas DataFrame.")
         return self.render_barplot(
             df=df,
             term_col="Description",
@@ -230,7 +241,7 @@ class Pathway:
             if not self.gmt_file or not Path(self.gmt_file).exists():
                 raise PathwayError(f"Custom pathway GMT file not found: {self.gmt_file}")
             gmt_df, bg = read_gmt_file(self.gmt_file, default_ontology="KEGG")
-            self.df = gmt_df[["ID", "Term", "Gene", "Gene_length"]].copy()
+            self.df = pd.DataFrame(gmt_df.loc[:, ["ID", "Term", "Gene", "Gene_length"]]).copy()
             self.background_count = bg
             self.provenance = {"source": "gmt_file", "path": str(self.gmt_file)}
             return
@@ -485,14 +496,19 @@ class Pathway:
             if raw_df.empty:
                 raise PathwayError(f"Empty pathway response for species '{ens_code}'.")
 
-            raw_df["NormGene"] = raw_df["Gene"].map(normalize_gene_id)
-            raw_df = raw_df[raw_df["NormGene"] != ""]
-            bg_count = int(raw_df["NormGene"].nunique())
+            norm_genes = pd.Series(raw_df["Gene"]).map(normalize_gene_id)
+            raw_df["NormGene"] = norm_genes
+            raw_df = pd.DataFrame(raw_df.loc[norm_genes != ""]).copy()
+            bg_count = int(pd.Series(raw_df["NormGene"]).nunique())
 
             grouped = raw_df.groupby("ID")["NormGene"].apply(lambda s: sorted(set(s)))
-            terms = raw_df.drop_duplicates(subset=["ID"]).set_index("ID")["Term"]
+            dedup_terms = raw_df.drop_duplicates(subset=["ID"])
+            term_lookup = {str(k): str(v).strip() for k, v in zip(dedup_terms["ID"], dedup_terms["Term"])}
 
-            rows = [[str(pid), str(terms.loc[pid]).strip(), genes, len(genes)] for pid, genes in grouped.items()]
+            rows = [
+                [str(pid), term_lookup.get(str(pid), str(pid)), genes, len(genes)]
+                for pid, genes in grouped.items()
+            ]
             return pd.DataFrame(rows, columns=["ID", "Term", "Gene", "Gene_length"]), bg_count
         except Exception as e:
             self.logger.error(f"Failed to fetch organism pathway data: {e}")
@@ -531,8 +547,8 @@ class Pathway:
                 }
             )
             merged = norm_user.merge(self.idmapping, on="Gene", how="left")
-            missing_mask = merged["entrez"].isna()
-            if missing_mask.any():
+            missing_mask = pd.Series(merged["entrez"]).isna()
+            if bool(missing_mask.any()):
                 fallback = norm_user.loc[missing_mask, ["OrigGene", "GeneUnver"]].merge(
                     self.idmapping, left_on="GeneUnver", right_on="Gene", how="left"
                 )
@@ -606,7 +622,7 @@ class Pathway:
 
     def enrichKEGG(
         self,
-        file: Union[str, Path, Iterable[str], pd.DataFrame],
+        file: Optional[Union[str, Path, Iterable[str], pd.DataFrame]] = None,
         pvalueCutoff: float = 0.05,
         plot: bool = True,
         plotType: str = "all",
@@ -624,6 +640,9 @@ class Pathway:
         """
         Perform KEGG Pathway Over-Representation Analysis (ORA) on DEGs.
         """
+        if file is None:
+            raise PathwayError("Input gene file or iterable is required for enrichKEGG.")
+
         self.logger.info(f"Performing KEGG enrichment analysis on {file}")
 
         if sample_name:
@@ -643,6 +662,14 @@ class Pathway:
         if background_genes is not None:
             bg_df = pd.DataFrame({"Gene": list(background_genes)})
             bg_mapped, _, _ = self._prepare_query_and_display_maps(bg_df)
+
+        if self.df is None or self.df.empty:
+            self.logger.warning(f"No KEGG pathway annotations loaded for {sample}.")
+            return EnrichmentResult(
+                df=pd.DataFrame(),
+                query_genes_total=len(query_ids),
+                provenance=dict(self.provenance),
+            )
 
         ora_res = run_ora_enrichment(
             terms_df=self.df,
@@ -683,14 +710,10 @@ class Pathway:
             except Exception as plot_error:
                 self.logger.warning(f"KEGG plotting failed for {sample}; enrichment table will still be saved: {plot_error}")
 
+        out_csv = os.path.join(outdir, f"{sample}_KEGG.csv")
         if self.dryrun:
-            self.dry_run_manager.record_command(
-                "kegg_pathway_save",
-                f"Save KEGG enrichment results for {sample}",
-                f"results_df.to_csv('{os.path.join(outdir, f'{sample}_KEGG.csv')}', index=False)",
-            )
+            self.dry_run_manager.simulate_file_operation("create", out_csv)
         else:
-            out_csv = os.path.join(outdir, f"{sample}_KEGG.csv")
             results_df.to_csv(out_csv, index=False)
             ora_res.output_files.append(out_csv)
             self.logger.info(f"KEGG enrichment results saved to {out_csv}")
@@ -712,6 +735,8 @@ class Pathway:
         nrows: int = 20,
     ) -> EnrichmentResult:
         """Run Preranked GSEA against loaded KEGG pathway sets."""
+        if self.df is None or self.df.empty:
+            return EnrichmentResult(df=pd.DataFrame(), provenance=dict(self.provenance))
         gsea_res = run_preranked_gsea(
             terms_df=self.df,
             ranked_scores=ranked_input,
@@ -728,9 +753,11 @@ class Pathway:
             return gsea_res
 
         gsea_res.df = self._annotate_gene_symbols_and_urls(gsea_res.df, self.xref_symbols)
-        if not self.dryrun:
+        out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
+        if self.dryrun:
+            self.dry_run_manager.simulate_file_operation("create", out_csv)
+        else:
             os.makedirs(outdir, exist_ok=True)
-            out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
             gsea_res.df.to_csv(out_csv, index=False)
             gsea_res.output_files.append(out_csv)
             if plot:

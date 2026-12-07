@@ -42,7 +42,7 @@ Classes / Functions / Exceptions:
 
 from __future__ import annotations
 
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Union
 
 import numpy as np
 import pandas as pd
@@ -56,7 +56,10 @@ from .result_models import (
 )
 
 
-def adjust_pvalues(pvalues: Sequence[float], method: str = "fdr_bh") -> np.ndarray:
+def adjust_pvalues(
+    pvalues: Union[Sequence[float], np.ndarray, Iterable[float]],
+    method: str = "fdr_bh",
+) -> np.ndarray:
     """
     Apply statistically valid, monotonic multiple-testing adjustment across all tested hypotheses.
 
@@ -276,10 +279,22 @@ def run_ora_enrichment(
     pvals = np.ones(m_tested, dtype=float)
     pos_mask = k_arr > 0
 
-    use_wallenius = str(test_method).lower() == "wallenius" and gene_lengths is not None and len(gene_lengths) > 0
-    if use_wallenius:
-        norm_lengths = {normalize_gene_id(k): max(1.0, float(v)) for k, v in gene_lengths.items() if v and v > 0}
-        universe_log_len = {g: np.log10(norm_lengths.get(g, 1000.0)) for g in effective_universe}
+    norm_lengths: Dict[str, float] = {}
+    if str(test_method).lower() == "wallenius" and gene_lengths is not None and len(gene_lengths) > 0:
+        for k, raw_v in gene_lengths.items():
+            if raw_v is None:
+                continue
+            try:
+                fv = float(raw_v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                gk = normalize_gene_id(k)
+                if gk:
+                    norm_lengths[gk] = max(1.0, fv)
+
+    if norm_lengths:
+        universe_log_len = {g: float(np.log10(norm_lengths.get(g, 1000.0))) for g in effective_universe}
         pop_mean_log_len = float(np.mean(list(universe_log_len.values()))) if universe_log_len else 3.0
         for pos in np.flatnonzero(pos_mask):
             bg_set = effective_term_sets[pos]
@@ -290,12 +305,15 @@ def run_ora_enrichment(
                 odds = float(np.clip(10.0 ** ((in_len - out_len) * 0.5), 0.1, 10.0))
             else:
                 odds = 1.0
-            pvals[pos] = float(stats.nchypergeom_wallenius.sf(k_arr[pos] - 1, bg_count, K_arr[pos], n_mapped, odds))
+            sf_val = float(stats.nchypergeom_wallenius.sf(k_arr[pos] - 1, bg_count, K_arr[pos], n_mapped, odds))
+            if not np.isfinite(sf_val):
+                sf_val = float(stats.hypergeom.sf(k_arr[pos] - 1, bg_count, K_arr[pos], n_mapped))
+            pvals[pos] = sf_val
     else:
         if np.any(pos_mask):
             pvals[pos_mask] = stats.hypergeom.sf(k_arr[pos_mask] - 1, bg_count, K_arr[pos_mask], n_mapped)
 
-    pvals = np.clip(pvals, 0.0, 1.0)
+    pvals = np.where(np.isfinite(pvals), np.clip(pvals, 0.0, 1.0), 1.0)
 
     if has_ontology and adjust_per_ontology:
         fdr_arr = np.ones(m_tested, dtype=float)
@@ -342,12 +360,12 @@ def run_ora_enrichment(
         records.append(row_record)
 
     all_tested_df = pd.DataFrame(records)
-    overlapping_df = all_tested_df[all_tested_df["Counts"] > 0].copy()
+    overlapping_df: pd.DataFrame = pd.DataFrame(all_tested_df.loc[all_tested_df["Counts"] > 0]).copy()
 
     if pvalue_cutoff is not None:
-        overlapping_df = overlapping_df[overlapping_df["Pvalues"] <= float(pvalue_cutoff)]
+        overlapping_df = pd.DataFrame(overlapping_df.loc[overlapping_df["Pvalues"] <= float(pvalue_cutoff)]).copy()
     if fdr_cutoff is not None:
-        overlapping_df = overlapping_df[overlapping_df["FDR"] <= float(fdr_cutoff)]
+        overlapping_df = pd.DataFrame(overlapping_df.loc[overlapping_df["FDR"] <= float(fdr_cutoff)]).copy()
 
     if not overlapping_df.empty:
         overlapping_df = overlapping_df.sort_values(

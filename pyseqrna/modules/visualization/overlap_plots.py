@@ -20,8 +20,10 @@ Classes:
 
 from itertools import chain
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
 
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import numpy as np
@@ -29,21 +31,29 @@ import pandas as pd
 
 from .base import VisualizationError
 
+if TYPE_CHECKING:
+    from .base import BaseVisualizer
 
-class OverlapPlotsMixin:
+    _MixinBase = BaseVisualizer
+else:
+    _MixinBase = object
+
+
+class OverlapPlotsMixin(_MixinBase):
     """Mixin providing multi-comparison Venn diagrams and UpSet intersection summaries."""
 
     def _insert_ellipse(
         self,
-        ax: plt.Axes,
+        ax: Axes,
         x: float,
         y: float,
         width: float,
         height: float,
         angle: float,
-        color: Tuple[float, float, float, float],
+        color: Sequence[float],
     ) -> None:
         """Draw a single translucent ellipse patch onto a Venn diagram axis."""
+        rgba = (float(color[0]), float(color[1]), float(color[2]), float(color[3]))
         ellipse = patches.Ellipse(
             xy=(x, y),
             width=width,
@@ -51,13 +61,13 @@ class OverlapPlotsMixin:
             angle=angle,
             linewidth=2,
             edgecolor="#333333",
-            facecolor=color,
+            facecolor=rgba,
         )
         ax.add_patch(ellipse)
 
     def _insert_text(
         self,
-        ax: plt.Axes,
+        ax: Axes,
         x: float,
         y: float,
         text: str,
@@ -99,7 +109,7 @@ class OverlapPlotsMixin:
 
     def _read_venn_sets(
         self,
-        deg_file: Union[str, Path],
+        deg_file: Union[str, Path, pd.ExcelFile],
         comparisons: List[str],
         fold: float = 2,
     ) -> Tuple[List[pd.Series], List[pd.Series], List[pd.Series]]:
@@ -107,26 +117,42 @@ class OverlapPlotsMixin:
         all_sets: List[pd.Series] = []
         up_sets: List[pd.Series] = []
         down_sets: List[pd.Series] = []
-        threshold = np.log2(fold)
+        threshold = float(np.log2(max(float(fold), 1e-12)))
 
         for comparison in comparisons:
             df = pd.read_excel(deg_file, sheet_name=comparison)
+            if df.empty and len(df.columns) == 0:
+                empty_series = pd.Series([], dtype=str)
+                all_sets.append(empty_series)
+                up_sets.append(empty_series)
+                down_sets.append(empty_series)
+                continue
+
             id_col = self._identifier_column(df)
             if id_col is None:
                 raise VisualizationError(f"Gene/MMG identifier column not found in sheet {comparison}")
 
             logfc_col = f"logFC({comparison})"
+            if logfc_col not in df.columns and f"log2FoldChange({comparison})" in df.columns:
+                logfc_col = f"log2FoldChange({comparison})"
             if logfc_col not in df.columns:
-                logfc_candidates = [col for col in df.columns if str(col).lower() == "logfc"]
+                logfc_candidates = [
+                    col
+                    for col in df.columns
+                    if str(col).split("(", 1)[0].strip().lower() in {"logfc", "log2foldchange"}
+                ]
                 if not logfc_candidates:
                     raise VisualizationError(f"logFC column not found in sheet {comparison}")
-                logfc_col = logfc_candidates[0]
+                logfc_col = str(logfc_candidates[0])
 
-            logfc = pd.to_numeric(df[logfc_col], errors="coerce")
-            genes = df[id_col].dropna().astype(str)
+            logfc_vals = np.asarray(pd.to_numeric(df[logfc_col], errors="coerce"), dtype=float)
+            id_series = pd.Series(df[id_col])
+            genes = id_series.dropna().astype(str)
+            up_mask = np.isfinite(logfc_vals) & (logfc_vals >= threshold)
+            down_mask = np.isfinite(logfc_vals) & (logfc_vals <= -threshold)
             all_sets.append(genes)
-            up_sets.append(df.loc[logfc >= threshold, id_col].dropna().astype(str))
-            down_sets.append(df.loc[logfc <= -threshold, id_col].dropna().astype(str))
+            up_sets.append(id_series.iloc[np.flatnonzero(up_mask)].dropna().astype(str))
+            down_sets.append(id_series.iloc[np.flatnonzero(down_mask)].dropna().astype(str))
 
         return all_sets, up_sets, down_sets
 
@@ -140,7 +166,7 @@ class OverlapPlotsMixin:
         fontsize: int,
         figsize: Tuple[int, int],
         dpi: int,
-    ) -> plt.Figure:
+    ) -> Figure:
         """Render a 2-way, 3-way, or 4-way Venn diagram figure from prepared gene sets."""
         n_comparisons = len(comparisons)
         if n_comparisons not in {2, 3, 4}:
@@ -284,32 +310,33 @@ class OverlapPlotsMixin:
             return []
 
         try:
-            available = pd.ExcelFile(deg_file).sheet_names
-            batches = self._comparison_batches(available, comparisons)
-            if not batches:
-                if self.logger:
-                    self.logger.warning("Venn plots require 2 to 4 available comparisons.")
-                return []
+            with pd.ExcelFile(deg_file) as xls:
+                available = [str(s) for s in xls.sheet_names]
+                batches = self._comparison_batches(available, comparisons)
+                if not batches:
+                    if self.logger:
+                        self.logger.warning("Venn plots require 2 to 4 available comparisons.")
+                    return []
 
-            output_files: List[str] = []
-            for batch_index, batch in enumerate(batches, start=1):
-                all_sets, up_sets, down_sets = self._read_venn_sets(deg_file, batch, fold=fold)
-                fig = self._draw_venn(
-                    all_sets=all_sets,
-                    up_sets=up_sets,
-                    down_sets=down_sets,
-                    comparisons=batch,
-                    deg_label=deg_label,
-                    fontsize=fontsize,
-                    figsize=figsize,
-                    dpi=dpi,
-                )
-                batch_name = "_".join(self._safe_plot_name(comp) for comp in batch)
-                output_file = self._plot_output_file("Venn_Plots", f"{prefix}Venn_{batch_index}_{batch_name}.png")
-                self._save_figure(fig, output_file)
-                output_files.append(output_file)
-                if self.logger:
-                    self.logger.info(f"Venn plot saved to {output_file}")
+                output_files: List[str] = []
+                for batch_index, batch in enumerate(batches, start=1):
+                    all_sets, up_sets, down_sets = self._read_venn_sets(xls, batch, fold=fold)
+                    batch_name = "_".join(self._safe_plot_name(comp) for comp in batch)
+                    output_file = self._plot_output_file("Venn_Plots", f"{prefix}Venn_{batch_index}_{batch_name}.png")
+                    fig = self._draw_venn(
+                        all_sets=all_sets,
+                        up_sets=up_sets,
+                        down_sets=down_sets,
+                        comparisons=batch,
+                        deg_label=deg_label,
+                        fontsize=fontsize,
+                        figsize=figsize,
+                        dpi=dpi,
+                    )
+                    self._save_figure(fig, output_file)
+                    output_files.append(output_file)
+                    if self.logger:
+                        self.logger.info(f"Venn plot saved to {output_file}")
 
             return output_files
 
@@ -350,25 +377,26 @@ class OverlapPlotsMixin:
         if not deg_file.exists():
             return None
 
+        fig = None
         try:
             self._apply_publication_style()
-            comparisons = pd.ExcelFile(deg_file).sheet_names
-            if len(comparisons) < 2:
-                return None
-
             gene_membership: Dict[str, set] = {}
-            set_sizes = {comparison: 0 for comparison in comparisons}
             id_label = "DEGs"
-            for comparison in comparisons:
-                df = pd.read_excel(deg_file, sheet_name=comparison, usecols=lambda col: col in {"MMG", "Gene"})
-                id_col = self._identifier_column(df)
-                if id_col is None:
-                    continue
-                id_label = "MMGs" if id_col == "MMG" else "DEGs"
-                genes = set(df[id_col].dropna().astype(str))
-                set_sizes[comparison] = len(genes)
-                for gene in genes:
-                    gene_membership.setdefault(gene, set()).add(comparison)
+            with pd.ExcelFile(deg_file) as xls:
+                comparisons = [str(s) for s in xls.sheet_names]
+                if len(comparisons) < 2:
+                    return None
+                set_sizes = {comparison: 0 for comparison in comparisons}
+                for comparison in comparisons:
+                    df = pd.read_excel(xls, sheet_name=comparison, usecols=lambda col: col in {"MMG", "Gene"})
+                    id_col = self._identifier_column(df)
+                    if id_col is None:
+                        continue
+                    id_label = "MMGs" if id_col == "MMG" else "DEGs"
+                    genes = set(pd.Series(df[id_col]).dropna().astype(str))
+                    set_sizes[comparison] = len(genes)
+                    for gene in genes:
+                        gene_membership.setdefault(gene, set()).add(comparison)
 
             intersection_counts: Dict[Tuple[str, ...], int] = {}
             for members in gene_membership.values():
@@ -469,11 +497,14 @@ class OverlapPlotsMixin:
 
             output_file = self._plot_output_file("Venn_Plots", f"{prefix}UpSet_intersections.png")
             self._save_figure(fig, output_file, tight_layout=False)
+            fig = None
             if self.logger:
                 self.logger.info(f"UpSet-style plot saved to {output_file}")
             return output_file
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"Error generating UpSet-style plot: {exc}")
             return None

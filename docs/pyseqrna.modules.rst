@@ -10,7 +10,7 @@ Subpackages
    pyseqrna.modules.alignment
    pyseqrna.modules.annotation
    pyseqrna.modules.diffexp
-   pyseqrna.modules.multimapped_groups
+   pyseqrna.modules.pymmg
    pyseqrna.modules.normalization
    pyseqrna.modules.quality
    pyseqrna.modules.quantification

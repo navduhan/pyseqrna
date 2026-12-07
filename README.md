@@ -16,7 +16,7 @@ PySeqRNA is a production-oriented RNA-seq analysis pipeline for moving from raw 
 - Modular CLI: run the full pipeline or use standalone subcommands for alignment, quantification, normalization, differential expression, visualization, annotation, clustering, and report generation.
 - Production resume behavior: checkpointed stages, deterministic stage ordering, and configurable `resume_policy = skip|rerun|fail|prompt`.
 - Local and HPC execution: local multiprocessing with `--local-jobs` plus SLURM array support for sample-level jobs.
-- Modern analysis defaults: STAR alignment, genomic-overlap quantification, PyDiffExpress differential expression, sample clustering, PyCoexpression, Venn/UpSet plots, and HTML/Markdown/JSON reports.
+- Modern analysis defaults: STAR alignment, PyFeatCount single-pass CIGAR-aware quantification, PyMMG paralog/homeolog rescue, PyDiffExp differential expression, sample clustering, PyCoexpression, Venn/UpSet plots, and HTML/Markdown/JSON reports.
 - Multimapped gene groups: optional MMG count generation, filtering, differential expression, and downstream annotation support.
 
 ## Installation
@@ -97,7 +97,7 @@ The repository includes a documented [input_file.ini](input_file.ini) template. 
 - `[Normalization]`: normalization method and plot settings.
 - `[Clustering]`: sample similarity clustering settings.
 - `[Coexpression]`: PyCoexpression settings.
-- `[DifferentialExpression]`: PyDiffExpress, DESeq2, or edgeR settings.
+- `[DifferentialExpression]`: PyDiffExp, DESeq2, or edgeR settings.
 - `[Visualization]`: PCA, t-SNE, volcano, MA, heatmap, Venn, and UpSet switches.
 - `[FunctionalAnnotation]`: GO and KEGG enrichment settings.
 - `[Report]`: HTML, Markdown, JSON, DOCX, or PDF report output.
@@ -124,18 +124,23 @@ Core options:
 - `--stringtie-merge`: merge per-sample StringTie assemblies into one GTF.
 - `--quantification-annotation`: create counts using the reference annotation, merged StringTie GTF, or both.
 - `--downstream-count-source`: select reference or StringTie counts for normalization and differential expression. GO/KEGG are skipped for StringTie-derived counts.
-- `--quant-method`: `genomic_overlaps`, `featureCounts`, or `htseq`.
-- `--run-multimapped-groups`: enable MMG analysis.
+- `--quant-method`: `pyfeatcount`, `featureCounts`, or `htseq`.
+- `--run-multimapped-groups`: enable PyMMG multimapped gene-group analysis.
 - `--normalization-method`: `rpkm`, `cpm`, `tpm`, `fpkm`, `median_ratio`, or `tmm`.
-- `--diffexp-tool`: `pydiffexpress`, `deseq2`, or `edger`.
+- `--diffexp-tool`: `pydiffexp`, `deseq2`, or `edger`.
 - `--gene-ontology`, `--kegg-pathway`: enable functional annotation.
 - `--report-formats`: comma-separated formats such as `html,md,json`.
 
-## Standalone Subcommands
+## Standalone & Native Engine Subcommands
 
-PySeqRNA also exposes focused subcommands:
+PySeqRNA exposes direct pure-Python engine subcommands (no pipeline sample sheet required) as well as stage subcommands:
 
 ```bash
+pyseqrna pyfeatcount --help
+pyseqrna pymmg --help
+pyseqrna pydiffexp --help
+pyseqrna pycoexpression --help
+
 pyseqrna alignment --help
 pyseqrna quantification --help
 pyseqrna normalization --help

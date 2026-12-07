@@ -1,6 +1,14 @@
 pyseqrna.modules.quantification package
 =======================================
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   pyseqrna.modules.quantification.pyfeatcount
+
 Submodules
 ----------
 
@@ -16,14 +24,6 @@ pyseqrna.modules.quantification.featurecounts module
 ----------------------------------------------------
 
 .. automodule:: pyseqrna.modules.quantification.featurecounts
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
-pyseqrna.modules.quantification.genomic\_overlaps module
---------------------------------------------------------
-
-.. automodule:: pyseqrna.modules.quantification.genomic_overlaps
    :members:
    :show-inheritance:
    :undoc-members:

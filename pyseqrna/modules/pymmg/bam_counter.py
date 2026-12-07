@@ -19,16 +19,17 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
-try:
-    import pysam
-
-    HAS_PYSAM = True
-except ImportError:
-    pysam = None
-    HAS_PYSAM = False
-
 from .annotation_bins import genes_overlapping_read_binned, read_reference_blocks_standalone
 from .exceptions import PyMMGError
+
+pysam: Any = None
+try:
+    import pysam as _pysam  # type: ignore[import-not-found]
+
+    pysam = _pysam
+    HAS_PYSAM = True
+except ImportError:
+    HAS_PYSAM = False
 
 _MMG_WORKER_STATE: Dict[str, Any] = {}
 
@@ -104,7 +105,8 @@ def count_mmg_for_bam(
             elif is_ambiguous_unique:
                 ambiguous_unique_alignments += 1
 
-            read_to_genes[read.query_name].update(gene_overlaps.keys())
+            if read.query_name:
+                read_to_genes[read.query_name].update(gene_overlaps.keys())
 
     group_counts: Counter = Counter()
     for genes in read_to_genes.values():
@@ -167,7 +169,9 @@ def collect_bam_footprints_worker(
 ) -> Dict[str, List[Tuple[int, int]]]:
     """Extract merged multi-mapping alignment block intervals within ``target_loci`` from an indexed BAM."""
     footprints: Dict[str, List[Tuple[int, int]]] = {}
-    if not HAS_PYSAM or not Path(bam_file).exists() or not Path(f"{bam_file}.bai").exists():
+    bam_path = Path(bam_file)
+    has_bai = Path(f"{bam_file}.bai").exists() or bam_path.with_suffix(".bai").exists()
+    if not HAS_PYSAM or not bam_path.exists() or not has_bai:
         return footprints
 
     try:
@@ -179,6 +183,10 @@ def collect_bam_footprints_worker(
                     alt = chrom[3:] if chrom.startswith("chr") else f"chr{chrom}"
                     if alt in valid_refs:
                         fetch_chrom = alt
+                    elif chrom == "chrM" and "MT" in valid_refs:
+                        fetch_chrom = "MT"
+                    elif chrom == "MT" and "chrM" in valid_refs:
+                        fetch_chrom = "chrM"
                     else:
                         continue
 

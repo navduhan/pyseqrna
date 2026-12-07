@@ -1,2 +1,3 @@
 include README.md
-recursive-include pyseqrna/param *.ini
+include LICENSE
+recursive-include pyseqrna/param *.ini *.json

@@ -54,8 +54,9 @@ from .exceptions import DesignMatrixError
 
 __author__ = "Naveen Duhan"
 
-_CATEGORICAL_RE = re.compile(
-    r"^C\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(?:,\s*(?:ref|reference|Treatment\(reference=)\s*['\"]?([^'\")]+)['\"]?\)?)?\s*\)$"
+_QUOTED_COL_RE = re.compile(r"^Q\(\s*['\"]([^'\"]+)['\"]\s*\)$")
+_TREATMENT_REF_RE = re.compile(
+    r"^(?:ref|reference)\s*=\s*['\"]?([^'\")]+)['\"]?$|^Treatment\(\s*(?:(?:ref|reference)\s*=\s*)?['\"]?([^'\")]+)['\"]?\s*\)$"
 )
 
 
@@ -128,19 +129,28 @@ class ContrastSpec:
         return int(self.vector.shape[1])
 
 
-def _split_top_level_plus(rhs: str) -> List[str]:
-    """Split a formula right-hand side on '+' outside parentheses."""
+def _split_top_level_char(expr: str, sep: str) -> List[str]:
+    """Split `expr` on single-character separator `sep` outside parentheses and quotes."""
     tokens: list[str] = []
     depth = 0
+    in_quote: Optional[str] = None
     current: list[str] = []
-    for ch in rhs:
-        if ch == "(":
+    for ch in expr:
+        if in_quote is not None:
+            current.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in {"'", '"'}:
+            in_quote = ch
+            current.append(ch)
+        elif ch == "(":
             depth += 1
             current.append(ch)
         elif ch == ")":
             depth = max(0, depth - 1)
             current.append(ch)
-        elif ch == "+" and depth == 0:
+        elif ch == sep and depth == 0:
             tok = "".join(current).strip()
             if tok:
                 tokens.append(tok)
@@ -153,8 +163,15 @@ def _split_top_level_plus(rhs: str) -> List[str]:
     return tokens
 
 
+def _split_top_level_plus(rhs: str) -> List[str]:
+    """Split a formula right-hand side on '+' outside parentheses."""
+    return _split_top_level_char(rhs, "+")
+
+
 def _expand_interactions(raw_terms: Sequence[str]) -> List[Tuple[str, ...]]:
     """Expand main effects, `a*b` crossings, and `a:b` interactions preserving order."""
+    from itertools import combinations
+
     expanded: list[Tuple[str, ...]] = []
     seen: set[Tuple[str, ...]] = set()
 
@@ -165,37 +182,34 @@ def _expand_interactions(raw_terms: Sequence[str]) -> List[Tuple[str, ...]]:
             seen.add(term_tuple)
 
     for raw in raw_terms:
-        if "*" in raw and not raw.startswith("C("):
-            parts = [p.strip() for p in raw.split("*") if p.strip()]
-            # Add all subsets of size 1..len(parts) in hierarchical order
-            from itertools import combinations
-
-            for r in range(1, len(parts) + 1):
-                for comb in combinations(parts, r):
+        star_parts = _split_top_level_char(raw, "*")
+        if len(star_parts) > 1:
+            for r in range(1, len(star_parts) + 1):
+                for comb in combinations(star_parts, r):
                     _add(tuple(comb))
-        elif ":" in raw:
-            # Split ':' outside parentheses
-            parts = []
-            depth = 0
-            buf: list[str] = []
-            for ch in raw:
-                if ch == "(":
-                    depth += 1
-                    buf.append(ch)
-                elif ch == ")":
-                    depth = max(0, depth - 1)
-                    buf.append(ch)
-                elif ch == ":" and depth == 0:
-                    parts.append("".join(buf).strip())
-                    buf = []
-                else:
-                    buf.append(ch)
-            if buf:
-                parts.append("".join(buf).strip())
-            _add(tuple(p for p in parts if p))
         else:
-            _add((raw,))
+            colon_parts = _split_top_level_char(raw, ":")
+            if len(colon_parts) > 1:
+                _add(tuple(p for p in colon_parts if p))
+            else:
+                _add((raw.strip(),))
     return expanded
+
+
+def _extract_column_series(df: pd.DataFrame, col_name: str) -> pd.Series:
+    """Return a single pandas Series for `col_name` from `df`."""
+    obj = df[col_name]
+    if isinstance(obj, pd.DataFrame):
+        return obj.iloc[:, 0]
+    return obj
+
+
+def _unwrap_quoted_column(raw_col: str) -> str:
+    """Unwrap optional `Q('col')` quoting around a column identifier."""
+    q_match = _QUOTED_COL_RE.match(raw_col.strip())
+    if q_match:
+        return q_match.group(1).strip()
+    return raw_col.strip()
 
 
 def _parse_single_variable(
@@ -203,23 +217,48 @@ def _parse_single_variable(
     sample_metadata: pd.DataFrame,
     reference_levels: Dict[str, str],
 ) -> Tuple[str, bool, Optional[str]]:
-    """Parse a single term token into `(column_name, is_categorical, ref_level)`."""
-    m = _CATEGORICAL_RE.match(token.strip())
-    if m:
-        col_name = m.group(1)
-        inline_ref = m.group(2).strip() if m.group(2) else None
+    """Parse a single term token into `(column_name, is_categorical, ref_level)`.
+
+    Supports bare variable names, `Q('var')`, and `C(var)` / `C(var, ref='WT')` /
+    `C(var, reference='WT')` / `C(var, Treatment('WT'))` / `C(var, Treatment(reference='WT'))`.
+    """
+    stripped = token.strip()
+    if stripped.startswith("C(") and stripped.endswith(")"):
+        inner = stripped[2:-1].strip()
+        args = _split_top_level_char(inner, ",")
+        if not args:
+            raise DesignMatrixError(f"Empty categorical term '{token}' in design formula")
+        col_name = _unwrap_quoted_column(args[0])
+        inline_ref: Optional[str] = None
+        for extra in args[1:]:
+            extra_clean = extra.strip()
+            if not extra_clean or extra_clean == "Treatment":
+                continue
+            ref_match = _TREATMENT_REF_RE.match(extra_clean)
+            if ref_match:
+                inline_ref = (ref_match.group(1) or ref_match.group(2) or "").strip() or None
+            else:
+                raise DesignMatrixError(
+                    f"Unsupported categorical modifier '{extra_clean}' in '{token}'; "
+                    "expected ref='Level' or Treatment(reference='Level')"
+                )
         if col_name not in sample_metadata.columns:
             raise DesignMatrixError(
                 f"Design variable '{col_name}' not found in sample_metadata columns {list(sample_metadata.columns)}"
             )
+        col_series = _extract_column_series(sample_metadata, col_name)
+        if bool(col_series.isna().any()):
+            raise DesignMatrixError(f"Missing values detected in design metadata column '{col_name}'")
         return col_name, True, inline_ref or reference_levels.get(col_name)
 
-    col_name = token.strip()
+    col_name = _unwrap_quoted_column(stripped)
     if col_name not in sample_metadata.columns:
         raise DesignMatrixError(
             f"Design variable '{col_name}' not found in sample_metadata columns {list(sample_metadata.columns)}"
         )
-    series = sample_metadata[col_name]
+    series = _extract_column_series(sample_metadata, col_name)
+    if bool(series.isna().any()):
+        raise DesignMatrixError(f"Missing values detected in design metadata column '{col_name}'")
     is_cat = (
         not pd.api.types.is_numeric_dtype(series)
         or isinstance(series.dtype, pd.CategoricalDtype)
@@ -271,10 +310,6 @@ def build_design_matrix(
     """
     if sample_metadata is None or sample_metadata.empty:
         raise DesignMatrixError("sample_metadata cannot be empty")
-    if sample_metadata.isna().any().any():
-        na_cols = sample_metadata.columns[sample_metadata.isna().any()].tolist()
-        if any(na_col in formula for na_col in na_cols):
-            raise DesignMatrixError(f"Missing values detected in design metadata columns: {na_cols}")
 
     refs = dict(reference_levels or {})
     clean_formula = str(formula).strip()
@@ -316,10 +351,11 @@ def build_design_matrix(
     for term_tuple in expanded_terms:
         if len(term_tuple) == 1:
             col_name, is_cat, ref_lvl = _parse_single_variable(term_tuple[0], sample_metadata, refs)
+            col_series = _extract_column_series(sample_metadata, col_name)
             if is_cat:
-                levels = _ordered_levels(sample_metadata[col_name], ref_lvl)
+                levels = _ordered_levels(col_series, ref_lvl)
                 factor_levels[col_name] = levels
-                vals = sample_metadata[col_name].astype(str).to_numpy()
+                vals = col_series.astype(str).to_numpy()
                 if not has_intercept and not first_categorical_seen:
                     first_categorical_seen = True
                     factor_coding[col_name] = "cell_means"
@@ -334,7 +370,8 @@ def build_design_matrix(
                         columns.append((vals == lv).astype(np.float64))
                         col_names.append(f"{col_name}_{lv}_vs_{ref}")
             else:
-                vec = pd.to_numeric(sample_metadata[col_name], errors="raise").to_numpy(dtype=np.float64)
+                num_s = pd.Series(pd.to_numeric(col_series, errors="raise"), dtype=float)
+                vec = np.asarray(num_s.to_numpy(dtype=float), dtype=np.float64)
                 if not np.all(np.isfinite(vec)):
                     raise DesignMatrixError(f"Numeric covariate '{col_name}' contains NaN or Inf")
                 columns.append(vec)
@@ -344,15 +381,21 @@ def build_design_matrix(
             component_blocks: list[List[Tuple[str, np.ndarray]]] = []
             for sub_tok in term_tuple:
                 col_name, is_cat, ref_lvl = _parse_single_variable(sub_tok, sample_metadata, refs)
+                col_series = _extract_column_series(sample_metadata, col_name)
                 if is_cat:
-                    levels = factor_levels.get(col_name) or _ordered_levels(sample_metadata[col_name], ref_lvl)
+                    levels = factor_levels.get(col_name) or _ordered_levels(col_series, ref_lvl)
                     factor_levels.setdefault(col_name, levels)
-                    vals = sample_metadata[col_name].astype(str).to_numpy()
+                    vals = col_series.astype(str).to_numpy()
                     ref = levels[0]
-                    sub_cols = [(f"{col_name}_{lv}_vs_{ref}", (vals == lv).astype(np.float64)) for lv in levels[1:]]
+                    sub_cols: List[Tuple[str, np.ndarray]] = [
+                        (f"{col_name}_{lv}_vs_{ref}", (vals == lv).astype(np.float64)) for lv in levels[1:]
+                    ]
                     component_blocks.append(sub_cols)
                 else:
-                    vec = pd.to_numeric(sample_metadata[col_name], errors="raise").to_numpy(dtype=np.float64)
+                    num_s = pd.Series(pd.to_numeric(col_series, errors="raise"), dtype=float)
+                    vec = np.asarray(num_s.to_numpy(dtype=float), dtype=np.float64)
+                    if not np.all(np.isfinite(vec)):
+                        raise DesignMatrixError(f"Numeric covariate '{col_name}' contains NaN or Inf")
                     component_blocks.append([(col_name, vec)])
 
             from itertools import product

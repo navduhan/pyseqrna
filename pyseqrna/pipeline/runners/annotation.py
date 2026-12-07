@@ -39,8 +39,9 @@ Classes / Functions / Exceptions:
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -54,6 +55,9 @@ from ...modules.annotation import (
     create_xref_enricher,
 )
 
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
+
 
 class AnnotationRunner:
     """
@@ -64,7 +68,7 @@ class AnnotationRunner:
         ctx: Owning ``Pipeline`` context instance.
     """
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """
         Initialize the annotation stage runner.
 
@@ -72,6 +76,61 @@ class AnnotationRunner:
             pipeline_context: Active ``Pipeline`` instance holding configuration and managers.
         """
         self.ctx = pipeline_context
+
+    def _is_annotation_substage_complete(self, stage_name: str) -> bool:
+        """
+        Check whether a functional annotation substage has valid, non-stale checkpoint state.
+
+        Supports both first-class ``CheckpointManager`` stages (``gene_ontology``,
+        ``pathway_enrichment``) and extended xref enrichment substages (``reactome_pathway``,
+        ``interpro_domains``, ``anatomy_ontology``) without raising ``ValueError`` if those
+        substages are not registered in ``CheckpointManager.stages``.
+        """
+        ckpt = self.ctx.checkpoint_manager
+        if ckpt is None:
+            return False
+        if stage_name in ckpt.stages:
+            return ckpt.is_stage_complete(stage_name) and bool(ckpt.get_stage_metadata(stage_name))
+
+        sub_meta = ckpt.stage_metadata.get(stage_name)
+        if not isinstance(sub_meta, dict) or not sub_meta:
+            return False
+        if "differential" in ckpt.stages and not ckpt.is_stage_complete("differential"):
+            return False
+        diff_meta = ckpt.stage_metadata.get("differential")
+        diff_time = diff_meta.get("completion_time") if isinstance(diff_meta, dict) else None
+        sub_time = sub_meta.get("completion_time")
+        if diff_time and sub_time and str(sub_time) < str(diff_time):
+            return False
+        return True
+
+    def _mark_annotation_substage_complete(
+        self,
+        stage_name: str,
+        metadata: Dict[str, Any],
+        dry_run: bool = False,
+    ) -> None:
+        """
+        Persist completion metadata for a functional annotation substage in ``CheckpointManager``.
+
+        Uses ``CheckpointManager.mark_stage_complete`` when ``stage_name`` is registered in
+        ``ckpt.stages`` and falls back to storing sanitized metadata in ``ckpt.stage_metadata``
+        and saving the checkpoint JSON cleanly.
+        """
+        ckpt = self.ctx.checkpoint_manager
+        if ckpt is None:
+            return
+        clean_metadata: Dict[str, Any] = self.ctx._convert_numpy_for_json(metadata)
+        if stage_name in ckpt.stages:
+            ckpt.mark_stage_complete(stage_name, metadata=clean_metadata, dry_run=dry_run)
+        else:
+            ckpt.stage_metadata[stage_name] = {
+                "completion_time": datetime.now().isoformat(),
+                "dry_run": dry_run,
+                **clean_metadata,
+            }
+            ckpt.save_checkpoint()
+            self.ctx.logger.info(f"Saved annotation substage '{stage_name}' metadata to checkpoint (dry_run={dry_run})")
 
     def _has_annotation_source(self) -> bool:
         """Determine whether online or offline functional annotation inputs are available."""
@@ -104,14 +163,14 @@ class AnnotationRunner:
         if df is None or df.empty or "Gene" not in df.columns:
             return None, {}, {}
 
-        genes = df["Gene"].dropna().astype(str).str.strip()
-        universe = genes[genes != ""].drop_duplicates().tolist()
+        gene_col = df["Gene"].astype(str).str.strip()
+        universe = gene_col[gene_col != ""].drop_duplicates().tolist()
 
         ranks_by_comp: Dict[str, pd.Series] = {}
         dirs_by_comp: Dict[str, Dict[str, str]] = {}
 
         # Identify comparison suffixes from logFC(...) columns
-        comparisons = []
+        comparisons: List[str] = []
         for col in df.columns:
             s = str(col)
             if s.startswith("logFC(") and s.endswith(")"):
@@ -119,26 +178,46 @@ class AnnotationRunner:
             elif s.startswith("log2FoldChange(") and s.endswith(")"):
                 comparisons.append(s[len("log2FoldChange(") : -1])
 
+        gene_names_list = gene_col.tolist()
+        non_empty_gene_mask = np.asarray(gene_col != "", dtype=bool)
+
         for comp in dict.fromkeys(comparisons):
             lfc_col = f"logFC({comp})" if f"logFC({comp})" in df.columns else f"log2FoldChange({comp})"
-            stat_col = f"stat({comp})" if f"stat({comp})" in df.columns else None
-            pval_col = f"pvalue({comp})" if f"pvalue({comp})" in df.columns else None
+            stat_col = next(
+                (f"{prefix}({comp})" for prefix in ("stat", "LR", "F", "t") if f"{prefix}({comp})" in df.columns),
+                None,
+            )
+            pval_col = next(
+                (f"{prefix}({comp})" for prefix in ("pvalue", "PValue", "P.Value") if f"{prefix}({comp})" in df.columns),
+                None,
+            )
 
-            lfc_vals = pd.to_numeric(df[lfc_col], errors="coerce") if lfc_col in df.columns else None
-            if lfc_vals is not None:
+            lfc_arr: Optional[np.ndarray] = (
+                np.asarray(pd.to_numeric(df[lfc_col], errors="coerce"), dtype=float)
+                if lfc_col in df.columns
+                else None
+            )
+            if lfc_arr is not None:
                 dir_map: Dict[str, str] = {}
-                for g_raw, lfc_v in zip(df["Gene"].astype(str), lfc_vals):
-                    if pd.notna(lfc_v) and lfc_v != 0:
-                        dir_map[g_raw.strip().upper()] = "up" if lfc_v > 0 else "down"
+                for g_raw, lfc_v in zip(gene_names_list, lfc_arr.tolist()):
+                    if g_raw and np.isfinite(lfc_v) and lfc_v != 0.0:
+                        dir_map[g_raw.upper()] = "up" if lfc_v > 0.0 else "down"
                 dirs_by_comp[comp] = dir_map
 
             if stat_col and stat_col in df.columns:
-                stat_vals = pd.to_numeric(df[stat_col], errors="coerce")
-                ranks_by_comp[comp] = pd.Series(stat_vals.values, index=df["Gene"].astype(str)).dropna()
-            elif lfc_vals is not None and pval_col and pval_col in df.columns:
-                p_vals = pd.to_numeric(df[pval_col], errors="coerce").clip(lower=1e-300, upper=1.0)
-                signed = -np.log10(p_vals) * np.sign(lfc_vals)
-                ranks_by_comp[comp] = pd.Series(signed.values, index=df["Gene"].astype(str)).dropna()
+                stat_arr = np.asarray(pd.to_numeric(df[stat_col], errors="coerce"), dtype=float)
+                keep = non_empty_gene_mask & np.isfinite(stat_arr)
+                if bool(np.any(keep)):
+                    kept_genes = [g for g, k in zip(gene_names_list, keep.tolist()) if k]
+                    ranks_by_comp[comp] = pd.Series(stat_arr[keep], index=kept_genes, dtype=float)
+            elif lfc_arr is not None and pval_col and pval_col in df.columns:
+                p_raw = np.asarray(pd.to_numeric(df[pval_col], errors="coerce"), dtype=float)
+                p_clipped = np.clip(p_raw, 1e-300, 1.0)
+                signed_arr = -np.log10(p_clipped) * np.sign(lfc_arr)
+                keep = non_empty_gene_mask & np.isfinite(signed_arr)
+                if bool(np.any(keep)):
+                    kept_genes = [g for g, k in zip(gene_names_list, keep.tolist()) if k]
+                    ranks_by_comp[comp] = pd.Series(signed_arr[keep], index=kept_genes, dtype=float)
 
         return universe, ranks_by_comp, dirs_by_comp
 
@@ -222,11 +301,13 @@ class AnnotationRunner:
             self.ctx.logger.warning("Skipping functional annotation: neither species/xref nor custom GMT/GAF specified")
             return True
 
-        if not self.ctx.checkpoint_manager.is_stage_complete("differential"):
+        ckpt = self.ctx.checkpoint_manager
+        if ckpt is None or not ckpt.is_stage_complete("differential"):
             recovered = self.ctx._discover_differential_results()
             if recovered:
                 self.ctx.differential_expression_results = recovered["output_file"]
-                self.ctx.checkpoint_manager.mark_stage_complete("differential", metadata=recovered, dry_run=self.ctx.dryrun)
+                if ckpt is not None:
+                    ckpt.mark_stage_complete("differential", metadata=recovered, dry_run=self.ctx.dryrun)
                 self.ctx.logger.info("Recovered differential expression results from existing files")
             else:
                 self.ctx.logger.warning("Skipping functional annotation: differential expression outputs not found")
@@ -266,11 +347,9 @@ class AnnotationRunner:
                 self.ctx.logger.info("Skipping Gene Ontology enrichment analysis")
                 return True
 
-            if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("gene_ontology"):
-                go_metadata = self.ctx.checkpoint_manager.get_stage_metadata("gene_ontology")
-                if go_metadata:
-                    self.ctx.logger.info("Gene Ontology enrichment already completed")
-                    return True
+            if self.ctx.resume != "all" and self._is_annotation_substage_complete("gene_ontology"):
+                self.ctx.logger.info("Gene Ontology enrichment already completed")
+                return True
 
             if not self._has_annotation_source():
                 self.ctx.logger.warning("No species or custom GAF/GMT specified. Skipping Gene Ontology analysis.")
@@ -301,7 +380,7 @@ class AnnotationRunner:
                         "gene_ontology_dryrun",
                         f"Would enrich Gene Ontology for {deg_file.name}",
                     )
-                self.ctx.checkpoint_manager.mark_stage_complete(
+                self._mark_annotation_substage_complete(
                     "gene_ontology",
                     metadata={
                         "deg_files_processed": len(deg_files),
@@ -385,6 +464,7 @@ class AnnotationRunner:
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 simplify_cutoff=simplify_cutoff,
+                                test_method=go_test_method,
                                 plot=True,
                                 plotType="dotplot",
                                 nrows=15,
@@ -404,6 +484,7 @@ class AnnotationRunner:
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 simplify_cutoff=simplify_cutoff,
+                                test_method=go_test_method,
                                 plot=True,
                                 plotType="dotplot",
                                 nrows=15,
@@ -453,6 +534,8 @@ class AnnotationRunner:
                         background_genes=universe,
                         minGSSize=min_gs,
                         maxGSSize=max_gs,
+                        simplify_cutoff=simplify_cutoff,
+                        test_method=go_test_method,
                         outdir=str(go_dir / "coexpression"),
                     )
                     if res_cl and not res_cl.empty:
@@ -469,6 +552,8 @@ class AnnotationRunner:
                         background_genes=universe,
                         minGSSize=min_gs,
                         maxGSSize=max_gs,
+                        simplify_cutoff=simplify_cutoff,
+                        test_method=go_test_method,
                         outdir=str(go_dir / "mmg"),
                     )
                     if res_mmg and not res_mmg.empty:
@@ -478,7 +563,7 @@ class AnnotationRunner:
 
             summary_files = self._write_summary_tables(summary_frames, go_dir, "GO")
 
-            self.ctx.checkpoint_manager.mark_stage_complete(
+            self._mark_annotation_substage_complete(
                 "gene_ontology",
                 metadata={
                     "deg_files_processed": success_count,
@@ -489,6 +574,7 @@ class AnnotationRunner:
                     "organism_type": go_analyzer.organism_type,
                     "provenance": go_analyzer.provenance,
                 },
+                dry_run=self.ctx.dryrun,
             )
             return True
 
@@ -508,11 +594,9 @@ class AnnotationRunner:
                 self.ctx.logger.info("Skipping KEGG pathway enrichment analysis")
                 return True
 
-            if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("pathway_enrichment"):
-                pathway_metadata = self.ctx.checkpoint_manager.get_stage_metadata("pathway_enrichment")
-                if pathway_metadata:
-                    self.ctx.logger.info("KEGG pathway enrichment already completed")
-                    return True
+            if self.ctx.resume != "all" and self._is_annotation_substage_complete("pathway_enrichment"):
+                self.ctx.logger.info("KEGG pathway enrichment already completed")
+                return True
 
             if not self._has_annotation_source():
                 self.ctx.logger.warning("No species or custom GMT specified. Skipping KEGG pathway analysis.")
@@ -543,7 +627,7 @@ class AnnotationRunner:
                         "pathway_enrichment_dryrun",
                         f"Would enrich KEGG pathways for {deg_file.name}",
                     )
-                self.ctx.checkpoint_manager.mark_stage_complete(
+                self._mark_annotation_substage_complete(
                     "pathway_enrichment",
                     metadata={
                         "deg_files_processed": len(deg_files),
@@ -714,7 +798,7 @@ class AnnotationRunner:
 
             summary_files = self._write_summary_tables(summary_frames, pathway_dir, "KEGG")
 
-            self.ctx.checkpoint_manager.mark_stage_complete(
+            self._mark_annotation_substage_complete(
                 "pathway_enrichment",
                 metadata={
                     "deg_files_processed": success_count,
@@ -726,6 +810,7 @@ class AnnotationRunner:
                     "organism_type": pathway_analyzer.type,
                     "provenance": pathway_analyzer.provenance,
                 },
+                dry_run=self.ctx.dryrun,
             )
             return True
 
@@ -736,10 +821,9 @@ class AnnotationRunner:
     def run_xref_enrichment(self, category: str, subdir_name: str, stage_name: str) -> bool:
         """Run ORA, directional Up/Down dotplots, and optional GSEA for Reactome, InterPro, or Anatomy sets."""
         try:
-            if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete(stage_name):
-                if self.ctx.checkpoint_manager.get_stage_metadata(stage_name):
-                    self.ctx.logger.info(f"{subdir_name} enrichment already completed")
-                    return True
+            if self.ctx.resume != "all" and self._is_annotation_substage_complete(stage_name):
+                self.ctx.logger.info(f"{subdir_name} enrichment already completed")
+                return True
 
             diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
             if not diffexp_dir.exists():
@@ -756,7 +840,7 @@ class AnnotationRunner:
             self.ctx._clean_and_create_directory(out_dir, subdir_name.lower())
 
             if self.ctx.dryrun:
-                self.ctx.checkpoint_manager.mark_stage_complete(
+                self._mark_annotation_substage_complete(
                     stage_name,
                     metadata={"deg_files_processed": len(deg_files), "output_directory": str(out_dir)},
                     dry_run=True,
@@ -874,7 +958,7 @@ class AnnotationRunner:
                         summary_frames[f"{comp_name}_GSEA"] = r_gsea.df
 
             summary_files = self._write_summary_tables(summary_frames, out_dir, category.capitalize())
-            self.ctx.checkpoint_manager.mark_stage_complete(
+            self._mark_annotation_substage_complete(
                 stage_name,
                 metadata={
                     "deg_files_processed": success_count,
@@ -883,6 +967,7 @@ class AnnotationRunner:
                     "summary_files": summary_files,
                     "provenance": enricher.provenance,
                 },
+                dry_run=self.ctx.dryrun,
             )
             return True
         except Exception as exc:

@@ -124,8 +124,10 @@ class EnsemblFTPResolver:
         cat_path = _BundledCatalogPath()
         if cat_path.exists():
             try:
-                self._bundled_catalog = json.loads(cat_path.read_text(encoding="utf-8"))
-                return self._bundled_catalog
+                loaded = json.loads(cat_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self._bundled_catalog = loaded
+                    return loaded
             except Exception as exc:
                 self.logger.debug(f"Failed to read bundled Ensembl catalog: {exc}")
         self._bundled_catalog = {"base_url": ENSEMBL_ORGANISMS_BASE_URL, "species": {}}
@@ -142,16 +144,37 @@ class EnsemblFTPResolver:
                 pass
 
         self.logger.info(f"Downloading Ensembl organisms species index from {ENSEMBL_SPECIES_JSON_URL} ...")
-        resp = self.session.get(ENSEMBL_SPECIES_JSON_URL, timeout=max(HTTP_TIMEOUT_SECONDS, 120))
-        resp.raise_for_status()
-        data = resp.json()
-        if self.cache.enabled:
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file = cache_file.with_suffix(".tmp.gz")
-            with gzip.open(tmp_file, "wt", encoding="utf-8") as fh:
-                json.dump(data, fh, separators=(",", ":"))
-            os.replace(tmp_file, cache_file)
-        return data
+        tmp_file = cache_file.with_suffix(".tmp.gz")
+        try:
+            resp = self.session.get(ENSEMBL_SPECIES_JSON_URL, timeout=max(HTTP_TIMEOUT_SECONDS, 120))
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise EnsemblFTPError("Unexpected non-dict JSON payload from Ensembl species index.")
+            if self.cache.enabled:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                with gzip.open(tmp_file, "wt", encoding="utf-8") as fh:
+                    json.dump(data, fh, separators=(",", ":"))
+                os.replace(tmp_file, cache_file)
+            return data
+        except Exception as exc:
+            tmp_file.unlink(missing_ok=True)
+            if cache_file.exists() and cache_file.stat().st_size > 0:
+                try:
+                    with gzip.open(cache_file, "rt", encoding="utf-8") as fh:
+                        cached_data = json.load(fh)
+                    if isinstance(cached_data, dict):
+                        self.logger.warning(
+                            f"Live Ensembl species index fetch failed ({exc}); falling back to cached {cache_file}."
+                        )
+                        return cached_data
+                except Exception:
+                    pass
+            if isinstance(exc, EnsemblFTPError):
+                raise
+            raise EnsemblFTPError(
+                f"Failed to download Ensembl species index from {ENSEMBL_SPECIES_JSON_URL}: {exc}"
+            ) from exc
 
     def list_releases_for_species(
         self,

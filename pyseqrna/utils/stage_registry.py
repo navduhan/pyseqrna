@@ -75,3 +75,6 @@ AVAILABLE_STAGE_LABELS = {
 def get_pipeline_stages(pipeline):
     """Bind registered stage method names to a pipeline instance."""
     return [(stage_name, getattr(pipeline, method_name)) for stage_name, method_name in PIPELINE_STAGE_METHODS]
+
+
+__author__ = "Naveen Duhan"

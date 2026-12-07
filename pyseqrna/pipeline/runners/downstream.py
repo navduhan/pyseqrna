@@ -31,19 +31,24 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-from pathlib import Path
+from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ...modules.clustering import ClusteringAnalyzer
 from ...modules.coexpression import PyCoexpression
-from ...modules.reporting import ReportGenerator, ReportGenerationError
+from ...modules.reporting import ReportGenerationError, ReportGenerator
+
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
 
 
 class DownstreamRunner:
     """Coordinate sample clustering, gene co-expression clustering, and summary reporting."""
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """Initialize the downstream runner with a shared Pipeline context."""
         self.ctx = pipeline_context
 
@@ -79,7 +84,7 @@ class DownstreamRunner:
             return True
 
         try:
-            if self.ctx.coexpression_tool != "pycoexpression":
+            if str(self.ctx.coexpression_tool).lower() != "pycoexpression":
                 self.ctx.logger.error(f"Unsupported co-expression tool: {self.ctx.coexpression_tool}")
                 return False
 
@@ -121,7 +126,9 @@ class DownstreamRunner:
                 "unclustered_genes": result.get("unclustered_genes"),
                 "execution_time": datetime.now().isoformat(),
             }
-            self.ctx.checkpoint_manager.mark_stage_complete("coexpression", metadata=metadata, dry_run=self.ctx.dryrun)
+            ckpt = self.ctx.checkpoint_manager
+            if ckpt is not None:
+                ckpt.mark_stage_complete("coexpression", metadata=metadata, dry_run=self.ctx.dryrun)
             self.ctx.logger.info("Co-expression analysis completed successfully")
             return True
 
@@ -174,7 +181,9 @@ class DownstreamRunner:
                 "outputs": outputs,
                 "execution_time": datetime.now().isoformat(),
             }
-            self.ctx.checkpoint_manager.mark_stage_complete("sample_clustering", metadata=metadata, dry_run=self.ctx.dryrun)
+            ckpt = self.ctx.checkpoint_manager
+            if ckpt is not None:
+                ckpt.mark_stage_complete("sample_clustering", metadata=metadata, dry_run=self.ctx.dryrun)
             self.ctx.logger.info("Sample clustering completed successfully")
             return True
 

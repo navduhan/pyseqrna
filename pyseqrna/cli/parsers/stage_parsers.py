@@ -36,6 +36,7 @@ from textwrap import dedent
 from typing import Iterable, List
 
 from pyseqrna.__version__ import __version__
+from .main_parser import CleanHelpFormatter
 
 _BOOL_OPT = argparse.BooleanOptionalAction
 
@@ -63,7 +64,7 @@ class StageParsersMixin:
                   pyseqrna diffexp --counts Raw_Counts.xlsx --sample-info samples.tsv --outdir diffexp_out
                   pyseqrna diffexp --counts Raw_Counts.xlsx --sample-info samples.tsv --comparisons M1-A1,V1-A1
             """),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         required = parser.add_argument_group("Required")
@@ -107,7 +108,12 @@ class StageParsersMixin:
             default="plants",
             help="Type of organism [default: %(default)s]",
         )
-        ann.add_argument("--add-gene-names", action="store_true", default=True, help="Add gene names and descriptions [default: %(default)s]")
+        ann.add_argument(
+            "--add-gene-names",
+            action=_BOOL_OPT,
+            default=True,
+            help="Disable adding gene names and descriptions [enabled by default]",
+        )
         ann.add_argument("--feature-file", dest="feature_file", default=None, help="Optional GFF/GTF file to enrich DE tables")
         ann.add_argument("--source", choices=["ENSEMBL", "NCBI"], default="ENSEMBL", help="Annotation source mode [default: %(default)s]")
         ann.add_argument("--ensembl-assembly", default=None, help="Optional Ensembl assembly name or GCA accession")
@@ -141,7 +147,7 @@ class StageParsersMixin:
                 "Examples:\n"
                 "  pyseqrna alignment --input-file input_samples.txt --samples-path data --reference-genome tair10.fasta\n"
             ),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         req = parser.add_argument_group("Required")
@@ -158,7 +164,7 @@ class StageParsersMixin:
         al.add_argument("--run-quality", action="store_true", default=False, help="Run quality control before alignment [default: %(default)s]")
         al.add_argument("--run-trimming", action="store_true", default=False, help="Run trimming before alignment [default: %(default)s]")
         al.add_argument("--run-quality-trimming", action="store_true", default=False, help="Run pre-QC, trimming, and post-QC [default: %(default)s]")
-        al.add_argument("--quality-trim", action=_BOOL_OPT, default=True, help="Run QC on trimmed reads [default: %(default)s]")
+        al.add_argument("--quality-trim", action=_BOOL_OPT, default=True, help="Disable FastQC on trimmed reads [enabled by default]")
         al.add_argument("--quality-tool", choices=["fastqc"], default="fastqc", help="Quality-control tool [default: %(default)s]")
         al.add_argument("--trimming-tool", choices=["trim_galore", "trimmomatic", "flexbar"], default="trim_galore", help="Trimmer [default: %(default)s]")
         al.add_argument("--trimmed-dir", default=None, help="Directory containing existing trimmed FASTQ files to align")
@@ -196,7 +202,7 @@ class StageParsersMixin:
                 "Examples:\n"
                 "  pyseqrna quantification --input-file input_samples.txt --samples-path data --feature-file tair10.gff --alignment-dir run/2.Alignment\n"
             ),
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         req = parser.add_argument_group("Required")
@@ -227,7 +233,7 @@ class StageParsersMixin:
         q.add_argument("--reference-genome", default=None, help="Optional reference genome FASTA for MMG sequence/FASTA extraction")
         q.add_argument("--mmg-feature", default="exon", help="Feature granularity for MMGs ('exon' or 'gene') [default: %(default)s]")
         q.add_argument("--mmg-stranded", choices=["no", "yes", "reverse"], default="no", help="MMG strand specificity [default: %(default)s]")
-        q.add_argument("--mmg-export-fasta", action=_BOOL_OPT, default=True, help="Export MMG FASTA/BED files [default: %(default)s]")
+        q.add_argument("--mmg-export-fasta", action=_BOOL_OPT, default=True, help="Disable MMG FASTA/BED sequence export [enabled by default]")
         q.add_argument("--mmg-min-overlap", type=int, default=1, help="Minimum overlapping bases for MMG read assignment [default: %(default)s]")
         q.add_argument("--mmg-fraction-overlap", type=float, default=0.0, help="Minimum fraction of aligned bases overlapping [default: %(default)s]")
         q.add_argument("--mmg-no-ambiguous-unique", action="store_true", default=False, help="Exclude multi-gene unique reads [default: %(default)s]")
@@ -263,7 +269,7 @@ class StageParsersMixin:
             usage="pyseqrna normalization --counts COUNTS [options]",
             description="Run count normalization (CPM, RPKM, TPM, FPKM, median_ratio, or TMM) standalone.",
             epilog="Examples:\n  pyseqrna normalization --counts Raw_Counts.xlsx --normalization-method cpm\n",
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         req = parser.add_argument_group("Required")
@@ -301,7 +307,7 @@ class StageParsersMixin:
             usage="pyseqrna visualization [--normalized-counts FILE] [--de-results FILE] [options]",
             description="Generate PySeqRNA PCA, t-SNE, volcano, MA, DEG heatmap, Venn, and UpSet plots standalone.",
             epilog="Examples:\n  pyseqrna visualization --de-results All_gene_expression.xlsx --normalized-counts RPKM_normalized_counts.xlsx\n",
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         inp = parser.add_argument_group("Inputs")
@@ -340,7 +346,7 @@ class StageParsersMixin:
             usage="pyseqrna annotation (--species SPECIES | --gmt-file GMT | --gaf-file GAF) (--gene-files FILES | --deg-dir DIR) [options]",
             description="Run functional annotation (GO, KEGG, Reactome, InterPro, Anatomy ORA) standalone.",
             epilog="Examples:\n  pyseqrna annotation --species athaliana --gene-files diff_genes/GA-GB.txt --go --kegg\n",
-            formatter_class=argparse.RawTextHelpFormatter,
+            formatter_class=CleanHelpFormatter,
         )
 
         inp = parser.add_argument_group("Inputs")

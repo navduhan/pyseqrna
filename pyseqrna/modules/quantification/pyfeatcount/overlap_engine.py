@@ -22,14 +22,17 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-try:
-    import pysam
-except ImportError:
-    pysam = None
-
 from ..base import QuantificationError
 from .models import BIN_SIZE, SUMMARY_KEYS, OverlapMode
 from .multimap_em import run_em_rescue
+
+pysam: Any = None
+try:
+    import pysam as _pysam  # type: ignore[import-not-found]
+
+    pysam = _pysam
+except ImportError:
+    pass
 
 _PF_WORKER_STATE: Dict[str, Any] = {}
 
@@ -82,6 +85,8 @@ def infer_bam_strandedness(
     Returns:
         Tuple ``(inferred_mode, sense_fraction, antisense_fraction)``.
     """
+    if pysam is None:
+        raise QuantificationError("pysam is required for PyFeatCount quantifier")
     sense_votes = 0
     antisense_votes = 0
 
@@ -388,7 +393,7 @@ def quantify_bam_single_pass(
                 if eff_mm_mode == "all":
                     for gid in sec_genes:
                         counts[gid] += 1.0
-                elif eff_mm_mode in ("fractional", "em") and sec_genes:
+                elif eff_mm_mode in ("fractional", "em") and sec_genes and read.query_name:
                     multimap_genes[read.query_name].update(sec_genes)
                 continue
 
@@ -398,15 +403,17 @@ def quantify_bam_single_pass(
                 summary["Unassigned_Unmapped"] += 1
                 continue
 
+            qname = read.query_name or ""
             nh_val = int(read.get_tag("NH")) if read.has_tag("NH") else 1
+            if nh_val <= 1 and eff_mm_mode in ("fractional", "em") and qname and qname in multimap_genes:
+                nh_val = 2
             tx_strand = infer_expected_tx_strand(read, eff_stranded)
             r_blocks = [(read.reference_name, tx_strand, s0, e0) for s0, e0 in read.get_blocks() if e0 > s0]
 
-            if not read.is_paired or read.mate_is_unmapped:
-                _score_primary_fragment(r_blocks, nh_val, int(read.mapping_quality), qname=read.query_name)
+            if not read.is_paired or read.mate_is_unmapped or not qname:
+                _score_primary_fragment(r_blocks, nh_val, int(read.mapping_quality), qname=qname or None)
                 continue
 
-            qname = read.query_name
             prev_blocks = pending_mates.pop(qname, None)
             if prev_blocks is None:
                 pending_mates[qname] = r_blocks

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from .__version__ import __version__
+from ....cli.formatter import ModernHelpFormatter
 from .citations import format_bibtex, generate_methods_text, get_citations
 from .dataset import DiffExpDataset
 from .dispersion import available_dispersions
@@ -48,6 +49,10 @@ from .testing import available_tests
 __author__ = "Naveen Duhan"
 
 
+class PyDiffExpHelpFormatter(ModernHelpFormatter):
+    """Compact two-column CLI help formatter for `pydiffexp` commands."""
+
+
 def build_parser(prog: str = "pyseqrna pydiffexp") -> argparse.ArgumentParser:
     """Build the top-level `pydiffexp` CLI argument parser.
 
@@ -57,101 +62,237 @@ def build_parser(prog: str = "pyseqrna pydiffexp") -> argparse.ArgumentParser:
     Returns:
         Configured `argparse.ArgumentParser` instance.
     """
+    preset_choices = available_presets()
+    norm_choices = available_normalizations()
+    disp_choices = available_dispersions()
+    test_choices = available_tests()
+
     parser = argparse.ArgumentParser(
         prog=prog,
         description=(
-            "PyDiffExp: Unified pure-Python Negative Binomial and Quasi-Likelihood differential expression "
+            "PyDiffExp: Unified pure-Python Negative Binomial and Quasi-Likelihood differential expression\n"
             "with interchangeable normalizations, dispersions, GLM tests, and fold-change shrinkage.\n\n"
-            "Tip: Invoke an explicit action (`run`, `normalize`, `transform`, `presets`, `cite`) "
-            "or pass `run` flags directly (e.g. `pyseqrna pydiffexp -c Raw_Counts.tsv -m samples.tsv -o de_out`)."
+            "Examples:\n"
+            f"  {prog} run -c Raw_Counts.tsv -m samples.tsv -o de_out --contrasts Treated-Control\n"
+            f"  {prog} -c Raw_Counts.tsv -m samples.tsv -o de_out --preset tmm_ql_ftest --lfc-shrink cauchy\n"
+            f"  {prog} normalize -c Raw_Counts.tsv -m samples.tsv -o TMM_Counts.tsv --method tmm\n"
+            f"  {prog} transform -c Raw_Counts.tsv -m samples.tsv -o VST_Matrix.tsv --method vst"
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=PyDiffExpHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"pydiffexp {__version__}")
-    sub = parser.add_subparsers(dest="subcommand", required=True)
+    sub = parser.add_subparsers(
+        dest="subcommand",
+        required=True,
+        title="subcommands",
+        metavar="COMMAND",
+    )
 
     # Subcommand: run
-    p_run = sub.add_parser("run", help="Run differential expression analysis and export tables + citations")
-    p_run.add_argument("-c", "--counts", required=True, help="Input raw count matrix (TSV/CSV/XLSX)")
-    p_run.add_argument("-m", "--metadata", required=True, help="Sample metadata table (TSV/CSV/XLSX)")
-    p_run.add_argument("-o", "--outdir", required=True, help="Output directory")
-    p_run.add_argument("-d", "--design", default="~ condition", help="Wilkinson formula (default: '~ condition')")
-    p_run.add_argument("--gene-column", default="Gene", help="Gene identifier column name (default: 'Gene')")
-    p_run.add_argument("--sample-column", default=None, help="Sample identifier column name in metadata")
-    p_run.add_argument(
+    p_run = sub.add_parser(
+        "run",
+        help="Run differential expression analysis and export tables + citations",
+        description="Fit a composable Negative Binomial / Quasi-Likelihood GLM and export contrast tables.",
+        formatter_class=PyDiffExpHelpFormatter,
+    )
+    g_io = p_run.add_argument_group("input / output")
+    g_io.add_argument("-c", "--counts", required=True, metavar="FILE", help="Raw count matrix (TSV/CSV/XLSX/Parquet)")
+    g_io.add_argument("-m", "--metadata", required=True, metavar="FILE", help="Sample metadata table (TSV/CSV/XLSX)")
+    g_io.add_argument("-o", "--outdir", required=True, metavar="DIR", help="Output directory for DE tables and citations")
+    g_io.add_argument("--gene-column", default="Gene", metavar="STR", help="Feature ID column name (default: 'Gene')")
+    g_io.add_argument("--sample-column", default=None, metavar="STR", help="Sample ID column name in metadata")
+    g_io.add_argument(
+        "--legacy-columns",
+        action="store_true",
+        help="Export logFC/FDR headers instead of log2FC/padj",
+    )
+
+    g_design = p_run.add_argument_group("experimental design & contrasts")
+    g_design.add_argument(
+        "-d",
+        "--design",
+        default="~ condition",
+        metavar="STR",
+        help="Wilkinson formula (default: '~ condition')",
+    )
+    g_design.add_argument(
         "--contrasts",
         nargs="+",
         default=None,
-        help="Contrasts to extract, e.g. Treated-Control KO-WT (default: all vs reference)",
+        metavar="STR",
+        help="Pairwise contrasts, e.g. Treated-Control KO-WT (default: all vs reference)",
     )
-    p_run.add_argument(
+    g_design.add_argument(
+        "--reduced-formula",
+        default=None,
+        metavar="STR",
+        help="Nested reduced formula for multi-df LRT / QLF",
+    )
+
+    g_stat = p_run.add_argument_group("statistical estimators")
+    g_stat.add_argument(
         "--preset",
         default="median_map_wald",
-        choices=available_presets(),
-        help="Base statistical preset (individual flags below override preset components)",
+        choices=preset_choices,
+        metavar="MODE",
+        help=f"Base workflow preset ({', '.join(preset_choices)}; default: median_map_wald)",
     )
-    p_run.add_argument("--normalization", default=None, choices=available_normalizations(), help="Override normalizer")
-    p_run.add_argument("--dispersion", default=None, choices=available_dispersions(), help="Override dispersion engine")
-    p_run.add_argument("--test", default=None, choices=available_tests(), help="Override hypothesis test")
-    p_run.add_argument(
+    g_stat.add_argument(
+        "--normalization",
+        default=None,
+        choices=norm_choices,
+        metavar="MODE",
+        help=f"Override normalizer ({', '.join(norm_choices)})",
+    )
+    g_stat.add_argument(
+        "--dispersion",
+        default=None,
+        choices=disp_choices,
+        metavar="MODE",
+        help=f"Override dispersion estimator ({', '.join(disp_choices)})",
+    )
+    g_stat.add_argument(
+        "--test",
+        default=None,
+        choices=test_choices,
+        metavar="MODE",
+        help=f"Override GLM hypothesis test ({', '.join(test_choices)})",
+    )
+    g_stat.add_argument(
         "--lfc-shrink",
         default="_UNSET_",
         choices=["cauchy", "normal", "none"],
-        help="Empirical Bayes fold-change shrinkage prior",
+        metavar="MODE",
+        help="Empirical Bayes fold-change shrinkage prior (cauchy, normal, none)",
     )
-    p_run.add_argument("--lfc-threshold", type=float, default=None, help="Composite fold-change threshold for 'treat'")
-    p_run.add_argument("--reduced-formula", default=None, help="Nested reduced formula for omnibus LRT / QLF")
-    p_run.add_argument("--alpha", type=float, default=0.05, help="Target FDR significance threshold (default: 0.05)")
-    p_run.add_argument(
+    g_stat.add_argument(
+        "--lfc-threshold",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help="Minimum log2 fold-change threshold for composite 'treat' test",
+    )
+
+    g_filt = p_run.add_argument_group("filtering & multiple testing")
+    g_filt.add_argument(
+        "--alpha",
+        type=float,
+        default=0.05,
+        metavar="FLOAT",
+        help="Target FDR significance cutoff (default: 0.05)",
+    )
+    g_filt.add_argument(
         "--padj-method",
         default="bh",
         choices=["bh", "by", "bonferroni", "storey_q", "none"],
-        help="Multiple-testing adjustment method",
+        metavar="MODE",
+        help="P-value adjustment method (bh, by, bonferroni, storey_q, none; default: bh)",
     )
-    p_run.add_argument("--filter-expr", dest="filter_expr", action="store_true", default=None, help="Enable CPM pre-filter")
-    p_run.add_argument("--no-filter-expr", dest="filter_expr", action="store_false", help="Disable CPM pre-filter")
-    p_run.add_argument(
-        "--independent-filtering",
-        dest="independent_filtering",
-        action="store_true",
+    g_filt.add_argument(
+        "--filter-expr",
+        action=argparse.BooleanOptionalAction,
         default=None,
-        help="Enable abundance independent filtering",
+        help="Enable or disable group-aware CPM expression pre-filtering [default: preset]",
     )
-    p_run.add_argument(
-        "--no-independent-filtering",
-        dest="independent_filtering",
-        action="store_false",
-        help="Disable abundance independent filtering",
+    g_filt.add_argument(
+        "--independent-filtering",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable abundance-based independent filtering [default: preset]",
     )
-    p_run.add_argument("--legacy-columns", action="store_true", help="Export logFC/FDR headers instead of log2FC/padj")
 
     # Subcommand: normalize
-    p_norm = sub.add_parser("normalize", help="Normalize raw counts and export scaled counts + sample factors")
-    p_norm.add_argument("-c", "--counts", required=True, help="Input raw count matrix")
-    p_norm.add_argument("-m", "--metadata", required=True, help="Sample metadata table")
-    p_norm.add_argument("-o", "--output", required=True, help="Output normalized count TSV file")
-    p_norm.add_argument("--method", default="tmm", choices=available_normalizations(), help="Normalization strategy")
-    p_norm.add_argument("--gene-column", default="Gene", help="Gene identifier column name")
-    p_norm.add_argument("--factors-output", default=None, help="Optional path to save per-sample scaling factors TSV")
+    p_norm = sub.add_parser(
+        "normalize",
+        help="Normalize raw counts and export scaled counts + sample factors",
+        description="Compute sample scaling factors and export normalized count matrices.",
+        formatter_class=PyDiffExpHelpFormatter,
+    )
+    p_norm.add_argument("-c", "--counts", required=True, metavar="FILE", help="Input raw count matrix")
+    p_norm.add_argument("-m", "--metadata", required=True, metavar="FILE", help="Sample metadata table")
+    p_norm.add_argument("-o", "--output", required=True, metavar="FILE", help="Output normalized count TSV file")
+    p_norm.add_argument(
+        "--method",
+        default="tmm",
+        choices=norm_choices,
+        metavar="MODE",
+        help=f"Normalization strategy ({', '.join(norm_choices)}; default: tmm)",
+    )
+    p_norm.add_argument("--gene-column", default="Gene", metavar="STR", help="Feature ID column name (default: 'Gene')")
+    p_norm.add_argument(
+        "--factors-output",
+        default=None,
+        metavar="FILE",
+        help="Optional output TSV path for per-sample scaling factors",
+    )
 
     # Subcommand: transform
-    p_tr = sub.add_parser("transform", help="Apply vst, rlog, or log_cpm transformation for PCA/clustering")
-    p_tr.add_argument("-c", "--counts", required=True, help="Input raw count matrix")
-    p_tr.add_argument("-m", "--metadata", required=True, help="Sample metadata table")
-    p_tr.add_argument("-o", "--output", required=True, help="Output transformed TSV path")
-    p_tr.add_argument("--method", default="vst", choices=["vst", "rlog", "log_cpm"], help="Transformation method")
-    p_tr.add_argument("--gene-column", default="Gene", help="Gene identifier column name")
-    p_tr.add_argument("--design-aware", action="store_true", help="Disable blind=True dispersion estimation")
+    p_tr = sub.add_parser(
+        "transform",
+        help="Apply vst, rlog, or log_cpm transformation for PCA/clustering",
+        description="Compute variance-stabilized or regularized log2 matrices for exploratory visualization.",
+        formatter_class=PyDiffExpHelpFormatter,
+    )
+    p_tr.add_argument("-c", "--counts", required=True, metavar="FILE", help="Input raw count matrix")
+    p_tr.add_argument("-m", "--metadata", required=True, metavar="FILE", help="Sample metadata table")
+    p_tr.add_argument("-o", "--output", required=True, metavar="FILE", help="Output transformed matrix TSV file")
+    p_tr.add_argument(
+        "--method",
+        default="vst",
+        choices=["vst", "rlog", "log_cpm"],
+        metavar="MODE",
+        help="Transformation method (vst, rlog, log_cpm; default: vst)",
+    )
+    p_tr.add_argument("--gene-column", default="Gene", metavar="STR", help="Feature ID column name (default: 'Gene')")
+    p_tr.add_argument(
+        "--design-aware",
+        action="store_true",
+        help="Disable blind=True unsupervised dispersion estimation",
+    )
 
     # Subcommand: presets
-    sub.add_parser("presets", help="Display available statistical presets and modular components")
+    sub.add_parser(
+        "presets",
+        help="Display available statistical presets and modular components",
+        description="List pre-configured statistical workflow presets and interchangeable estimators.",
+        formatter_class=PyDiffExpHelpFormatter,
+    )
 
     # Subcommand: cite
-    p_cite = sub.add_parser("cite", help="Generate Methods paragraph and citations for selected estimators")
-    p_cite.add_argument("--normalization", default="median_ratio", choices=available_normalizations())
-    p_cite.add_argument("--dispersion", default="map", choices=available_dispersions())
-    p_cite.add_argument("--test", default="wald", choices=available_tests())
-    p_cite.add_argument("--lfc-shrink", default=None, choices=["cauchy", "normal", "none"])
+    p_cite = sub.add_parser(
+        "cite",
+        help="Generate Methods paragraph and citations for selected estimators",
+        description="Print reproducible statistical Methods prose and APA/BibTeX citations.",
+        formatter_class=PyDiffExpHelpFormatter,
+    )
+    p_cite.add_argument(
+        "--normalization",
+        default="median_ratio",
+        choices=norm_choices,
+        metavar="MODE",
+        help=f"Normalization method ({', '.join(norm_choices)}; default: median_ratio)",
+    )
+    p_cite.add_argument(
+        "--dispersion",
+        default="map",
+        choices=disp_choices,
+        metavar="MODE",
+        help=f"Dispersion estimator ({', '.join(disp_choices)}; default: map)",
+    )
+    p_cite.add_argument(
+        "--test",
+        default="wald",
+        choices=test_choices,
+        metavar="MODE",
+        help=f"Hypothesis test ({', '.join(test_choices)}; default: wald)",
+    )
+    p_cite.add_argument(
+        "--lfc-shrink",
+        default=None,
+        choices=["cauchy", "normal", "none"],
+        metavar="MODE",
+        help="Optional fold-change shrinkage prior (cauchy, normal, none)",
+    )
     p_cite.add_argument("--bibtex", action="store_true", help="Print BibTeX entries instead of APA text")
 
     return parser

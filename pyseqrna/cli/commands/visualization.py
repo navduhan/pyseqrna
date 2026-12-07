@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Visualization Plots Command
 
@@ -92,3 +95,6 @@ def run_visualization_subcommand(args, pyseqrna_logger) -> int:
 
     pyseqrna_logger.info("Standalone visualization completed successfully")
     return 0
+
+
+__author__ = "Naveen Duhan"

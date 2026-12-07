@@ -92,8 +92,17 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
     Publication-grade plotting utilities for Gene Ontology enrichment results.
     """
 
-    def barplotGO(self, df=None, nrows=20, colorBy="logFDR", outdir=".", prefix="pyseqrna"):
+    def barplotGO(
+        self,
+        df: Optional[pd.DataFrame] = None,
+        nrows: int = 20,
+        colorBy: str = "logFDR",
+        outdir: str = ".",
+        prefix: str = "pyseqrna",
+    ) -> Optional[str]:
         """Render horizontal barplot of top enriched GO terms."""
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError("Input df must be a pandas DataFrame.")
         color_metric = colorBy if colorBy in self.ALLOWED_COLOR_METRICS else "logPvalues"
         return self.render_barplot(
             df=df,
@@ -136,14 +145,16 @@ class GeneOntologyPlotter(EnrichmentPlotterBase):
 
     def dotplotGO(
         self,
-        df=None,
-        nrows=20,
-        colorBy="logFDR",
-        sizeBy="Counts",
-        outdir=".",
-        prefix="pyseqrna",
-    ):
+        df: Optional[pd.DataFrame] = None,
+        nrows: int = 20,
+        colorBy: str = "logFDR",
+        sizeBy: str = "Counts",
+        outdir: str = ".",
+        prefix: str = "pyseqrna",
+    ) -> Optional[str]:
         """Render GeneRatio dotplot of top enriched GO terms."""
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError("Input df must be a pandas DataFrame.")
         return self.render_dotplot(
             df=df,
             term_col="GO Term",
@@ -345,11 +356,18 @@ class GeneOntology:
             return
         try:
             gff_df = parse_gff_gene_features(self.gff)
-            for _, r in gff_df.iterrows():
-                g = str(r["Gene"]).strip()
-                if g and float(r.get("Exon_Length_bp", 0) or 0) > 0:
-                    self.gene_lengths[g] = float(r["Exon_Length_bp"])
-                nm = str(r.get("GFF_Name") or "").strip()
+            genes_iter = gff_df["Gene"] if "Gene" in gff_df.columns else []
+            lens_iter = gff_df["Exon_Length_bp"] if "Exon_Length_bp" in gff_df.columns else [0] * len(gff_df)
+            names_iter = gff_df["GFF_Name"] if "GFF_Name" in gff_df.columns else [""] * len(gff_df)
+            for raw_g, raw_len, raw_nm in zip(genes_iter, lens_iter, names_iter):
+                g = str(raw_g).strip()
+                try:
+                    elen = float(raw_len) if raw_len is not None and raw_len != "" else 0.0
+                except (TypeError, ValueError):
+                    elen = 0.0
+                if g and elen > 0:
+                    self.gene_lengths[g] = elen
+                nm = str(raw_nm or "").strip()
                 if g and nm:
                     self.xref_symbols.setdefault(g, nm)
         except Exception as exc:
@@ -367,10 +385,14 @@ class GeneOntology:
             self._load_gff_lengths_and_symbols()
 
             if self.key_type == "gaf":
+                if not self.gaf_file:
+                    raise GeneOntologyError("GAF file path is required for key_type='gaf'.")
                 self.df, self.background_count = read_gaf_file(self.gaf_file, go_terms=obo_terms)
                 self.provenance = {"source": "gaf_file", "path": str(self.gaf_file)}
 
             elif self.key_type == "gmt":
+                if not self.gmt_file:
+                    raise GeneOntologyError("GMT file path is required for key_type='gmt'.")
                 self.df, self.background_count = read_gmt_file(self.gmt_file, default_ontology="BP")
                 self.provenance = {"source": "gmt_file", "path": str(self.gmt_file)}
 
@@ -434,6 +456,10 @@ class GeneOntology:
                     }
 
             elif self.key_type == "ncbi":
+                if not self.taxid:
+                    raise GeneOntologyError(
+                        f"Taxonomy ID could not be resolved for '{self.species}'. Provide --taxid explicitly."
+                    )
                 mocked = self._is_mocked(self._parse_go_ncbi)
                 cache_key = f"taxid_{self.taxid}"
                 cached = None if mocked else self._cache.load("go_ncbi", cache_key)
@@ -489,7 +515,7 @@ class GeneOntology:
                 sep="\t",
                 names=["Table", "Code", "Organism", "A", "Assembly", "B", "C", "Default", "Date"],
             )
-            return df[["Code", "Organism"]]
+            return pd.DataFrame(df.loc[:, ["Code", "Organism"]])
         except Exception as e:
             raise GeneOntologyError(f"Failed to fetch organism list: {str(e)}") from e
 
@@ -523,9 +549,10 @@ class GeneOntology:
         if data is None or data.empty:
             return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
-        df = data[data["GO_ID"].notna()].copy()
-        df["GO_ID"] = df["GO_ID"].astype(str).str.strip()
-        df = df[df["GO_ID"].str.startswith("GO:")]
+        df: pd.DataFrame = pd.DataFrame(data.loc[pd.Series(data["GO_ID"]).notna()]).copy()
+        go_ids = pd.Series(df["GO_ID"]).astype(str).str.strip()
+        df["GO_ID"] = go_ids
+        df = pd.DataFrame(df.loc[go_ids.str.startswith("GO:")]).copy()
         if df.empty:
             return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
@@ -537,19 +564,28 @@ class GeneOntology:
             "MF": "MF",
             "BP": "BP",
         }
-        df["NormGene"] = df["Gene"].map(normalize_gene_id)
-        df = df[df["NormGene"] != ""]
-        bg_count = int(df["NormGene"].nunique())
+        norm_genes = pd.Series(df["Gene"]).map(normalize_gene_id)
+        df["NormGene"] = norm_genes
+        df = pd.DataFrame(df.loc[norm_genes != ""]).copy()
+        bg_count = int(pd.Series(df["NormGene"]).nunique())
 
         grouped_genes = df.groupby("GO_ID")["NormGene"].apply(lambda s: sorted(set(s)))
-        first_meta = df.drop_duplicates(subset=["GO_ID"]).set_index("GO_ID")
+        dedup_meta = df.drop_duplicates(subset=["GO_ID"])
+        ont_lookup: Dict[str, str] = {
+            str(k): str(v).strip()
+            for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_ontology"])
+        }
+        term_lookup: Dict[str, str] = {
+            str(k): str(v).strip()
+            for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_term"])
+        }
 
         final_rows = []
-        for go_id, genes in grouped_genes.items():
-            row_meta = first_meta.loc[go_id]
-            raw_ont = str(row_meta.get("GO_ontology", "")).strip()
+        for raw_go_id, genes in grouped_genes.items():
+            go_id = str(raw_go_id)
+            raw_ont = ont_lookup.get(go_id, "")
             ont = ns_map.get(raw_ont, raw_ont)
-            term = str(row_meta.get("GO_term", go_id)).strip()
+            term = term_lookup.get(go_id, go_id) or go_id
             final_rows.append([go_id, term, ont, genes, len(genes)])
 
         return pd.DataFrame(final_rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), bg_count
@@ -600,19 +636,30 @@ class GeneOntology:
 
             clean_df = pd.DataFrame(
                 {
-                    "Gene": df[gene_col].map(normalize_gene_id),
-                    "GO_ID": df[go_col].astype(str).str.strip(),
-                    "Term": df[term_col].astype(str).str.strip(),
-                    "Ontology": df[ont_col].astype(str).str.strip().map(lambda x: ns_map.get(x.lower(), x.upper())),
+                    "Gene": pd.Series(df[gene_col]).map(normalize_gene_id),
+                    "GO_ID": pd.Series(df[go_col]).astype(str).str.strip(),
+                    "Term": pd.Series(df[term_col]).astype(str).str.strip(),
+                    "Ontology": pd.Series(df[ont_col])
+                    .astype(str)
+                    .str.strip()
+                    .map(lambda x: ns_map.get(x.lower(), x.upper())),
                 }
             )
-            clean_df = clean_df[(clean_df["Gene"] != "") & clean_df["GO_ID"].str.startswith("GO:")]
-            bg_count = int(clean_df["Gene"].nunique())
+            valid_mask = (pd.Series(clean_df["Gene"]) != "") & pd.Series(clean_df["GO_ID"]).astype(str).str.startswith(
+                "GO:"
+            )
+            clean_df = pd.DataFrame(clean_df.loc[valid_mask]).copy()
+            bg_count = int(pd.Series(clean_df["Gene"]).nunique())
 
             grouped = clean_df.groupby("GO_ID")["Gene"].apply(lambda s: sorted(set(s)))
-            meta = clean_df.drop_duplicates(subset=["GO_ID"]).set_index("GO_ID")
+            dedup_meta = clean_df.drop_duplicates(subset=["GO_ID"])
+            term_lookup = {str(k): str(v) for k, v in zip(dedup_meta["GO_ID"], dedup_meta["Term"])}
+            ont_lookup = {str(k): str(v) for k, v in zip(dedup_meta["GO_ID"], dedup_meta["Ontology"])}
 
-            rows = [[go_id, meta.loc[go_id]["Term"], meta.loc[go_id]["Ontology"], genes, len(genes)] for go_id, genes in grouped.items()]
+            rows = [
+                [str(go_id), term_lookup.get(str(go_id), str(go_id)), ont_lookup.get(str(go_id), "BP"), genes, len(genes)]
+                for go_id, genes in grouped.items()
+            ]
             return pd.DataFrame(rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), bg_count
         except Exception as e:
             raise GeneOntologyError(f"Failed to parse NCBI GO data: {str(e)}") from e
@@ -648,8 +695,8 @@ class GeneOntology:
                 }
             )
             merged = norm_user.merge(self.idmapping, on="Gene", how="left")
-            missing_mask = merged["entrez"].isna()
-            if missing_mask.any():
+            missing_mask = pd.Series(merged["entrez"]).isna()
+            if bool(missing_mask.any()):
                 fallback = norm_user.loc[missing_mask, ["OrigGene", "GeneUnver"]].merge(
                     self.idmapping, left_on="GeneUnver", right_on="Gene", how="left"
                 )
@@ -726,7 +773,7 @@ class GeneOntology:
 
     def enrichGO(
         self,
-        file: Union[str, Path, Iterable[str], pd.DataFrame] = None,
+        file: Optional[Union[str, Path, Iterable[str], pd.DataFrame]] = None,
         pvalueCutoff: float = 0.05,
         plot: bool = True,
         plotType: str = "all",
@@ -771,6 +818,14 @@ class GeneOntology:
             bg_mapped, _, _ = self._prepare_query_and_display_maps(bg_df)
 
         effective_lengths = gene_lengths if gene_lengths is not None else (self.gene_lengths or None)
+
+        if self.df is None or self.df.empty:
+            self.logger.warning(f"No Gene Ontology annotations loaded for {sample}.")
+            return EnrichmentResult(
+                df=pd.DataFrame(),
+                query_genes_total=len(query_ids),
+                provenance=dict(self.provenance),
+            )
 
         ora_res = run_ora_enrichment(
             terms_df=self.df,
@@ -827,14 +882,10 @@ class GeneOntology:
             except Exception as plot_error:
                 self.logger.warning(f"GO plotting failed for {sample}; enrichment tables will still be saved: {plot_error}")
 
+        results_file = os.path.join(sample_outdir, f"{sample}_GO_all.csv")
         if self.dryrun:
-            self.dry_run_manager.record_command(
-                "gene_ontology_save",
-                f"Save GO enrichment results for {sample}",
-                f"results.to_csv('{os.path.join(sample_outdir, f'{sample}_GO_all.csv')}', index=False)",
-            )
+            self.dry_run_manager.simulate_file_operation("create", results_file)
         else:
-            results_file = os.path.join(sample_outdir, f"{sample}_GO_all.csv")
             results.to_csv(results_file, index=False)
             ora_res.output_files.append(results_file)
             self.logger.info(f"GO enrichment results saved to {results_file}")
@@ -863,6 +914,8 @@ class GeneOntology:
         nrows: int = 20,
     ) -> EnrichmentResult:
         """Run Preranked GSEA against loaded Gene Ontology sets."""
+        if self.df is None or self.df.empty:
+            return EnrichmentResult(df=pd.DataFrame(), provenance=dict(self.provenance))
         gsea_res = run_preranked_gsea(
             terms_df=self.df,
             ranked_scores=ranked_input,
@@ -879,9 +932,11 @@ class GeneOntology:
             return gsea_res
 
         gsea_res.df = self._annotate_gene_symbols(gsea_res.df, self.xref_symbols)
-        if not self.dryrun:
+        out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
+        if self.dryrun:
+            self.dry_run_manager.simulate_file_operation("create", out_csv)
+        else:
             os.makedirs(outdir, exist_ok=True)
-            out_csv = os.path.join(outdir, f"{prefix}_GSEA.csv")
             gsea_res.df.to_csv(out_csv, index=False)
             gsea_res.output_files.append(out_csv)
             if plot:

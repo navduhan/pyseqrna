@@ -34,6 +34,8 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from typing import Any, Optional
+
 import numpy as np
 import pandas as pd
 
@@ -50,14 +52,14 @@ class TMMNormalizer(BaseNormalizer):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         logratio_trim: float = 0.3,
         sum_trim: float = 0.05,
         do_weighting: bool = True,
         acutoff: float = -1e10,
         ref_quantile: float = 0.75,
-        **kwargs,
-    ):
+        **kwargs: Any,
+    ) -> None:
         """Initialize TMMNormalizer."""
         super().__init__(*args, **kwargs)
         self.logratio_trim = logratio_trim
@@ -65,16 +67,16 @@ class TMMNormalizer(BaseNormalizer):
         self.do_weighting = do_weighting
         self.acutoff = acutoff
         self.ref_quantile = ref_quantile
-        self.normalization_factors = None
-        self.effective_library_sizes = None
+        self.normalization_factors: Optional[pd.DataFrame] = None
+        self.effective_library_sizes: Optional[np.ndarray] = None
         self.logger.info("TMM normalizer initialized")
 
     def normalize(
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Perform TMM normalization and return TMM-normalized CPM.
@@ -92,18 +94,8 @@ class TMMNormalizer(BaseNormalizer):
             self.logger.info("Starting TMM normalization")
             self._record_internal_operation("normalization_started", "Starting TMM normalization")
 
-            df = count_df if count_df is not None else self.load_count_matrix()
-            gene_names = df[self.gene_column]
-            count_df_indexed = df.set_index(self.gene_column)
-            counts = np.asarray(count_df_indexed, dtype=float)
-
-            if np.any(counts < 0):
-                raise NormalizationError("TMM normalization requires non-negative counts")
-
+            gene_names, count_df_indexed, counts = self._prepare_counts_matrix(count_df, check_zero_library=True)
             lib_sizes = counts.sum(axis=0)
-            if np.any(lib_sizes == 0):
-                zero_samples = count_df_indexed.columns[lib_sizes == 0].tolist()
-                raise NormalizationError(f"Samples with zero total counts found: {zero_samples}")
 
             self._record_internal_operation(
                 "calculation_started",
@@ -129,10 +121,10 @@ class TMMNormalizer(BaseNormalizer):
             self.effective_library_sizes = effective_lib_sizes
 
             if plot:
-                fig, ax = self.create_boxplot(
+                fig, _ax = self.create_boxplot(
                     raw_data=counts,
                     normalized_data=tmm_cpm,
-                    sample_names=count_df_indexed.columns.tolist(),
+                    sample_names=[str(col) for col in count_df_indexed.columns],
                     save_plot=True,
                 )
                 if fig is not None:
@@ -282,6 +274,9 @@ class TMMNormalizer(BaseNormalizer):
 
     def _save_factors(self) -> str:
         """Save TMM normalization factors alongside normalized counts."""
+        if self.normalization_factors is None:
+            raise NormalizationError("TMM factors are not available. Run normalize() first.")
+
         output_file = self.out_dir / "TMM_normalization_factors.xlsx"
 
         if self.dryrun:
@@ -297,3 +292,6 @@ class TMMNormalizer(BaseNormalizer):
         if self.normalization_factors is None:
             raise NormalizationError("TMM factors are not available. Run normalize() first.")
         return self.normalization_factors.copy()
+
+
+__author__ = "Naveen Duhan"

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 import pandas as pd
 
@@ -50,6 +50,60 @@ class ReportContext:
     sample_table: Optional[pd.DataFrame] = None
     inventory: List[Dict[str, Any]] = field(default_factory=list)
     previews: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+if TYPE_CHECKING:
+
+    class _ReportMixinBase:
+        """Static typing protocol base for ReportGenerator mixins."""
+
+        output_dir: Path
+        report_dir: Path
+        title: str
+        input_file: Optional[str]
+        samples_path: Optional[str]
+        reference_genome: Optional[str]
+        feature_file: Optional[str]
+        config: Dict[str, Any]
+        max_preview_rows: int
+        logger: Optional[Any]
+
+        def _log(self, level: str, message: str) -> None:
+            """Emit a log message when a logger is configured."""
+            ...
+
+        def _stage_summary(self, context: ReportContext) -> List[Dict[str, Any]]:
+            """Evaluate completion status and health across pipeline stages."""
+            ...
+
+        def _dashboard_metrics(
+            self, context: ReportContext, stage_summary: List[Dict[str, Any]]
+        ) -> List[List[str]]:
+            """Build top-level run KPI rows."""
+            ...
+
+        def _input_summary(self, context: ReportContext) -> Dict[str, Any]:
+            """Convert input summary rows into a key-value dictionary."""
+            ...
+
+        def _input_rows(self, context: ReportContext) -> List[List[str]]:
+            """Assemble ordered [label, value] pairs summarizing run inputs."""
+            ...
+
+        def _system_info(self) -> Dict[str, str]:
+            """Collect host OS and Python runtime metadata."""
+            ...
+
+        def _stage_plots(self, files: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """Filter and sort embeddable plot files for a pipeline stage."""
+            ...
+
+        def _short_value(self, value: Any, limit: int = 180) -> str:
+            """Convert arbitrary values to truncated single-line strings."""
+            ...
+
+else:
+    _ReportMixinBase = object
 
 
 STAGE_NARRATIVES: Dict[str, str] = {

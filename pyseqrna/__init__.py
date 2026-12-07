@@ -22,9 +22,18 @@ Features:
 """
 
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .__version__ import __author__, __email__, __version__
+
+if TYPE_CHECKING:
+    from .cli.argument_manager import ArgumentManager
+    from .modules import annotation, diffexp, normalization, quality
+    from .pipeline.pipeline import Pipeline
+    from .utils.command_executor import CommandExecutor
+    from .utils.file_manager import FileManager
+    from .utils.input_processor import InputProcessor
+    from .utils.log_manager import LogManager
 
 __all__ = [
     "__author__",

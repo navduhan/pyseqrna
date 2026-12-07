@@ -28,15 +28,10 @@ from pathlib import Path
 import shlex
 import shutil
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-
-try:
-    import pysam
-except ImportError:
-    pysam = None
 
 from ..base import BaseQuantifier, QuantificationError
 from .annotation import (
@@ -51,6 +46,14 @@ from .overlap_engine import (
     quantify_bam_single_pass,
     quantify_sample_bam_worker,
 )
+
+pysam: Any = None
+try:
+    import pysam as _pysam  # type: ignore[import-not-found]
+
+    pysam = _pysam
+except ImportError:
+    pass
 
 
 def _is_mocked_callable(func: Any) -> bool:
@@ -67,13 +70,14 @@ class PyFeatCountQuantifier(BaseQuantifier):
 
     def __init__(
         self,
-        bam_dict: Dict[str, Any],
+        bam_dict: Mapping[str, Any],
         annotation_file: str,
         out_dir: str,
         overlap_mode: Optional[OverlapMode | str] = None,
         min_mapping_quality: Optional[int] = None,
         stranded: Optional[str] = None,
         multi_mapping_mode: Optional[str] = None,
+        count_multi_mapping: Optional[bool] = None,
         min_overlap: Optional[int] = None,
         fraction_overlap: Optional[float] = None,
         feature_type: Optional[str] = None,
@@ -128,8 +132,15 @@ class PyFeatCountQuantifier(BaseQuantifier):
 
         if multi_mapping_mode is not None:
             self.multi_mapping_mode = self._normalize_mm_mode(multi_mapping_mode)
+        elif count_multi_mapping is not None:
+            self.multi_mapping_mode = "all" if bool(count_multi_mapping) else "none"
+        elif "multi_mapping_mode" in section:
+            self.multi_mapping_mode = self._normalize_mm_mode(section["multi_mapping_mode"])
+        elif "count_multi_mapping" in section:
+            self.multi_mapping_mode = self._normalize_mm_mode(section["count_multi_mapping"])
         else:
-            self.multi_mapping_mode = self._normalize_mm_mode(section.get("multi_mapping_mode", "none"))
+            self.multi_mapping_mode = "none"
+        self.count_multi_mapping: bool = self.multi_mapping_mode != "none"
 
         self.parallel_samples = self._resolve_parallel_samples(section.get("parallel_samples", "auto"))
         self.worker_output_dir = self.out_dir / "pyfeatcount_intermediates"
@@ -507,7 +518,23 @@ class PyFeatCountQuantifier(BaseQuantifier):
             )
             for sample_id in self.bam_dict
         }
-        self.execute_command(commands, str(self.out_dir), "pyfeatcount")
+        job_ids = self.execute_command(commands, str(self.out_dir), "pyfeatcount")
+        if self.slurm and job_ids:
+            self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
+            if not all(
+                (self.worker_output_dir / f"{sid}_pyfeatcount_counts.tsv").exists() for sid in self.bam_dict
+            ):
+                count_matrix_file = self.out_dir / "pyfeatcount_count_matrix.txt"
+                self._write_count_matrix(count_matrix_file, {})
+                return {
+                    "method": f"PyFeatCount_{self.overlap_mode.value}",
+                    "filter_strategy": self.filter_strategy,
+                    "samples": {},
+                    "count_matrix_file": str(count_matrix_file),
+                    "summary_statistics": {},
+                    "parameters": self._parameter_snapshot(execution="slurm_array_pending"),
+                    "job_id": self.job_id,
+                }
 
         all_counts: Dict[str, Dict[str, int]] = {}
         results: Dict[str, Dict[str, Any]] = {}
@@ -708,14 +735,12 @@ class PyFeatCountQuantifier(BaseQuantifier):
 
     def _write_count_matrix(self, output_file: Path, all_counts: Dict[str, Dict[str, int]]) -> None:
         """Write combined ``Gene x Sample`` count matrix TSV."""
-        if not all_counts:
-            return
-        all_gene_ids = sorted({gid for counts in all_counts.values() for gid in counts})
         sample_ids = list(self.bam_dict.keys())
+        all_gene_ids = sorted({gid for counts in all_counts.values() for gid in counts}) if all_counts else []
         with open(output_file, "w", encoding="utf-8") as f:
             f.write("Gene\t" + "\t".join(sample_ids) + "\n")
             for gid in all_gene_ids:
-                row = [str(all_counts[sid].get(gid, 0)) for sid in sample_ids]
+                row = [str(all_counts.get(sid, {}).get(gid, 0)) for sid in sample_ids]
                 f.write(f"{clean_gene_id_str(gid)}\t" + "\t".join(row) + "\n")
 
     @staticmethod

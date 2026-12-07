@@ -102,8 +102,15 @@ def load_mmg_gene_intervals(
 
                 chrom = fields[0]
                 ftype = fields[2]
-                start0 = max(0, int(fields[3]) - 1)
-                end0 = int(fields[4])
+                try:
+                    s1 = int(fields[3])
+                    e1 = int(fields[4])
+                except ValueError:
+                    continue
+                if e1 < s1:
+                    s1, e1 = e1, s1
+                start0 = max(0, s1 - 1)
+                end0 = e1
                 strand = fields[6]
                 attrs = fields[8]
                 if end0 <= start0:
@@ -253,8 +260,19 @@ def genes_overlapping_read_binned(
     stranded: str = "no",
 ) -> Dict[str, int]:
     """Identify genes overlapped by an aligned read using sorted 4,096 bp genomic bins."""
-    if read.reference_name not in gene_bins:
+    ref_name = getattr(read, "reference_name", None)
+    if not ref_name:
         return {}
+    if ref_name not in gene_bins:
+        alt = ref_name[3:] if ref_name.startswith("chr") else f"chr{ref_name}"
+        if alt in gene_bins:
+            ref_name = alt
+        elif ref_name == "chrM" and "MT" in gene_bins:
+            ref_name = "MT"
+        elif ref_name == "MT" and "chrM" in gene_bins:
+            ref_name = "chrM"
+        else:
+            return {}
     read_blocks = read_reference_blocks_standalone(read)
     if not read_blocks:
         return {}
@@ -270,7 +288,7 @@ def genes_overlapping_read_binned(
     if read_aligned_length <= 0:
         return {}
 
-    chrom_bins = gene_bins[read.reference_name]
+    chrom_bins = gene_bins[ref_name]
     genes: Dict[str, int] = {}
 
     if len(read_blocks) == 1:

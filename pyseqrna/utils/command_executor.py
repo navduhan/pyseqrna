@@ -151,7 +151,7 @@ class CommandExecutor:
         self.logger.debug(f"Command: {command}")
         self.logger.debug(f"Log files: {stdout_log}, {stderr_log}")
 
-        record = {
+        record: Dict[str, Any] = {
             "timestamp": datetime.now().isoformat(),
             "stage": tool_name,
             "sample": sample_name,
@@ -948,3 +948,6 @@ exit $EXIT_CODE
             pass
 
         return "UNKNOWN"
+
+
+__author__ = "Naveen Duhan"

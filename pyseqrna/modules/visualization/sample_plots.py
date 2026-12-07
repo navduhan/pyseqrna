@@ -19,7 +19,7 @@ Classes:
 :Version: 1.0.0
 """
 
-from typing import List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -30,10 +30,17 @@ from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from sklearn.preprocessing import StandardScaler
 
-from .base import VisualizationError, adjust_text
+from .base import adjust_text
+
+if TYPE_CHECKING:
+    from .base import BaseVisualizer
+
+    _MixinBase = BaseVisualizer
+else:
+    _MixinBase = object
 
 
-class SamplePlotsMixin:
+class SamplePlotsMixin(_MixinBase):
     """Mixin providing sample-level ordination and normalization QC plots."""
 
     def _build_sample_annotations(
@@ -51,25 +58,30 @@ class SamplePlotsMixin:
         Returns:
             DataFrame with ``Sample`` and ``Condition`` columns.
         """
-        annotations = pd.DataFrame({"Sample": sample_names})
+        str_samples = [str(s) for s in sample_names]
+        annotations = pd.DataFrame({"Sample": str_samples})
         annotations["Condition"] = annotations["Sample"].str.split(r"[_\-.]", n=1).str[0]
 
         if targets is None or targets.empty:
             return annotations
 
         target_df = targets.copy()
-        sample_column = None
+        sample_column: Optional[str] = None
         for column in ("sample", "Sample", "samples", "sample_id"):
             if column in target_df.columns:
                 sample_column = column
                 break
 
         if sample_column and "condition" in target_df.columns:
-            condition_map = dict(zip(target_df[sample_column], target_df["condition"]))
-            mapped = annotations["Sample"].map(condition_map)
-            annotations["Condition"] = mapped.fillna(annotations["Condition"])
+            condition_map = {
+                str(k): str(v)
+                for k, v in zip(target_df[sample_column], target_df["condition"])
+                if pd.notna(k) and pd.notna(v)
+            }
+            mapped = annotations["Sample"].map(lambda s: condition_map.get(str(s)))
+            annotations["Condition"] = mapped.fillna(annotations["Condition"]).astype(str)
         elif "condition" in target_df.columns and len(target_df) == len(annotations):
-            annotations["Condition"] = target_df["condition"].astype(str).values
+            annotations["Condition"] = target_df["condition"].astype(str).to_numpy()
 
         return annotations
 
@@ -104,49 +116,75 @@ class SamplePlotsMixin:
             self.logger.info(f"DRY RUN: Would generate PCA plot and save to {output_file}")
             return
 
-        ncountdf = self.load_data(ncountdf)
-        if ncountdf is None:
+        loaded_df = self.load_data(ncountdf)
+        if loaded_df is None:
             return
 
-        if "Gene" in ncountdf.columns:
-            ncountdf = ncountdf.set_index("Gene")
+        identifier = self._identifier_column(loaded_df)
+        if identifier:
+            loaded_df = loaded_df.set_index(identifier)
 
-        ndf = ncountdf.T
+        numeric_df = loaded_df.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").dropna(axis=0, how="all")
+        if numeric_df.shape[1] < 2 or numeric_df.shape[0] < 1:
+            if self.logger:
+                self.logger.warning(
+                    "PCA requires at least 2 samples and 1 expressed feature; skipping PCA plot."
+                )
+            return
 
+        values = numeric_df.to_numpy(dtype=float)
+        values = np.where(np.isfinite(values), values, 0.0)
+        ndf_values = values.T
+        sample_names = [str(col) for col in numeric_df.columns]
+
+        fig = None
         try:
             self._apply_publication_style()
-            pca = PCA(n_components=2)
-            pca_result = pca.fit_transform(StandardScaler().fit_transform(ndf))
+            n_comp = min(2, ndf_values.shape[0], ndf_values.shape[1])
+            pca = PCA(n_components=n_comp)
+            scaled = StandardScaler().fit_transform(ndf_values)
+            scaled = np.nan_to_num(scaled, nan=0.0, posinf=0.0, neginf=0.0)
+            raw_coords = pca.fit_transform(scaled)
+            if n_comp == 1:
+                pca_result = np.column_stack([raw_coords[:, 0], np.zeros(raw_coords.shape[0], dtype=float)])
+                pc1_var = round(float(pca.explained_variance_ratio_[0]) * 100.0, 2)
+                pc2_var = 0.0
+            else:
+                pca_result = raw_coords[:, :2]
+                explained_variance = pca.explained_variance_ratio_
+                pc1_var = round(float(explained_variance[0]) * 100.0, 2)
+                pc2_var = round(float(explained_variance[1]) * 100.0, 2)
 
-            pca_df = pd.DataFrame(data=pca_result, columns=["PC1", "PC2"], index=ndf.index)
-            pca_df = pca_df.join(self._build_sample_annotations(pca_df.index.tolist()).set_index("Sample"))
-
-            explained_variance = pca.explained_variance_ratio_
-            pc1_var = round(explained_variance[0] * 100, 2)
-            pc2_var = round(explained_variance[1] * 100, 2)
+            pca_df = pd.DataFrame(data=pca_result, columns=["PC1", "PC2"], index=pd.Index(sample_names))
+            ann_df = self._build_sample_annotations(sample_names).drop_duplicates(subset=["Sample"]).set_index("Sample")
+            pca_df["Condition"] = ann_df["Condition"].reindex(pca_df.index).fillna("Sample").astype(str)
 
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
 
-            unique_conditions = pca_df["Condition"].unique().tolist()
+            pca_conditions = [str(c) for c in pca_df["Condition"].tolist()]
+            unique_conditions = list(dict.fromkeys(pca_conditions))
             palette = dict(
-                zip(unique_conditions, sns.color_palette(color_palette, n_colors=len(unique_conditions)))
+                zip(unique_conditions, sns.color_palette(color_palette, n_colors=max(1, len(unique_conditions))))
             )
 
-            for sample, row in pca_df.iterrows():
+            pc1_coords = [float(x) for x in pca_result[:, 0].tolist()]
+            pc2_coords = [float(y) for y in pca_result[:, 1].tolist()]
+
+            for sample, x_val, y_val, cond_name in zip(sample_names, pc1_coords, pc2_coords, pca_conditions):
                 ax.scatter(
-                    row["PC1"],
-                    row["PC2"],
-                    color=palette[row["Condition"]],
-                    label=row["Condition"] if legends else sample,
+                    x_val,
+                    y_val,
+                    color=palette[cond_name],
+                    label=cond_name if legends else sample,
                     s=110,
                     edgecolors="white",
                     linewidths=0.6,
                 )
 
-            if len(pca_df) <= 20:
+            if len(sample_names) <= 20:
                 texts = [
-                    ax.text(row["PC1"], row["PC2"], sample, fontsize=max(fontsize - 3, 8))
-                    for sample, row in pca_df.iterrows()
+                    ax.text(x_val, y_val, sample, fontsize=max(fontsize - 3, 8))
+                    for sample, x_val, y_val in zip(sample_names, pc1_coords, pc2_coords)
                 ]
                 adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
 
@@ -171,10 +209,13 @@ class SamplePlotsMixin:
             self._style_axis(ax)
 
             self._save_figure(fig, output_file)
+            fig = None
             if self.logger:
                 self.logger.info(f"PCA plot saved to {output_file}")
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"Failed to perform PCA: {exc}")
 
@@ -205,30 +246,38 @@ class SamplePlotsMixin:
         if count_df is None:
             return
 
-        if "Gene" in count_df.columns:
-            count_df = count_df.set_index("Gene")
+        identifier = self._identifier_column(count_df)
+        if identifier:
+            count_df = count_df.set_index(identifier)
 
+        numeric_df = count_df.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").dropna(axis=0, how="all")
+        sample_count = numeric_df.shape[1]
+        if sample_count < 3 or numeric_df.shape[0] < 1:
+            if self.logger:
+                self.logger.warning("t-SNE requires at least three samples and one feature; skipping t-SNE plot.")
+            return
+
+        fig = None
         try:
             self._apply_publication_style()
-            normalized_counts = np.log1p(count_df)
-            sample_count = normalized_counts.shape[1]
-            if sample_count < 3:
-                raise VisualizationError("t-SNE requires at least three samples.")
+            values = numeric_df.to_numpy(dtype=float)
+            values = np.where(np.isfinite(values), values, 0.0)
+            normalized_counts = np.log1p(np.clip(values, a_min=0.0, a_max=None))
 
-            perplexity = max(2, min(30, sample_count - 1))
-            if perplexity >= sample_count:
-                perplexity = sample_count - 1
+            perplexity = float(max(1, min(30, sample_count - 1)))
             tsne = TSNE(n_components=2, random_state=42, perplexity=perplexity)
             tsne_results = tsne.fit_transform(normalized_counts.T)
 
+            sample_names = [str(c) for c in numeric_df.columns]
             tsne_df = pd.DataFrame(tsne_results, columns=["t-SNE1", "t-SNE2"])
-            tsne_df["Sample"] = count_df.columns
+            tsne_df["Sample"] = sample_names
 
-            annotations = self._build_sample_annotations(tsne_df["Sample"].tolist(), targets)
+            annotations = self._build_sample_annotations(sample_names, targets).drop_duplicates(subset=["Sample"])
             tsne_df = tsne_df.merge(annotations, on="Sample", how="left", suffixes=("", "_ann"))
             if "Condition_ann" in tsne_df.columns:
                 tsne_df["Condition"] = tsne_df["Condition_ann"]
                 tsne_df = tsne_df.drop(columns=["Condition_ann"])
+            tsne_df["Condition"] = tsne_df["Condition"].fillna("Sample").astype(str)
 
             fig, ax = plt.subplots(figsize=(8, 6), dpi=300)
             sns.scatterplot(
@@ -241,18 +290,26 @@ class SamplePlotsMixin:
                 s=120,
                 ax=ax,
             )
-            if len(tsne_df) <= 20:
-                texts = [ax.text(row["t-SNE1"], row["t-SNE2"], row["Sample"], fontsize=8) for _, row in tsne_df.iterrows()]
+            if len(sample_names) <= 20:
+                tsne_x = [float(x) for x in tsne_results[:, 0].tolist()]
+                tsne_y = [float(y) for y in tsne_results[:, 1].tolist()]
+                texts = [
+                    ax.text(x_val, y_val, sample, fontsize=8)
+                    for sample, x_val, y_val in zip(sample_names, tsne_x, tsne_y)
+                ]
                 adjust_text(texts, arrowprops=dict(arrowstyle="-", color="#666666", lw=0.5))
             ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", title="Condition")
             ax.set_title("t-SNE of Samples", pad=16)
             self._style_axis(ax)
 
             self._save_figure(fig, output_file)
+            fig = None
             if self.logger:
                 self.logger.info(f"t-SNE plot saved to {output_file}")
 
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             if self.logger:
                 self.logger.error(f"Error in t-SNE plot: {exc}")
 
@@ -278,37 +335,53 @@ class SamplePlotsMixin:
         identifier = self._identifier_column(counts)
         if identifier:
             counts = counts.set_index(identifier)
-        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0)
+        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0.0)
         if counts.shape[0] < 2 or counts.shape[1] < 2:
             return None
 
+        fig = None
         try:
             self._apply_publication_style()
-            transformed = np.log2(counts.clip(lower=0) + 1)
+            counts_arr = counts.to_numpy(dtype=float)
+            counts_arr = np.where(np.isfinite(counts_arr), counts_arr, 0.0)
+            counts = pd.DataFrame(counts_arr, index=counts.index, columns=[str(c) for c in counts.columns])
+
+            transformed_arr = np.log2(np.clip(counts_arr, a_min=0.0, a_max=None) + 1.0)
+            transformed = pd.DataFrame(transformed_arr, index=counts.index, columns=counts.columns)
+
+            scaled_t = StandardScaler().fit_transform(transformed_arr.T)
+            scaled_t = np.nan_to_num(scaled_t, nan=0.0, posinf=0.0, neginf=0.0)
             pca = PCA(n_components=2)
-            coords = pca.fit_transform(StandardScaler().fit_transform(transformed.T))
-            annotations = self._build_sample_annotations(counts.columns.tolist()).set_index("Sample")
-            conditions = annotations.reindex(counts.columns).get("Condition", pd.Series("Sample", index=counts.columns))
-            condition_order = list(dict.fromkeys(conditions.fillna("Sample").astype(str)))
-            palette = dict(zip(condition_order, self.condition_colors))
+            coords = pca.fit_transform(scaled_t)
+
+            sample_names = [str(c) for c in counts.columns]
+            annotations = self._build_sample_annotations(sample_names).drop_duplicates(subset=["Sample"]).set_index("Sample")
+            conditions = annotations["Condition"].reindex(counts.columns).fillna("Sample").astype(str)
+            condition_list = [str(val) for val in conditions.tolist()]
+            condition_order = list(dict.fromkeys(condition_list))
+            palette = {
+                cond: self.condition_colors[idx % len(self.condition_colors)]
+                for idx, cond in enumerate(condition_order)
+            }
 
             fig, axes = plt.subplots(1, 3, figsize=(13, 4.2), dpi=300, gridspec_kw={"wspace": 0.42})
-            explained = pca.explained_variance_ratio_ * 100
-            for index, sample in enumerate(counts.columns):
-                condition = str(conditions.loc[sample]) if pd.notna(conditions.loc[sample]) else "Sample"
+            explained = pca.explained_variance_ratio_ * 100.0
+            for index, condition in enumerate(condition_list):
                 axes[0].scatter(
-                    coords[index, 0],
-                    coords[index, 1],
+                    float(coords[index, 0]),
+                    float(coords[index, 1]),
                     color=palette.get(condition, self.condition_colors[0]),
                     s=56,
                     edgecolor="white",
                 )
-            axes[0].set_xlabel(f"PC1 ({explained[0]:.1f}%)")
-            axes[0].set_ylabel(f"PC2 ({explained[1]:.1f}%)")
+            axes[0].set_xlabel(f"PC1 ({float(explained[0]):.1f}%)")
+            axes[0].set_ylabel(f"PC2 ({float(explained[1]):.1f}%)")
             axes[0].set_title("PCA", pad=10)
             self._style_axis(axes[0])
 
-            correlation = transformed.corr()
+            corr_arr = transformed.corr().fillna(0.0).to_numpy(dtype=float, copy=True)
+            np.fill_diagonal(corr_arr, 1.0)
+            correlation = pd.DataFrame(corr_arr, index=transformed.columns, columns=transformed.columns)
             sns.heatmap(
                 correlation,
                 cmap="RdBu_r",
@@ -325,10 +398,13 @@ class SamplePlotsMixin:
             axes[1].set_xticklabels(axes[1].get_xticklabels(), rotation=45, ha="right", fontsize=7)
             axes[1].set_yticklabels(axes[1].get_yticklabels(), fontsize=7)
 
-            library_sizes = counts.sum(axis=0).sort_values()
-            axes[2].barh(np.arange(len(library_sizes)), library_sizes / 1_000_000, color="#56B4E9", edgecolor="white")
-            axes[2].set_yticks(np.arange(len(library_sizes)))
-            axes[2].set_yticklabels(library_sizes.index, fontsize=7)
+            col_totals = counts_arr.sum(axis=0)
+            sort_idx = np.argsort(col_totals, kind="mergesort")
+            sorted_totals = col_totals[sort_idx] / 1_000_000.0
+            sorted_names = [sample_names[i] for i in sort_idx]
+            axes[2].barh(np.arange(len(sorted_names)), sorted_totals, color="#56B4E9", edgecolor="white")
+            axes[2].set_yticks(np.arange(len(sorted_names)))
+            axes[2].set_yticklabels(sorted_names, fontsize=7)
             axes[2].set_xlabel("Normalized count total (millions)")
             axes[2].set_title("Library-size check", pad=10)
             axes[2].grid(axis="x", alpha=0.3)
@@ -336,8 +412,11 @@ class SamplePlotsMixin:
 
             fig.subplots_adjust(left=0.06, right=0.98, bottom=0.2, top=0.88, wspace=0.42)
             self._save_figure(fig, output_file, tight_layout=False)
+            fig = None
             return output_file
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             self.logger.warning("Could not generate sample QC panel: %s", exc)
             return None
 
@@ -362,18 +441,23 @@ class SamplePlotsMixin:
         identifier = self._identifier_column(counts)
         if identifier:
             counts = counts.set_index(identifier)
-        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0)
-        if counts.shape[1] < 2:
+        counts = counts.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all").fillna(0.0)
+        if counts.shape[0] < 1 or counts.shape[1] < 2:
             return None
+        fig = None
         try:
             self._apply_publication_style()
-            log_counts = np.log2(counts.clip(lower=0) + 1)
-            rle = log_counts.sub(log_counts.median(axis=1), axis=0)
-            fig_width = min(16, max(7, counts.shape[1] * 0.5))
+            counts_arr = counts.to_numpy(dtype=float)
+            counts_arr = np.where(np.isfinite(counts_arr), counts_arr, 0.0)
+            log_counts = np.log2(np.clip(counts_arr, a_min=0.0, a_max=None) + 1.0)
+            row_medians = np.median(log_counts, axis=1, keepdims=True)
+            rle_arr = log_counts - row_medians
+            sample_labels = [str(col) for col in counts.columns]
+            fig_width = min(16.0, max(7.0, counts.shape[1] * 0.5))
             fig, ax = plt.subplots(figsize=(fig_width, 4.2), dpi=300)
             ax.boxplot(
-                [rle[column].dropna().values for column in rle.columns],
-                tick_labels=rle.columns,
+                [rle_arr[:, col_idx] for col_idx in range(rle_arr.shape[1])],
+                tick_labels=sample_labels,
                 showfliers=False,
                 medianprops={"color": "#CC3311", "linewidth": 1.1},
             )
@@ -383,8 +467,11 @@ class SamplePlotsMixin:
             ax.tick_params(axis="x", rotation=45, labelsize=7)
             self._style_axis(ax)
             self._save_figure(fig, output_file)
+            fig = None
             return output_file
         except Exception as exc:
+            if fig is not None:
+                plt.close(fig)
             self.logger.warning("Could not generate RLE plot: %s", exc)
             return None
 

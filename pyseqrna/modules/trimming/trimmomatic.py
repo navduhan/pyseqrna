@@ -38,7 +38,7 @@ Classes / Functions / Exceptions:
 import os
 import shutil
 import subprocess
-from typing import List, Union, Tuple
+from typing import Any, List, Tuple, Union
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
@@ -54,7 +54,7 @@ class TrimmomaticTrimmer(ReadTrimmer):
     comprehensive logging.
     """
 
-    def _init_specific(self, **kwargs):
+    def _init_specific(self, **kwargs: Any) -> None:
         """
         Initialize Trimmomatic-specific attributes.
 
@@ -221,7 +221,7 @@ class TrimmomaticTrimmer(ReadTrimmer):
 
         # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
-        output_dir = quality_trim_dir / f"{self.name}_trimmed"
+        output_dir = quality_trim_dir / f"{self.name}_results"
 
         # Create tool-specific directory if it doesn't exist
         if not self.dryrun:
@@ -323,3 +323,6 @@ class TrimmomaticTrimmer(ReadTrimmer):
                 return exists
 
         return False
+
+
+__author__ = "Naveen Duhan"

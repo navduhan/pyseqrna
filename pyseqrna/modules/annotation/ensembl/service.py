@@ -130,11 +130,17 @@ def ensure_cached_file(url_or_path: str, cache_subdir: Path, session: Any, logge
     cache_subdir.mkdir(parents=True, exist_ok=True)
     tmp_dest = dest.with_suffix(dest.suffix + ".part")
     logger.info(f"Downloading {url_or_path} -> {dest}")
-    with session.get(url_or_path, stream=True, timeout=max(HTTP_TIMEOUT_SECONDS, 120)) as resp:
-        resp.raise_for_status()
-        with open(tmp_dest, "wb") as out_fh:
-            shutil.copyfileobj(resp.raw, out_fh)
-    os.replace(tmp_dest, dest)
+    try:
+        with session.get(url_or_path, stream=True, timeout=max(HTTP_TIMEOUT_SECONDS, 120)) as resp:
+            resp.raise_for_status()
+            with open(tmp_dest, "wb") as out_fh:
+                shutil.copyfileobj(resp.raw, out_fh)
+        os.replace(tmp_dest, dest)
+    except Exception as exc:
+        tmp_dest.unlink(missing_ok=True)
+        if isinstance(exc, EnsemblFTPError):
+            raise
+        raise EnsemblFTPError(f"Failed to download annotation file {url_or_path}: {exc}") from exc
     return dest
 
 
@@ -164,9 +170,9 @@ def ensure_go_obo(
     if not auto_download:
         return None, None
 
+    tmp_obo = obo_cache_dir / "go-basic.obo.part"
     try:
         obo_cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp_obo = obo_cache_dir / "go-basic.obo.part"
         logger.info(f"Downloading Gene Ontology hierarchy ({GO_BASIC_OBO_URL}) into local cache ...")
         with session.get(GO_BASIC_OBO_URL, stream=True, timeout=max(HTTP_TIMEOUT_SECONDS, 120)) as resp:
             resp.raise_for_status()
@@ -179,6 +185,7 @@ def ensure_go_obo(
         tmp_obo.unlink(missing_ok=True)
         return parsed
     except Exception as exc:
+        tmp_obo.unlink(missing_ok=True)
         logger.warning(
             f"Could not download go-basic.obo ({exc}); using offline GO term names and heuristic namespaces."
         )
@@ -198,13 +205,13 @@ def build_go_terms_from_xref(
     if go_records_df is None or go_records_df.empty:
         return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
-    df = go_records_df.copy()
+    df: pd.DataFrame = go_records_df.copy()
     ev_mode = str(evidence_filter or "all").strip().lower()
     if ev_mode in {"experimental", "exp"}:
-        mask = df["Evidence"].astype(str).apply(
+        mask = pd.Series(df["Evidence"]).astype(str).apply(
             lambda s: bool({c.strip() for c in s.split(";") if c.strip()} & EXPERIMENTAL_GO_EVIDENCE)
         )
-        df = df[mask]
+        df = pd.DataFrame(df.loc[mask]).copy()
     elif ev_mode in {"curated", "no_iea", "non_iea"}:
 
         def _has_non_iea(s: str) -> bool:
@@ -212,21 +219,25 @@ def build_go_terms_from_xref(
             codes = {c.strip() for c in str(s).split(";") if c.strip()}
             return bool(codes - {"IEA"})
 
-        df = df[df["Evidence"].astype(str).apply(_has_non_iea)]
+        df = pd.DataFrame(df.loc[pd.Series(df["Evidence"]).astype(str).apply(_has_non_iea)]).copy()
 
     if df.empty:
         return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
-    bg_count = int(df["Gene"].nunique())
+    bg_count = int(pd.Series(df["Gene"]).nunique())
     grouped = df.groupby("GO_ID")["Gene"].apply(lambda s: sorted(set(s)))
-    first_desc = df.drop_duplicates(subset=["GO_ID"]).set_index("GO_ID")["Term"].to_dict()
+    dedup_df = df.drop_duplicates(subset=["GO_ID"])
+    first_desc: Dict[str, str] = {
+        str(k): str(v) for k, v in zip(dedup_df["GO_ID"], dedup_df["Term"])
+    }
 
     rows = []
-    for go_id, genes in grouped.items():
+    for raw_go_id, genes in grouped.items():
+        go_id = str(raw_go_id)
         if obo_terms and go_id in obo_terms:
             term_name, ont = obo_terms[go_id]
         else:
-            term_name = first_desc.get(go_id) or go_id
+            term_name = str(first_desc.get(go_id) or go_id)
             ont = _heuristic_go_namespace(term_name)
         rows.append([go_id, term_name, ont, genes, len(genes)])
 

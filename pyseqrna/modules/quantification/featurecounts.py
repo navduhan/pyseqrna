@@ -36,9 +36,10 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+import gzip
 import os
 import shutil
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from .base import BaseQuantifier, QuantificationError
@@ -57,7 +58,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
         executable_path (str): Path to featureCounts executable
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Initialize FeatureCountsQuantifier.
 
@@ -66,7 +67,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
             **kwargs: Keyword arguments passed to BaseQuantifier
         """
         super().__init__(*args, **kwargs)
-        self.executable_path = None
+        self.executable_path: Optional[str] = None
         self._find_executable()
 
     def _find_executable(self) -> None:
@@ -168,13 +169,14 @@ class FeatureCountsQuantifier(BaseQuantifier):
         output_file = self.out_dir / f"{sample_id}_counts.txt"
 
         # Build parameter list from config
-        param_parts = []
+        param_parts: List[str] = []
         for key, value in config_params.items():
             if key != "additional":
                 param_parts.extend(split_option(value))
+        param_parts.extend(split_option(config_params.get("additional")))
 
         # Add paired-end flag if needed
-        if self.paired:
+        if self.paired and "-p" not in param_parts:
             param_parts.append("-p")
 
         # Build command components
@@ -199,7 +201,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
             DataFrame containing the final count matrix
         """
         try:
-            count_data = []
+            count_data: Optional[pd.DataFrame] = None
             sample_names = ["Gene"]
 
             # Process each sample's output file
@@ -219,16 +221,15 @@ class FeatureCountsQuantifier(BaseQuantifier):
                         continue
 
                     # FeatureCounts output columns: Geneid, Chr, Start, End, Strand, Length, Count
-                    gene_col = df.columns[0]  # Usually 'Geneid'
-                    count_col = df.columns[-1]  # Last column is the count
+                    gene_col = str(df.columns[0])  # Usually 'Geneid'
+                    count_col = str(df.columns[-1])  # Last column is the count
 
-                    if len(count_data) == 0:
+                    if count_data is None:
                         # First sample - initialize with gene names
-                        count_data = df[[gene_col]].copy()
-                        count_data.columns = ["Gene"]
+                        count_data = pd.DataFrame({"Gene": df[gene_col].to_numpy()})
 
                     # Add count data for this sample
-                    count_data[sample_id] = df[count_col].values
+                    count_data[sample_id] = df[count_col].to_numpy()
                     sample_names.append(sample_id)
 
                     # Clean up temporary file
@@ -241,14 +242,12 @@ class FeatureCountsQuantifier(BaseQuantifier):
                     self.logger.error(f"Error processing output file for {sample_id}: {str(e)}")
                     continue
 
-            if len(count_data) == 0:
+            if count_data is None or count_data.empty:
                 self.logger.error("No valid count data found")
                 return pd.DataFrame()
 
             # Clean gene names (remove common prefixes)
-            if "Gene" in count_data.columns:
-                count_data["Gene"] = count_data["Gene"].str.replace("gene:", "")
-                count_data["Gene"] = count_data["Gene"].str.replace("gene-", "")
+            count_data = self._clean_gene_column(count_data, gene_col="Gene")
 
             # Save final count matrix
             if not self.dryrun:
@@ -277,11 +276,12 @@ class FeatureCountsQuantifier(BaseQuantifier):
                 bam_files.append(bam_file)
                 sample_names.append(sample_id)
             config_params = self._get_config_parameters()
-            param_parts = []
+            param_parts: List[str] = []
             for key, value in config_params.items():
                 if key != "additional":
                     param_parts.extend(split_option(value))
-            if self.paired:
+            param_parts.extend(split_option(config_params.get("additional")))
+            if self.paired and "-p" not in param_parts:
                 param_parts.append("-p")
             output_file = self.out_dir / "Counts.txt"
             ann_to_use = getattr(self, "_resolved_annotation_file", self.annotation_file)
@@ -297,8 +297,13 @@ class FeatureCountsQuantifier(BaseQuantifier):
             command = join_command(cmd_parts)
             commands = {"featurecounts_batch": command}
             # Use execute_command for tracking and dry run manager integration
-            self.execute_command(commands, str(self.out_dir), tool_name="featurecounts")
+            job_ids = self.execute_command(commands, str(self.out_dir), tool_name="featurecounts")
+            if self.slurm and job_ids:
+                self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
             if not self.dryrun:
+                if self.slurm and job_ids and not output_file.exists():
+                    self.logger.info(f"Submitted featureCounts SLURM job(s): {self.job_id}")
+                    return pd.DataFrame()
                 df = pd.read_csv(output_file, sep="\t", comment="#", low_memory=False)
                 drop_cols = [c for c in ["Chr", "Start", "End", "Strand", "Length"] if c in df.columns]
                 count_df = df.drop(columns=drop_cols)
@@ -317,6 +322,8 @@ class FeatureCountsQuantifier(BaseQuantifier):
                     ["gene2"] + [200] * len(self.bam_dict),
                 ]
                 return pd.DataFrame(mock_data, columns=sample_names)
+        except QuantificationError:
+            raise
         except Exception as e:
             self.logger.error(f"FeatureCounts quantification failed: {str(e)}")
             raise QuantificationError(f"FeatureCounts quantification failed: {str(e)}")
@@ -331,7 +338,8 @@ class FeatureCountsQuantifier(BaseQuantifier):
         feature_types = set()
 
         try:
-            with open(self.annotation_file, "r") as f:
+            open_fn = gzip.open if str(self.annotation_file).lower().endswith(".gz") else open
+            with open_fn(self.annotation_file, "rt", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     if line.strip() and not line.startswith("#"):
                         parts = line.strip().split("\t")

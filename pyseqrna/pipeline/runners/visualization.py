@@ -32,13 +32,27 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING, List, Optional
 
 from ...modules.visualization import Visualization
 
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
+
 
 class VisualizationRunner:
-    def __init__(self, pipeline_context):
+    """Coordinate diagnostic, clustering, DEG, and intersection visualizations for PySeqRNA."""
+
+    def __init__(self, pipeline_context: Pipeline) -> None:
+        """
+        Initialize the visualization runner with an active ``Pipeline`` context.
+
+        Args:
+            pipeline_context: Active ``Pipeline`` context instance.
+        """
         self.ctx = pipeline_context
 
     def run_visualization(self) -> bool:
@@ -63,18 +77,29 @@ class VisualizationRunner:
                 dry_run_manager=self.ctx.dry_run_manager,
             )
 
+            ckpt = self.ctx.checkpoint_manager
+
             # 1. Find Normalized Counts File
-            norm_counts_file = None
+            norm_counts_file: Optional[str] = None
             if isinstance(self.ctx.normalization_results, dict) and "normalized_counts_file" in self.ctx.normalization_results:
-                norm_counts_file = self.ctx.normalization_results["normalized_counts_file"]
+                norm_counts_file = str(self.ctx.normalization_results["normalized_counts_file"])
             elif isinstance(self.ctx.normalization_results, (str, Path)):
                 norm_counts_file = str(self.ctx.normalization_results)
-            else:
+            elif ckpt is not None and ckpt.is_stage_complete("normalization"):
+                norm_meta = ckpt.get_stage_metadata("normalization") or {}
+                candidate_norm = norm_meta.get("output_file")
+                if candidate_norm and (self.ctx.dryrun or Path(str(candidate_norm)).exists()):
+                    norm_counts_file = str(candidate_norm)
+
+            if not norm_counts_file:
                 # Check standard locations
                 possible_files = [
                     Path(self.ctx.output_dir)
                     / "4.Normalization"
                     / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx",
+                    Path(self.ctx.output_dir)
+                    / "4.Normalization"
+                    / f"{self.ctx.normalization_method.upper()}_normalized_counts.tsv",
                     Path(self.ctx.output_dir)
                     / "4.Normalization"
                     / f"{self.ctx.normalization_method.upper()}_normalized_counts.csv",
@@ -90,7 +115,7 @@ class VisualizationRunner:
                         break
 
             # 2. Find Differential Expression Results File
-            de_results_file = None
+            de_results_file: Optional[str] = None
             if isinstance(self.ctx.differential_expression_results, (str, Path)):
                 de_results_file = str(self.ctx.differential_expression_results)
             elif (
@@ -98,28 +123,34 @@ class VisualizationRunner:
                 and "output_files" in self.ctx.differential_expression_results
             ):
                 for f in self.ctx.differential_expression_results["output_files"]:
-                    if "All_gene_expression.xlsx" in str(f):
+                    if "All_gene_expression.xlsx" in str(f) or "All_gene_expression.tsv" in str(f):
                         de_results_file = str(f)
                         break
 
             if not de_results_file:
                 de_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
-                de_results_file = str(de_dir / "All_gene_expression.xlsx")
+                de_tsv = de_dir / "All_gene_expression.tsv"
+                de_xlsx = de_dir / "All_gene_expression.xlsx"
+                de_results_file = str(de_tsv) if (not de_xlsx.exists() and de_tsv.exists()) else str(de_xlsx)
 
             diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
             quantification_dir = Path(self.ctx.output_dir) / "3.Quantification"
-            mmg_de_results_file = None
-            filtered_mmg_file = None
-            mmg_counts_file = None
+            mmg_de_results_file: Optional[str] = None
+            filtered_mmg_file: Optional[str] = None
+            mmg_counts_file: Optional[str] = None
             if self.ctx.enable_multimapped_groups:
                 candidate_mmg_de = diffexp_dir / "All_MMG_expression.xlsx"
                 candidate_filtered_mmg = diffexp_dir / "Filtered_MMGs.xlsx"
-                candidate_mmg_counts = quantification_dir / "Raw_MMGcounts.xlsx"
+                candidate_mmg_xlsx = quantification_dir / "Raw_MMGcounts.xlsx"
+                candidate_mmg_tsv = quantification_dir / "Raw_MMGcounts.tsv"
                 mmg_de_results_file = str(candidate_mmg_de) if candidate_mmg_de.exists() else None
                 filtered_mmg_file = str(candidate_filtered_mmg) if candidate_filtered_mmg.exists() else None
-                mmg_counts_file = str(candidate_mmg_counts) if candidate_mmg_counts.exists() else None
+                if candidate_mmg_xlsx.exists():
+                    mmg_counts_file = str(candidate_mmg_xlsx)
+                elif candidate_mmg_tsv.exists():
+                    mmg_counts_file = str(candidate_mmg_tsv)
 
-            venn_comparisons = None
+            venn_comparisons: Optional[List[str]] = None
             if self.ctx.venn_comparisons:
                 venn_comparisons = [item.strip() for item in str(self.ctx.venn_comparisons).split(",") if item.strip()] or None
 
@@ -159,28 +190,29 @@ class VisualizationRunner:
             self.ctx.logger.info(f"Created visualization directory: {viz_dir}")
 
             # Mark stage as complete
-            self.ctx.checkpoint_manager.mark_stage_complete(
-                "visualization",
-                metadata={
-                    "output_directory": str(viz_dir),
-                    "pca_plot": self.ctx.pca_plot,
-                    "tsne_plot": self.ctx.tsne_plot,
-                    "volcano_plot": self.ctx.volcano_plot,
-                    "ma_plot": self.ctx.ma_plot,
-                    "deg_heatmap": self.ctx.deg_heatmap,
-                    "heatmap_top_genes": self.ctx.heatmap_top_genes,
-                    "sample_qc_plot": self.ctx.sample_qc_plot,
-                    "rle_plot": self.ctx.rle_plot,
-                    "de_diagnostic_plots": self.ctx.de_diagnostic_plots,
-                    "venn": self.ctx.venn,
-                    "upset": self.ctx.upset,
-                    "upset_min_intersection": self.ctx.upset_min_intersection,
-                    "upset_max_intersections": self.ctx.upset_max_intersections,
-                    "venn_comparisons": venn_comparisons,
-                    "venn_label": self.ctx.venn_label,
-                },
-                dry_run=self.ctx.dryrun,
-            )
+            if ckpt is not None:
+                ckpt.mark_stage_complete(
+                    "visualization",
+                    metadata={
+                        "output_directory": str(viz_dir),
+                        "pca_plot": self.ctx.pca_plot,
+                        "tsne_plot": self.ctx.tsne_plot,
+                        "volcano_plot": self.ctx.volcano_plot,
+                        "ma_plot": self.ctx.ma_plot,
+                        "deg_heatmap": self.ctx.deg_heatmap,
+                        "heatmap_top_genes": self.ctx.heatmap_top_genes,
+                        "sample_qc_plot": self.ctx.sample_qc_plot,
+                        "rle_plot": self.ctx.rle_plot,
+                        "de_diagnostic_plots": self.ctx.de_diagnostic_plots,
+                        "venn": self.ctx.venn,
+                        "upset": self.ctx.upset,
+                        "upset_min_intersection": self.ctx.upset_min_intersection,
+                        "upset_max_intersections": self.ctx.upset_max_intersections,
+                        "venn_comparisons": venn_comparisons,
+                        "venn_label": self.ctx.venn_label,
+                    },
+                    dry_run=self.ctx.dryrun,
+                )
 
             return True
 
@@ -190,3 +222,6 @@ class VisualizationRunner:
 
             self.ctx.logger.error(traceback.format_exc())
             return False
+
+
+__author__ = "Naveen Duhan"

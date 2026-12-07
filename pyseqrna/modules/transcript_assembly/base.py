@@ -21,7 +21,7 @@ Classes:
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Mapping, Optional
 
 from pyseqrna.utils.command_executor import CommandExecutor
 from pyseqrna.utils.config_manager import ConfigManager
@@ -40,7 +40,7 @@ class BaseTranscriptAssembler(ABC):
 
     def __init__(
         self,
-        bam_dict: Dict[str, Any],
+        bam_dict: Mapping[str, Any],
         annotation_file: str,
         out_dir: str,
         param_dir: Optional[str] = None,
@@ -108,7 +108,7 @@ class BaseTranscriptAssembler(ABC):
         if missing:
             raise TranscriptAssemblyError(f"Missing BAM files for transcript assembly: {missing}")
 
-    def _extract_bam_path(self, sample_info: Union[str, List[str], Tuple[str, ...], Dict[str, str]]) -> str:
+    def _extract_bam_path(self, sample_info: Any) -> str:
         """Extract a BAM path from common PySeqRNA alignment metadata shapes."""
         if isinstance(sample_info, dict):
             bam_path = sample_info.get("bam") or sample_info.get("prepared_bam")
@@ -120,8 +120,8 @@ class BaseTranscriptAssembler(ABC):
                     return value
             if sample_info:
                 return str(sample_info[-1])
-        if isinstance(sample_info, str):
-            return sample_info
+        if isinstance(sample_info, (str, Path)) and str(sample_info):
+            return str(sample_info)
         raise TranscriptAssemblyError(f"Could not extract BAM path from sample info: {sample_info!r}")
 
     def load_config(self, default_config_name: str) -> Dict[str, Any]:

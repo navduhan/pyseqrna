@@ -38,13 +38,17 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
+from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 
 ONTOLOGY_PALETTE: Dict[str, str] = {
     "BP": "#0072B2",  # Okabe-Ito blue
@@ -52,7 +56,7 @@ ONTOLOGY_PALETTE: Dict[str, str] = {
     "CC": "#D55E00",  # Okabe-Ito vermilion
 }
 
-PUBLICATION_RC = {
+PUBLICATION_RC: Dict[Any, Any] = {
     "font.family": "sans-serif",
     "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
     "axes.spines.top": False,
@@ -96,27 +100,32 @@ class EnrichmentPlotterBase:
     @staticmethod
     def _parse_ratio_series(series: pd.Series) -> pd.Series:
         """Convert string or numeric gene-ratio entries into floating-point proportions."""
-        def _to_float(val: object) -> float:
+        def _to_float(val: Any) -> float:
             """Parse a single ratio token (e.g. '12/150') or scalar into a float."""
-            if pd.isna(val):
-                return np.nan
+            if val is None:
+                return float("nan")
+            if isinstance(val, (int, float, np.number)):
+                fval = float(val)
+                return fval if math.isfinite(fval) else float("nan")
             text = str(val).strip()
+            if not text or text.lower() in {"nan", "none", "na", "<na>"}:
+                return float("nan")
             if "/" in text:
                 num_s, den_s = text.split("/", 1)
                 try:
                     den = float(den_s)
-                    return float(num_s) / den if den > 0 else np.nan
+                    return float(num_s) / den if den > 0 else float("nan")
                 except ValueError:
-                    return np.nan
+                    return float("nan")
             try:
                 return float(text)
             except ValueError:
-                return np.nan
+                return float("nan")
 
-        return series.apply(_to_float)
+        return pd.Series([_to_float(v) for v in series.tolist()], index=series.index, dtype=float)
 
     @staticmethod
-    def _save_dual(fig: plt.Figure, png_path: str) -> None:
+    def _save_dual(fig: Figure, png_path: str) -> None:
         """Save the matplotlib Figure to both 300-DPI PNG and vector PDF files."""
         os.makedirs(os.path.dirname(png_path) or ".", exist_ok=True)
         fig.savefig(png_path, dpi=300, bbox_inches="tight")
@@ -138,11 +147,11 @@ class EnrichmentPlotterBase:
         if not isinstance(df, pd.DataFrame):
             raise TypeError("Input df must be a pandas DataFrame.")
 
-        plot_df = df.copy()
+        plot_df: pd.DataFrame = df.copy()
         if ontology is not None:
             if "Ontology" not in plot_df.columns:
                 return plot_df.iloc[0:0].copy()
-            plot_df = plot_df[plot_df["Ontology"] == ontology].copy()
+            plot_df = pd.DataFrame(plot_df.loc[plot_df["Ontology"] == ontology]).copy()
 
         required = {term_col, "Counts"}
         if color_by == "logPvalues":
@@ -159,27 +168,29 @@ class EnrichmentPlotterBase:
             raise ValueError(f"Missing required enrichment plot column(s): {', '.join(sorted(missing))}")
 
         for col in {"Counts", "Pvalues", "FDR", "FoldEnrichment", "RichFactor", size_by or ""}.intersection(plot_df.columns):
-            plot_df[col] = pd.to_numeric(plot_df[col], errors="coerce")
+            plot_df[col] = pd.to_numeric(pd.Series(plot_df[col]), errors="coerce")
 
         if "GeneRatio" in plot_df.columns:
-            plot_df["GeneRatioNumeric"] = self._parse_ratio_series(plot_df["GeneRatio"])
+            plot_df["GeneRatioNumeric"] = self._parse_ratio_series(pd.Series(plot_df["GeneRatio"]))
         elif "FoldEnrichment" in plot_df.columns:
             plot_df["GeneRatioNumeric"] = plot_df["FoldEnrichment"]
         else:
             plot_df["GeneRatioNumeric"] = plot_df["Counts"]
 
         if "Pvalues" in plot_df.columns:
-            p_clipped = plot_df["Pvalues"].clip(lower=1e-300, upper=1.0)
-            plot_df["logPvalues"] = -np.log10(p_clipped)
+            p_clipped = pd.Series(plot_df["Pvalues"]).clip(lower=1e-300, upper=1.0)
+            plot_df["logPvalues"] = -np.log10(p_clipped.to_numpy(dtype=float))
         if "FDR" in plot_df.columns:
-            f_clipped = plot_df["FDR"].clip(lower=1e-300, upper=1.0)
-            plot_df["logFDR"] = -np.log10(f_clipped)
+            f_clipped = pd.Series(plot_df["FDR"]).clip(lower=1e-300, upper=1.0)
+            plot_df["logFDR"] = -np.log10(f_clipped.to_numpy(dtype=float))
         elif "logPvalues" in plot_df.columns:
             plot_df["logFDR"] = plot_df["logPvalues"]
 
-        plot_df = plot_df[plot_df[term_col].notna()].copy()
-        plot_df[term_col] = plot_df[term_col].astype(str).str.strip()
-        plot_df = plot_df[(plot_df[term_col] != "") & (plot_df[term_col].str.lower() != "nan")]
+        plot_df = pd.DataFrame(plot_df.loc[pd.Series(plot_df[term_col]).notna()]).copy()
+        clean_terms = pd.Series(plot_df[term_col]).astype(str).str.strip()
+        plot_df[term_col] = clean_terms
+        valid_term_mask = (clean_terms != "") & (clean_terms.str.lower() != "nan")
+        plot_df = pd.DataFrame(plot_df.loc[valid_term_mask]).copy()
 
         drop_cols = ["Counts"]
         if color_by and color_by in plot_df.columns:
@@ -187,7 +198,7 @@ class EnrichmentPlotterBase:
         if size_by and size_by in plot_df.columns:
             drop_cols.append(size_by)
         plot_df = plot_df.dropna(subset=list(dict.fromkeys(drop_cols)))
-        plot_df = plot_df[plot_df["Counts"] > 0]
+        plot_df = pd.DataFrame(plot_df.loc[pd.Series(plot_df["Counts"]) > 0]).copy()
 
         if plot_df.empty:
             suffix = f" for ontology {ontology}" if ontology else ""
@@ -199,7 +210,7 @@ class EnrichmentPlotterBase:
         rank_asc = [c in {"FDR", "Pvalues"} for c in rank_cols]
         top_df = plot_df.sort_values(by=rank_cols, ascending=rank_asc).head(max(1, int(nrows))).copy()
         # Reverse order so most significant sits at top of horizontal y-axis
-        return top_df.iloc[::-1].reset_index(drop=True)
+        return pd.DataFrame(top_df.iloc[::-1]).reset_index(drop=True)
 
     @staticmethod
     def _resolve_colormap_and_norm(values: np.ndarray, color_by: str):
@@ -211,7 +222,7 @@ class EnrichmentPlotterBase:
             vmin = 0.0
         if not np.isfinite(vmax) or abs(vmax - vmin) < 1e-12:
             vmax = vmin + 1e-6
-        norm = plt.Normalize(vmin=vmin, vmax=vmax)
+        norm = Normalize(vmin=vmin, vmax=vmax)
         cmap = plt.get_cmap(cmap_name)
         label_map = {
             "logFDR": "-log10(FDR)",
@@ -232,7 +243,7 @@ class EnrichmentPlotterBase:
         return min_size + (counts - cmin) / (cmax - cmin) * (max_size - min_size)
 
     @classmethod
-    def _add_bubble_size_legend(cls, ax: plt.Axes, counts: np.ndarray, title: str = "Gene Count") -> None:
+    def _add_bubble_size_legend(cls, ax: Axes, counts: np.ndarray, title: str = "Gene Count") -> None:
         """Attach a representative gene-count bubble size legend to the axes."""
         if counts.size == 0:
             return
@@ -292,11 +303,11 @@ class EnrichmentPlotterBase:
         if sub_df.empty:
             return None
 
-        counts = sub_df["Counts"].to_numpy(dtype=float)
-        cvals = sub_df[color_by].to_numpy(dtype=float)
+        counts = pd.Series(sub_df["Counts"]).to_numpy(dtype=float)
+        cvals = pd.Series(sub_df[color_by]).to_numpy(dtype=float)
         cmap, norm, cbar_label = self._resolve_colormap_and_norm(cvals, color_by)
         bar_colors = cmap(norm(cvals))
-        labels = self._truncate_labels(sub_df[term_col])
+        labels = self._truncate_labels(pd.Series(sub_df[term_col]))
         n_items = len(sub_df)
         fig_h = max(4.5, min(20.0, n_items * 0.42 + 1.8))
 
@@ -304,7 +315,7 @@ class EnrichmentPlotterBase:
             fig, ax = plt.subplots(figsize=(10.5, fig_h), dpi=300)
             y_pos = np.arange(n_items)
             ax.barh(y_pos, counts, height=0.68, color=bar_colors, edgecolor="#333333", linewidth=0.4)
-            ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
             ax.grid(axis="x", linestyle="--", alpha=0.45, color="#CCCCCC")
             ax.set_axisbelow(True)
             ax.set_yticks(y_pos)
@@ -352,16 +363,20 @@ class EnrichmentPlotterBase:
         if sub_df.empty:
             return None
 
-        use_ratio = "GeneRatio" in sub_df.columns and sub_df["GeneRatioNumeric"].notna().all()
-        x_vals = sub_df["GeneRatioNumeric"].to_numpy(dtype=float) if use_ratio else sub_df[size_by].to_numpy(dtype=float)
+        use_ratio = bool("GeneRatio" in sub_df.columns and bool(pd.Series(sub_df["GeneRatioNumeric"]).notna().all()))
+        x_vals = (
+            pd.Series(sub_df["GeneRatioNumeric"]).to_numpy(dtype=float)
+            if use_ratio
+            else pd.Series(sub_df[size_by]).to_numpy(dtype=float)
+        )
         x_label = "Gene Ratio" if use_ratio else size_by
 
-        size_vals = sub_df[size_by].to_numpy(dtype=float)
+        size_vals = pd.Series(sub_df[size_by]).to_numpy(dtype=float)
         dot_sizes = self._scale_bubble_sizes(size_vals)
-        cvals = sub_df[color_by].to_numpy(dtype=float)
+        cvals = pd.Series(sub_df[color_by]).to_numpy(dtype=float)
         cmap, norm, cbar_label = self._resolve_colormap_and_norm(cvals, color_by)
 
-        labels = self._truncate_labels(sub_df[term_col])
+        labels = self._truncate_labels(pd.Series(sub_df[term_col]))
         n_items = len(sub_df)
         fig_h = max(4.8, min(20.0, n_items * 0.44 + 2.0))
 
@@ -382,7 +397,7 @@ class EnrichmentPlotterBase:
                 linewidths=0.6,
             )
             if not use_ratio:
-                ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+                ax.xaxis.set_major_locator(MaxNLocator(integer=True))
             x_span = float(np.nanmax(x_vals) - np.nanmin(x_vals))
             pad_x = max(x_span * 0.12, float(np.nanmax(x_vals)) * 0.06, 1e-4)
             ax.set_xlim(max(0.0, float(np.nanmin(x_vals)) - pad_x), float(np.nanmax(x_vals)) + pad_x)
@@ -435,7 +450,7 @@ class EnrichmentPlotterBase:
             return None
 
         combined_df = pd.concat(frames, ignore_index=True)
-        labels = self._truncate_labels(combined_df["GO Term"])
+        labels = self._truncate_labels(pd.Series(combined_df["GO Term"]))
         n_items = len(combined_df)
         fig_h = max(5.5, min(22.0, n_items * 0.40 + 2.2))
 
@@ -445,21 +460,24 @@ class EnrichmentPlotterBase:
             ont_colors = [ONTOLOGY_PALETTE.get(str(ont), "#555555") for ont in combined_df["Ontology"]]
 
             if kind == "barplot":
-                vals = combined_df["Counts"].to_numpy(dtype=float)
+                vals = pd.Series(combined_df["Counts"]).to_numpy(dtype=float)
                 ax.barh(y_pos, vals, height=0.68, color=ont_colors, edgecolor="white", linewidth=0.5, alpha=0.9)
-                ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+                ax.xaxis.set_major_locator(MaxNLocator(integer=True))
                 ax.set_xlabel("Gene Count", fontsize=11, fontweight="bold")
             else:
-                use_ratio = "GeneRatio" in combined_df.columns and combined_df["GeneRatioNumeric"].notna().all()
-                vals = (
-                    combined_df["GeneRatioNumeric"].to_numpy(dtype=float)
-                    if use_ratio
-                    else combined_df[size_by].to_numpy(dtype=float)
+                use_ratio = bool(
+                    "GeneRatio" in combined_df.columns
+                    and bool(pd.Series(combined_df["GeneRatioNumeric"]).notna().all())
                 )
-                sizes = self._scale_bubble_sizes(combined_df[size_by].to_numpy(dtype=float))
+                vals = (
+                    pd.Series(combined_df["GeneRatioNumeric"]).to_numpy(dtype=float)
+                    if use_ratio
+                    else pd.Series(combined_df[size_by]).to_numpy(dtype=float)
+                )
+                sizes = self._scale_bubble_sizes(pd.Series(combined_df[size_by]).to_numpy(dtype=float))
                 ax.scatter(vals, y_pos, s=sizes, c=ont_colors, alpha=0.82, edgecolors="#222222", linewidths=0.6)
                 if not use_ratio:
-                    ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+                    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
                 x_span = float(np.nanmax(vals) - np.nanmin(vals))
                 pad_x = max(x_span * 0.12, float(np.nanmax(vals)) * 0.06, 1e-4)
                 ax.set_xlim(max(0.0, float(np.nanmin(vals)) - pad_x), float(np.nanmax(vals)) + pad_x)
@@ -544,12 +562,13 @@ class EnrichmentPlotterBase:
             return None
 
         merged = pd.concat(parts, ignore_index=True)
-        terms_ordered = list(dict.fromkeys(merged[term_col].astype(str).tolist()))
+        merged_terms = pd.Series(merged[term_col]).astype(str).tolist()
+        terms_ordered = list(dict.fromkeys(merged_terms))
         term_to_y = {t: i for i, t in enumerate(terms_ordered)}
-        y_vals = merged[term_col].astype(str).map(term_to_y).to_numpy(dtype=float)
-        x_vals = np.where(merged["Direction"] == "Up-regulated", 1.0, 0.0)
-        sizes = self._scale_bubble_sizes(merged["Counts"].to_numpy(dtype=float))
-        cvals = merged["logFDR"].to_numpy(dtype=float)
+        y_vals = np.array([float(term_to_y[t]) for t in merged_terms], dtype=float)
+        x_vals = np.where(pd.Series(merged["Direction"]) == "Up-regulated", 1.0, 0.0)
+        sizes = self._scale_bubble_sizes(pd.Series(merged["Counts"]).to_numpy(dtype=float))
+        cvals = pd.Series(merged["logFDR"]).to_numpy(dtype=float)
         cmap, norm, cbar_label = self._resolve_colormap_and_norm(cvals, "logFDR")
 
         fig_h = max(4.8, min(20.0, len(terms_ordered) * 0.42 + 2.0))
@@ -600,22 +619,29 @@ class EnrichmentPlotterBase:
         if self.dryrun:
             self.logger.info(f"DRYRUN: Would save GSEA NES plot to {output_png}")
             return None
-        if gsea_df is None or gsea_df.empty or "NES" not in gsea_df.columns:
+        if gsea_df is None or gsea_df.empty or "NES" not in gsea_df.columns or term_col not in gsea_df.columns:
             return None
 
-        sub = gsea_df.copy()
-        sub["NES"] = pd.to_numeric(sub["NES"], errors="coerce")
-        sub["FDR"] = pd.to_numeric(sub.get("FDR", 1.0), errors="coerce").fillna(1.0)
+        sub: pd.DataFrame = gsea_df.copy()
+        sub["NES"] = pd.to_numeric(pd.Series(sub["NES"]), errors="coerce")
+        if "FDR" in sub.columns:
+            sub["FDR"] = pd.Series(pd.to_numeric(pd.Series(sub["FDR"]), errors="coerce"), index=sub.index).fillna(1.0)
+        elif "Pvalues" in sub.columns:
+            sub["FDR"] = pd.Series(pd.to_numeric(pd.Series(sub["Pvalues"]), errors="coerce"), index=sub.index).fillna(
+                1.0
+            )
+        else:
+            sub["FDR"] = 1.0
         sub = sub.dropna(subset=["NES", term_col])
         if sub.empty:
             return None
 
-        sub = sub.sort_values(["FDR", "NES"], ascending=[True, False]).head(max(1, int(nrows)))
-        sub = sub.sort_values("NES", ascending=True).reset_index(drop=True)
+        sub = sub.sort_values(by=["FDR", "NES"], ascending=[True, False]).head(max(1, int(nrows)))
+        sub = sub.sort_values(by="NES", ascending=True).reset_index(drop=True)
 
-        nes_vals = sub["NES"].to_numpy(dtype=float)
+        nes_vals = pd.Series(sub["NES"]).to_numpy(dtype=float)
         colors = ["#009988" if v >= 0 else "#CC3311" for v in nes_vals]
-        labels = self._truncate_labels(sub[term_col])
+        labels = self._truncate_labels(pd.Series(sub[term_col]))
         n_items = len(sub)
         fig_h = max(4.8, min(20.0, n_items * 0.42 + 1.8))
 

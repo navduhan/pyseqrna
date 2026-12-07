@@ -44,7 +44,7 @@ except ImportError:
     pass
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any, Tuple, Set
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Union
 
 # Import utility modules
 from pyseqrna.utils import (
@@ -88,7 +88,7 @@ class ReadTrimmer(ABC):
 
     def __init__(
         self,
-        sample_dict: Dict[str, List[str]],
+        sample_dict: Mapping[str, Any],
         out_dir: Optional[str] = None,
         param_dir: Optional[str] = None,
         paired: bool = False,
@@ -155,37 +155,33 @@ class ReadTrimmer(ABC):
         # Store dry run manager
         self.dry_run_manager = dry_run_manager
 
-        # Validate sample dictionary
-        self._validate_sample_dict(sample_dict)
-        self.sample_dict = sample_dict
+        # Normalize and validate sample dictionary
+        normalized_samples = self._normalize_sample_dict(sample_dict)
+        self._validate_sample_dict(normalized_samples)
+        self.sample_dict = normalized_samples
 
         # Set up output directory
         self.out_dir = Path(out_dir or os.getcwd())
 
-        # Load configuration if provided
-        self.config = None
-        if param_dir:
-            config_manager = ConfigManager(logger=self.logger)
-            self.config = config_manager.read_config(param_dir)
-
-        # Initialize threads to None, will be set after config load
-        self.cpu_threads = None
+        # Tool-specific configurations are loaded via load_config() using self.param_dir
+        self.config: Optional[Dict[str, Any]] = None
 
         # Initialize additional attributes from kwargs
         for key, value in kwargs.items():
             setattr(self, key, value)
+
+        # Set up CPU threads with intelligent fallback strategy before subclass hooks:
+        # 1. Use explicitly provided threads if available
+        # 2. Otherwise check config file
+        # 3. Finally fall back to ResourceManager
+        self.cpu_threads: int = 1
+        self._setup_cpu_threads(cpu_threads)
 
         # Perform additional initialization specific to the trimmer type
         self._init_specific(**kwargs)
 
         # Log the paired status to help with debugging
         self.logger.debug(f"Paired-end mode: {self.paired}")
-
-        # Set up CPU threads with intelligent fallback strategy:
-        # 1. Use explicitly provided threads if available
-        # 2. Otherwise check config file
-        # 3. Finally fall back to ResourceManager
-        self._setup_cpu_threads(cpu_threads)
 
         self.logger.debug(f"{self.name} trimmer initialization complete")
 
@@ -245,34 +241,60 @@ class ReadTrimmer(ABC):
                     continue
 
                 # Check for common thread parameter names in the tool's section
-                tool_section = config.get(self.name, {})
-                for thread_param in [
-                    "threads",
-                    "cpu",
-                    "cpu_threads",
-                    "cores",
-                    "processors",
-                    "thread",
-                ]:
-                    if thread_param in tool_section:
-                        thread_value = tool_section[thread_param]
+                section_candidates = (
+                    [f"trimmomatic{'PE' if self.paired else 'SE'}", "trimmomatic"]
+                    if self.name == "trimmomatic"
+                    else [self.name]
+                )
+                for section_key in section_candidates:
+                    tool_section = config.get(section_key, {})
+                    for thread_param in [
+                        "threads",
+                        "cpu",
+                        "cpu_threads",
+                        "cores",
+                        "processors",
+                        "thread",
+                        "n",
+                    ]:
+                        if thread_param in tool_section:
+                            thread_value = tool_section[thread_param]
 
-                        # Handle different formats like "-threads 8" or just "8"
-                        if isinstance(thread_value, str):
-                            # Extract number from string like "-threads 8" or "--threads=8"
-                            import re
+                            # Handle different formats like "-threads 8" or just "8"
+                            if isinstance(thread_value, str):
+                                # Extract number from string like "-threads 8" or "--threads=8"
+                                import re
 
-                            match = re.search(r"\b(\d+)\b", thread_value)
-                            if match:
-                                return int(match.group(1))
-                        elif isinstance(thread_value, int):
-                            return thread_value
+                                match = re.search(r"\b(\d+)\b", thread_value)
+                                if match:
+                                    return int(match.group(1))
+                            elif isinstance(thread_value, int):
+                                return thread_value
 
             except Exception as e:
                 self.logger.debug(f"Failed to get threads from config {config_name}: {str(e)}")
 
         # No thread setting found
         return None
+
+    def _normalize_sample_dict(self, sample_dict: Mapping[str, Any]) -> Dict[str, List[str]]:
+        """Normalize sample entries (list, tuple, or string path) into ``List[str]``."""
+        if not sample_dict:
+            raise ValueError("sample_dict cannot be empty")
+        if not isinstance(sample_dict, Mapping):
+            raise ValueError("sample_dict must be a dictionary")
+
+        normalized: Dict[str, List[str]] = {}
+        for sample, reads in sample_dict.items():
+            if isinstance(reads, list):
+                normalized[sample] = reads
+            elif isinstance(reads, tuple):
+                normalized[sample] = list(reads)
+            elif isinstance(reads, str):
+                normalized[sample] = [reads] if reads else []
+            else:
+                raise ValueError(f"Sample {sample} reads must be a list")
+        return normalized
 
     def _validate_sample_dict(self, sample_dict: Dict[str, List[str]]) -> None:
         """
@@ -325,7 +347,9 @@ class ReadTrimmer(ABC):
                 self.logger.debug(f"Absolute path: {abs_path}")
                 self.logger.debug(f"File exists check: {os.path.exists(abs_path)}")
 
-                if not self.file_manager.verify_files_exist(read_file):
+                if self.dryrun:
+                    self.logger.debug(f"DRYRUN: Skipping read file existence check for {read_file}")
+                elif not self.file_manager.verify_files_exist(read_file):
                     raise ValueError(f"Read file does not exist: {read_file}")
 
                 # Check file extension
@@ -486,13 +510,19 @@ class ReadTrimmer(ABC):
                     slurm_config=self.slurm_config,
                 )
             else:
-                self.command_executor.execute_local(
+                local_results = self.command_executor.execute_local(
                     commands=commands,
                     tool_name=tool_name,
                     outdir=output_dir,
                     max_workers=self.local_jobs,
                 )
+                if isinstance(local_results, dict):
+                    failed = [sample for sample, ok in local_results.items() if not ok]
+                    if failed:
+                        raise TrimmingError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
                 return {}
+        except TrimmingError:
+            raise
         except Exception as e:
             raise TrimmingError(f"Command execution failed: {str(e)}")
 
@@ -530,17 +560,23 @@ class ReadTrimmer(ABC):
                 self.logger.debug(f"List format detected for {sample_name}")
 
                 if self.paired:
-                    # For paired-end data, check sample format
+                    # For paired-end data, support both expanded [sample_id, group, R1, R2]
+                    # and direct [R1, R2] formats
                     if len(sample_info) >= 4:
-                        # This is the expanded format: [sample_id, group, fastq_path_R1, fastq_path_R2]
                         self.logger.debug(f"Expanded paired-end format detected for {sample_name}")
                         reads = [
                             sample_info[2],
                             sample_info[3],
                         ]  # Extract R1 and R2 paths
+                    elif len(sample_info) == 2:
+                        self.logger.debug(f"Direct paired-end format detected for {sample_name}")
+                        reads = [
+                            sample_info[0],
+                            sample_info[1],
+                        ]
                     else:
                         self.logger.warning(
-                            f"Paired mode requires 2 read files (at positions 2 and 3), but only {len(sample_info)} "
+                            f"Paired mode requires 2 read files, but {len(sample_info)} "
                             f"elements provided for {sample_name}, skipping"
                         )
                         continue
@@ -690,3 +726,6 @@ class ReadTrimmer(ABC):
             self.logger.warning(f"Invalid arguments found: {', '.join(invalid_args)}")
 
         return [arg for arg in args if (arg.split()[0] if " " in arg else arg) not in invalid_args]
+
+
+__author__ = "Naveen Duhan"

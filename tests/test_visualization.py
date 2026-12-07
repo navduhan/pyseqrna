@@ -1,3 +1,15 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Unit tests for PySeqRNA Visualization plots (Volcano, MA, PCA, Sample QC, RLE, Venn, UpSet, StringTie summary).
+
+:Created: October 19, 2021
+:Updated: September 28, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
+
 import os
 import pandas as pd
 from pyseqrna.modules.visualization import Visualization
@@ -125,3 +137,6 @@ def test_run_method(temp_outdir, sample_deg_df, sample_counts_df):
     assert os.path.exists(os.path.join(temp_outdir, "Volcano_Plots", "CondA-CondB_volcano.png"))
     assert os.path.exists(os.path.join(temp_outdir, "MA_Plots", "CondA-CondB_ma.png"))
     assert os.path.exists(os.path.join(temp_outdir, "Sample_Plots", "All_Samples_PCA_plot.png"))
+
+
+__author__ = "Naveen Duhan"

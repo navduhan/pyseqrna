@@ -32,22 +32,27 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+from __future__ import annotations
+
+from datetime import datetime
 from pathlib import Path
 import shutil
+from typing import TYPE_CHECKING, Any, Dict, Union, cast
 
 import pandas as pd
 
-from datetime import datetime
-
-from ...modules.quantification import create_quantifier, get_available_quantifiers
 from ...modules.normalization import create_normalizer, get_available_normalizers
 from ...modules.pymmg import create_pymmg_analyzer
+from ...modules.quantification import create_quantifier, get_available_quantifiers
+
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
 
 
 class QuantificationRunner:
     """Coordinate expression quantification, count normalization, and multimapped groups analyses."""
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """
         Initialize the quantification runner with a pipeline context.
 
@@ -63,10 +68,12 @@ class QuantificationRunner:
         Returns:
             True if successful, False otherwise
         """
+        ckpt = self.ctx.checkpoint_manager
+
         # Only check for completed stages if we're in resume mode (not 'all')
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("multimapped_groups"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("multimapped_groups")
-            completed_tool = stage_metadata.get("tool", "unknown") if stage_metadata else "unknown"
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("multimapped_groups"):
+            stage_metadata = ckpt.get_stage_metadata("multimapped_groups")
+            completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
 
             # Ask user if they want to re-run or skip
             user_choice = self.ctx._ask_user_rerun_stage("multimapped_groups", completed_tool)
@@ -79,7 +86,7 @@ class QuantificationRunner:
             else:  # User chose to re-run
                 self.ctx.logger.info("User chose to re-run multimapped groups analysis")
                 # Mark as incomplete to force re-run
-                self.ctx.checkpoint_manager.mark_stage_incomplete("multimapped_groups")
+                ckpt.mark_stage_incomplete("multimapped_groups")
 
         self.ctx.logger.info("Starting multimapped groups analysis")
 
@@ -103,13 +110,9 @@ class QuantificationRunner:
             self.ctx._clean_and_create_directory(mmg_dir, "multimapped_groups")
 
             # Extract BAM files from alignment results
-            bam_files = {}
-            for sample_name, file_info in self.ctx.alignment_results.items():
-                if isinstance(file_info, dict):
-                    bam_path = file_info.get("bam")
-                else:
-                    bam_path = file_info
-
+            bam_files: Dict[str, str] = {}
+            for sample_name, file_info in (self.ctx.alignment_results or {}).items():
+                bam_path = self.ctx._extract_bam_path(file_info)
                 if isinstance(bam_path, str) and bam_path.endswith(".bam"):
                     bam_files[sample_name] = bam_path
 
@@ -164,17 +167,18 @@ class QuantificationRunner:
                 # Convert NumPy types for JSON serialization
                 summary_stats = self.ctx._convert_numpy_for_json(summary_stats)
 
-                self.ctx.checkpoint_manager.mark_stage_complete(
-                    "multimapped_groups",
-                    metadata={
-                        "tool": "pymmg",
-                        "output_files": results.get("output_files", []),
-                        "output_file": str(raw_mmg_file) if raw_mmg_file else None,
-                        "summary_stats": summary_stats,
-                        "bam_files_processed": len(bam_files),
-                    },
-                    dry_run=self.ctx.dryrun,
-                )
+                if ckpt is not None:
+                    ckpt.mark_stage_complete(
+                        "multimapped_groups",
+                        metadata={
+                            "tool": "pymmg",
+                            "output_files": results.get("output_files", []),
+                            "output_file": str(raw_mmg_file) if raw_mmg_file else None,
+                            "summary_stats": summary_stats,
+                            "bam_files_processed": len(bam_files),
+                        },
+                        dry_run=self.ctx.dryrun,
+                    )
 
                 self.ctx.logger.info("Multimapped groups analysis completed successfully")
                 return True
@@ -193,12 +197,15 @@ class QuantificationRunner:
         Returns:
             True if successful, False otherwise
         """
-        # Only check for completed stages if we're in resume mode (not 'all')
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("quantification"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("quantification")
-            completed_tool = stage_metadata.get("tool", "unknown") if stage_metadata else "unknown"
+        ckpt = self.ctx.checkpoint_manager
+        quant_method_name = str(self.ctx.quant_method).lower()
 
-            if completed_tool == self.ctx.quant_method:
+        # Only check for completed stages if we're in resume mode (not 'all')
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("quantification"):
+            stage_metadata = ckpt.get_stage_metadata("quantification")
+            completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
+
+            if completed_tool.lower() == quant_method_name:
                 # Ask user if they want to re-run or skip
                 user_choice = self.ctx._ask_user_rerun_stage("quantification", completed_tool)
 
@@ -218,7 +225,7 @@ class QuantificationRunner:
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run quantification stage")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("quantification")
+                    ckpt.mark_stage_incomplete("quantification")
             else:
                 # Tool mismatch - inform user and ask
                 self.ctx.logger.warning(
@@ -231,12 +238,15 @@ class QuantificationRunner:
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if stage_metadata and "output_file" in stage_metadata:
+                        self.ctx.quantification_results = stage_metadata["output_file"]
+                        self.ctx.quantification_annotation_file = stage_metadata.get("annotation_file", self.ctx.feature_file)
                     self.ctx.logger.warning("User chose to skip despite tool mismatch. This may cause issues.")
                     return True
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run quantification stage with new tool")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("quantification")
+                    ckpt.mark_stage_incomplete("quantification")
 
         self.ctx.logger.info(f"Starting gene expression quantification with {self.ctx.quant_method}")
 
@@ -272,27 +282,28 @@ class QuantificationRunner:
 
             # Validate quantification method
             available_quantifiers = get_available_quantifiers()
-            if self.ctx.quant_method.lower() not in available_quantifiers:
+            if quant_method_name not in available_quantifiers:
                 self.ctx.logger.error(
                     f"Unsupported quantification tool: {self.ctx.quant_method}. Available: {', '.join(available_quantifiers)}"
                 )
                 return False
 
             annotation_sources = self._get_annotation_sources()
-            count_matrices = {}
-            output_files = {}
-            source_annotations = {}
-            source_modules = {}
+            count_matrices: Dict[str, pd.DataFrame] = {}
+            output_files: Dict[str, str] = {}
+            source_annotations: Dict[str, str] = {}
+            source_modules: Dict[str, Any] = {}
 
             for source_name, annotation_file in annotation_sources.items():
                 source_dir = (
                     quantification_dir if len(annotation_sources) == 1 else quantification_dir / f"{source_name}_annotation"
                 )
-                source_dir.mkdir(parents=True, exist_ok=True)
+                if not self.ctx.dryrun:
+                    source_dir.mkdir(parents=True, exist_ok=True)
                 self.ctx.logger.info("Quantifying reads with the %s annotation: %s", source_name, annotation_file)
 
-                extra_quant_kwargs = {}
-                if self.ctx.quant_method.lower() == "pyfeatcount":
+                extra_quant_kwargs: Dict[str, Any] = {}
+                if quant_method_name == "pyfeatcount":
                     if getattr(self.ctx, "quant_overlap_mode", None) is not None:
                         extra_quant_kwargs["overlap_mode"] = self.ctx.quant_overlap_mode
                     if getattr(self.ctx, "quant_stranded", None) is not None:
@@ -302,10 +313,16 @@ class QuantificationRunner:
                     if getattr(self.ctx, "quant_multimap_mode", None) is not None:
                         extra_quant_kwargs["multi_mapping_mode"] = self.ctx.quant_multimap_mode
 
+                quant_annotation_arg = (
+                    self.ctx.feature_file
+                    if (self.ctx.dryrun and not Path(annotation_file).exists())
+                    else annotation_file
+                )
+
                 quantification_module = create_quantifier(
-                    quantifier_name=self.ctx.quant_method,
-                    bam_dict=self.ctx.alignment_results,
-                    annotation_file=annotation_file,
+                    quantifier_name=quant_method_name,
+                    bam_dict=self.ctx.alignment_results or {},
+                    annotation_file=quant_annotation_arg,
                     out_dir=str(source_dir),
                     param_dir=self.ctx.param_dir,
                     paired=self.ctx._detect_paired_end_data(),
@@ -336,21 +353,21 @@ class QuantificationRunner:
                 else:
                     output_files[source_name] = str(source_output)
 
-                if hasattr(quantification_module, "command_executor") and hasattr(
-                    quantification_module.command_executor, "executed_commands"
-                ):
-                    self.ctx.dry_run_manager.record_executed_commands(quantification_module.command_executor.executed_commands)
+                cmd_exec = getattr(quantification_module, "command_executor", None)
+                executed = getattr(cmd_exec, "executed_commands", None)
+                if isinstance(executed, list):
+                    self.ctx.dry_run_manager.record_executed_commands(executed)
 
             selected_source = self.ctx.downstream_count_source
             count_matrix = count_matrices[selected_source]
             quantification_module = source_modules[selected_source]
             selected_annotation = source_annotations[selected_source]
-            output_excel = quantification_dir / "Raw_Counts.xlsx"
+            output_excel_path = quantification_dir / "Raw_Counts.xlsx"
             output_tsv = quantification_dir / "Raw_Counts.tsv"
             selected_source_output = Path(output_files[selected_source])
             if not self.ctx.dryrun:
-                if selected_source_output != output_excel and selected_source_output.exists():
-                    shutil.copy2(selected_source_output, output_excel)
+                if selected_source_output != output_excel_path and selected_source_output.exists():
+                    shutil.copy2(selected_source_output, output_excel_path)
                 if isinstance(count_matrix, pd.DataFrame) and not count_matrix.empty:
                     count_matrix.to_csv(output_tsv, sep="\t", index=False)
 
@@ -358,6 +375,7 @@ class QuantificationRunner:
             self.ctx.quantification_annotation_file = selected_annotation
 
             # Generate summary statistics
+            stats: Dict[str, Any] = {}
             if not count_matrix.empty:
                 stats = quantification_module.get_summary_stats(count_matrix)
                 self.ctx.logger.info("Quantification completed successfully:")
@@ -368,26 +386,26 @@ class QuantificationRunner:
                 self.ctx.logger.info(f"  - Genes with zero counts: {stats.get('genes_with_zero_counts', 0)}")
 
             # Enhanced metadata collection for quantification
-            output_excel = str(output_excel)
+            output_excel = str(output_excel_path)
 
             # Collect detailed file information
-            detailed_output_files = {}
+            detailed_output_files: Dict[str, Any] = {}
             total_size = 0
 
-            if Path(output_excel).exists():
-                file_size = Path(output_excel).stat().st_size
+            if output_excel_path.exists():
+                file_size = output_excel_path.stat().st_size
                 detailed_output_files[output_excel] = {
                     "size_bytes": file_size,
                     "size_mb": round(file_size / (1024 * 1024), 2),
                     "exists": True,
-                    "modified": datetime.fromtimestamp(Path(output_excel).stat().st_mtime).isoformat(),
+                    "modified": datetime.fromtimestamp(output_excel_path.stat().st_mtime).isoformat(),
                     "type": "count_matrix",
                 }
                 total_size += file_size
 
             # Enhanced metadata with comprehensive information
             metadata = {
-                "tool": self.ctx.quant_method,
+                "tool": quant_method_name,
                 "output_file": output_excel,
                 "detailed_output_files": detailed_output_files,
                 "total_output_size_mb": round(total_size / (1024 * 1024), 2),
@@ -398,10 +416,11 @@ class QuantificationRunner:
                 "source_output_files": output_files,
                 "execution_time": datetime.now().isoformat(),
                 "paired_end": self.ctx._detect_paired_end_data(),
-                "summary_stats": self.ctx._convert_numpy_for_json(stats if not count_matrix.empty else {}),
+                "summary_stats": self.ctx._convert_numpy_for_json(stats),
             }
 
-            self.ctx.checkpoint_manager.mark_stage_complete("quantification", metadata=metadata, dry_run=self.ctx.dryrun)
+            if ckpt is not None:
+                ckpt.mark_stage_complete("quantification", metadata=metadata, dry_run=self.ctx.dryrun)
 
             return True
 
@@ -409,22 +428,27 @@ class QuantificationRunner:
             self.ctx.logger.error(f"Quantification with {self.ctx.quant_method} failed: {e}")
             return False
 
-    def _get_annotation_sources(self):
+    def _get_annotation_sources(self) -> Dict[str, str]:
         """Return annotation files required by the selected count-matrix strategy."""
         source = self.ctx.quantification_annotation
-        sources = {}
+        sources: Dict[str, str] = {}
         if source in {"reference", "both"}:
             sources["reference"] = self.ctx.feature_file
         if source in {"stringtie", "both"}:
-            transcript_metadata = self.ctx.transcript_assembly_results or self.ctx.checkpoint_manager.get_stage_metadata(
-                "transcript_assembly"
+            ckpt = self.ctx.checkpoint_manager
+            transcript_metadata = self.ctx.transcript_assembly_results or (
+                ckpt.get_stage_metadata("transcript_assembly") if ckpt is not None else None
             )
             merged_gtf = (transcript_metadata or {}).get("merged_gtf")
-            if not merged_gtf or not Path(merged_gtf).is_file() or Path(merged_gtf).stat().st_size == 0:
-                raise RuntimeError(
-                    "StringTie quantification requires a non-empty merged GTF from the transcript_assembly stage"
-                )
-            sources["stringtie"] = str(merged_gtf)
+            if self.ctx.dryrun:
+                default_merged = Path(self.ctx.output_dir) / "2.Alignment" / "transcript_assembly" / "stringtie_merged.gtf"
+                sources["stringtie"] = str(merged_gtf or default_merged)
+            else:
+                if not merged_gtf or not Path(merged_gtf).is_file() or Path(merged_gtf).stat().st_size == 0:
+                    raise RuntimeError(
+                        "StringTie quantification requires a non-empty merged GTF from the transcript_assembly stage"
+                    )
+                sources["stringtie"] = str(merged_gtf)
         return sources
 
     def run_normalization(self) -> bool:
@@ -438,12 +462,15 @@ class QuantificationRunner:
             self.ctx.logger.info("Skipping count normalization (not requested)")
             return True
 
-        # Only check for completed stages if we're in resume mode (not 'all')
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("normalization"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("normalization")
-            completed_method = stage_metadata.get("method", "unknown") if stage_metadata else "unknown"
+        ckpt = self.ctx.checkpoint_manager
+        norm_method_name = str(self.ctx.normalization_method).lower()
 
-            if completed_method == self.ctx.normalization_method:
+        # Only check for completed stages if we're in resume mode (not 'all')
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("normalization"):
+            stage_metadata = ckpt.get_stage_metadata("normalization")
+            completed_method = str(stage_metadata.get("method", "unknown")) if stage_metadata else "unknown"
+
+            if completed_method.lower() == norm_method_name:
                 # Ask user if they want to re-run or skip
                 user_choice = self.ctx._ask_user_rerun_stage("normalization", completed_method)
 
@@ -455,7 +482,7 @@ class QuantificationRunner:
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run normalization stage")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("normalization")
+                    ckpt.mark_stage_incomplete("normalization")
             else:
                 # Method mismatch - inform user and ask
                 self.ctx.logger.warning(
@@ -473,20 +500,25 @@ class QuantificationRunner:
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run normalization stage with new method")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("normalization")
+                    ckpt.mark_stage_incomplete("normalization")
 
         self.ctx.logger.info(f"Starting count normalization with {self.ctx.normalization_method}")
 
+        count_matrix_file: Path
+        count_matrix_input: Union[str, pd.DataFrame]
+
         # Check if quantification results are available
         if self.ctx.quantification_results is None:
-            quantification_metadata = self.ctx.checkpoint_manager.get_stage_metadata("quantification")
+            quantification_metadata = ckpt.get_stage_metadata("quantification") if ckpt is not None else None
             if quantification_metadata:
-                count_matrix_file = (
-                    Path(quantification_metadata["output_file"]) if "output_file" in quantification_metadata else None
+                candidate_file = (
+                    Path(str(quantification_metadata["output_file"])) if "output_file" in quantification_metadata else None
                 )
                 self.ctx.quantification_annotation_file = quantification_metadata.get("annotation_file", self.ctx.feature_file)
 
-                if count_matrix_file and count_matrix_file.exists():
+                if candidate_file and (self.ctx.dryrun or candidate_file.exists()):
+                    count_matrix_file = candidate_file
+                    count_matrix_input = str(count_matrix_file)
                     self.ctx.logger.info(f"Found count matrix file from checkpoint: {count_matrix_file}")
                 else:
                     self.ctx.logger.error("Quantification results not found in checkpoint or file missing")
@@ -494,18 +526,13 @@ class QuantificationRunner:
             else:
                 self.ctx.logger.error("Quantification results not available. Run quantification first.")
                 return False
-        else:
-            # Use current quantification results
+        elif isinstance(self.ctx.quantification_results, pd.DataFrame):
             quantification_dir = Path(self.ctx.output_dir) / "3.Quantification"
             count_matrix_file = quantification_dir / "Raw_Counts.xlsx"
-            count_matrix_input = (
-                self.ctx.quantification_results
-                if isinstance(self.ctx.quantification_results, pd.DataFrame)
-                else str(count_matrix_file)
-            )
+            count_matrix_input = self.ctx.quantification_results
 
             # If we have a DataFrame but no saved file, save the DataFrame first
-            if isinstance(self.ctx.quantification_results, pd.DataFrame) and not count_matrix_file.exists():
+            if not count_matrix_file.exists():
                 self.ctx.logger.info("Saving quantification DataFrame to Excel file for normalization")
                 if not self.ctx.dryrun:
                     count_matrix_file.parent.mkdir(parents=True, exist_ok=True)
@@ -513,7 +540,9 @@ class QuantificationRunner:
                     self.ctx.logger.info(f"Saved count matrix to: {count_matrix_file}")
                 else:
                     self.ctx.logger.info(f"DRYRUN: Would save count matrix to: {count_matrix_file}")
-
+        else:
+            count_matrix_file = Path(str(self.ctx.quantification_results))
+            count_matrix_input = str(count_matrix_file)
             if not self.ctx.dryrun and not count_matrix_file.exists():
                 self.ctx.logger.error(f"Count matrix file not found: {count_matrix_file}")
                 return False
@@ -525,7 +554,7 @@ class QuantificationRunner:
 
             # Validate normalization method
             available_normalizers = get_available_normalizers()
-            if self.ctx.normalization_method not in available_normalizers:
+            if norm_method_name not in available_normalizers:
                 self.ctx.logger.error(
                     f"Unknown normalization method: {self.ctx.normalization_method}. Available: {', '.join(available_normalizers)}"
                 )
@@ -533,10 +562,8 @@ class QuantificationRunner:
 
             # Create the normalizer
             normalizer = create_normalizer(
-                normalizer_name=self.ctx.normalization_method,
-                count_matrix_file=(
-                    count_matrix_input if self.ctx.quantification_results is not None else str(count_matrix_file)
-                ),
+                normalizer_name=norm_method_name,
+                count_matrix_file=cast(Any, count_matrix_input),
                 annotation_file=self.ctx.quantification_annotation_file,
                 out_dir=str(normalization_dir),
                 param_dir=self.ctx.param_dir,
@@ -591,7 +618,7 @@ class QuantificationRunner:
 
             # Enhanced metadata with comprehensive information
             normalization_metadata = {
-                "method": self.ctx.normalization_method,
+                "method": norm_method_name,
                 "input_file": str(count_matrix_file),
                 "output_file": str(output_file_path),
                 "detailed_output_files": detailed_output_files,
@@ -608,8 +635,8 @@ class QuantificationRunner:
             }
 
             # Mark normalization as complete
-            if not self.ctx.dryrun:
-                self.ctx.checkpoint_manager.mark_stage_complete("normalization", normalization_metadata)
+            if not self.ctx.dryrun and ckpt is not None:
+                ckpt.mark_stage_complete("normalization", normalization_metadata)
                 self.ctx.logger.info("Normalization stage marked as complete")
 
             self.ctx.logger.info(f"Count normalization completed successfully using {self.ctx.normalization_method}")

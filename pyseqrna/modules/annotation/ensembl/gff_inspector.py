@@ -148,7 +148,7 @@ def parse_gff_gene_features(gff_path: str | Path) -> pd.DataFrame:
     gene_records: Dict[str, Dict[str, Any]] = {}
     tx_to_gene: Dict[str, str] = {}
     gene_transcripts: Dict[str, Set[str]] = defaultdict(set)
-    gene_exon_intervals: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
+    gene_exon_intervals: Dict[str, Dict[str, List[Tuple[int, int]]]] = defaultdict(lambda: defaultdict(list))
     gene_exon_count: Dict[str, int] = defaultdict(int)
     gene_canonical_tx: Dict[str, str] = {}
 
@@ -265,8 +265,9 @@ def parse_gff_gene_features(gff_path: str | Path) -> pd.DataFrame:
                         }
                     else:
                         rec = gene_records[gid]
-                        rec["Start"] = min(rec["Start"], start_i)
-                        rec["End"] = max(rec["End"], end_i)
+                        if rec["Chromosome"] == seqid:
+                            rec["Start"] = min(rec["Start"], start_i)
+                            rec["End"] = max(rec["End"], end_i)
                         if rec["Biotype"] in {"gene", "ncRNA_gene"} and attrs.get("biotype"):
                             rec["Biotype"] = attrs["biotype"]
 
@@ -288,7 +289,7 @@ def parse_gff_gene_features(gff_path: str | Path) -> pd.DataFrame:
                     )
 
                 if gid:
-                    gene_exon_intervals[gid].append((start_i, end_i))
+                    gene_exon_intervals[gid][seqid].append((start_i, end_i))
                     gene_exon_count[gid] += 1
                     if gid not in gene_records:
                         gene_records[gid] = {
@@ -304,13 +305,14 @@ def parse_gff_gene_features(gff_path: str | Path) -> pd.DataFrame:
                         }
                     else:
                         rec = gene_records[gid]
-                        rec["Start"] = min(rec["Start"], start_i)
-                        rec["End"] = max(rec["End"], end_i)
+                        if rec["Chromosome"] == seqid:
+                            rec["Start"] = min(rec["Start"], start_i)
+                            rec["End"] = max(rec["End"], end_i)
 
     rows = []
     for gid, rec in gene_records.items():
         span = max(1, int(rec["End"]) - int(rec["Start"]) + 1)
-        exon_len = _merge_intervals_length(gene_exon_intervals.get(gid, []))
+        exon_len = sum(_merge_intervals_length(ivs) for ivs in gene_exon_intervals.get(gid, {}).values())
         if exon_len <= 0:
             exon_len = span
         isoforms = len(gene_transcripts.get(gid, ())) or 1

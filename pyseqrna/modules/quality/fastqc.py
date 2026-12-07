@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
 import os
 import shutil
 import subprocess
-from typing import List
+from typing import Any, List
 from pathlib import Path
 
 from .base import QualityControl, QualityControlError
@@ -51,13 +51,13 @@ class FastQCQualityControl(QualityControl):
     comprehensive logging.
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         """Initialize FastQC with tool-specific attributes."""
         self.name = "fastqc"
 
         super().__init__(**kwargs)
 
-    def _init_specific(self, **kwargs):
+    def _init_specific(self, **kwargs: Any) -> None:
         """
         Initialize FastQC-specific attributes.
 
@@ -92,7 +92,7 @@ class FastQCQualityControl(QualityControl):
 
         self.logger.debug("FastQC quality control initialization complete")
 
-    def _resolve_config_threads(self):
+    def _resolve_config_threads(self) -> None:
         """Pre-resolve thread counts in config to avoid repeated ResourceManager calls."""
         fastqc_config = self.fastqc_config.get("fastqc", {})
 
@@ -289,3 +289,6 @@ class FastQCQualityControl(QualityControl):
             output_dir.mkdir(parents=True, exist_ok=True)
 
         return str(output_dir)
+
+
+__author__ = "Naveen Duhan"

@@ -39,9 +39,10 @@ Classes / Functions / Exceptions:
 from __future__ import annotations
 
 import logging
+import re
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from xml.etree import ElementTree
 
 import pandas as pd
@@ -68,6 +69,40 @@ RICH_DE_METADATA_COLUMNS = (
     "Entrez_ID",
     "UniProt_SwissProt",
 )
+
+
+def _is_scalar_na(val: Any) -> bool:
+    """Return True when a scalar value is None, NaN, or pandas NA."""
+    if val is None or val is pd.NA:
+        return True
+    if isinstance(val, float):
+        return val != val
+    if isinstance(val, (list, tuple, set, dict, pd.Series, pd.DataFrame)):
+        return False
+    try:
+        res = pd.isna(val)
+        return bool(res) if isinstance(res, (bool, int)) else False
+    except Exception:
+        return False
+
+
+def _sanitize_excel_sheet_name(raw_name: str, used_names: Set[str]) -> str:
+    """Sanitize and deduplicate an Excel worksheet name to at most 31 valid characters."""
+    cleaned = re.sub(r"[:\\/?*\[\]\r\n]", "_", str(raw_name)).strip().strip("'")
+    if not cleaned:
+        cleaned = "Sheet"
+    candidate = cleaned[:31]
+    if candidate not in used_names:
+        used_names.add(candidate)
+        return candidate
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        cand = f"{cleaned[: 31 - len(suffix)]}{suffix}"
+        if cand not in used_names:
+            used_names.add(cand)
+            return cand
+        idx += 1
 
 
 class GeneDescriptionService:
@@ -264,13 +299,15 @@ class GeneDescriptionService:
 
         for _, row in descriptions.iterrows():
             gene_raw = str(row["Gene"]).strip()
+            raw_name = row.get("Name")
+            raw_desc = row.get("Description")
             entry: Dict[str, Any] = {
-                "name": "" if pd.isna(row.get("Name")) else str(row.get("Name", "")).strip(),
-                "description": "" if pd.isna(row.get("Description")) else str(row.get("Description", "")).strip(),
+                "name": "" if _is_scalar_na(raw_name) else str(raw_name).strip(),
+                "description": "" if _is_scalar_na(raw_desc) else str(raw_desc).strip(),
             }
             for col in extra_cols:
                 val = row[col]
-                entry[col] = "" if pd.isna(val) else val
+                entry[col] = "" if _is_scalar_na(val) else val
 
             mapping[gene_raw] = entry
             norm = normalize_gene_id(gene_raw, strip_version=False)
@@ -284,16 +321,21 @@ class GeneDescriptionService:
     def get_exon_lengths(self) -> Dict[str, float]:
         """Return ``gene_id -> Exon_Length_bp`` dictionary when GFF features were loaded."""
         df = self.fetch_gene_descriptions()
-        if "Exon_Length_bp" not in df.columns:
+        if "Exon_Length_bp" not in df.columns or "Gene" not in df.columns:
             return {}
         out: Dict[str, float] = {}
-        for _, r in df[["Gene", "Exon_Length_bp"]].iterrows():
+        for raw_gene, raw_len in zip(df["Gene"], df["Exon_Length_bp"]):
+            if _is_scalar_na(raw_len):
+                continue
             try:
-                val = float(r["Exon_Length_bp"])
+                val = float(raw_len)
                 if val > 0:
-                    g = normalize_gene_id(r["Gene"], strip_version=False)
-                    out[g] = val
-                    out.setdefault(normalize_gene_id(r["Gene"], strip_version=True), val)
+                    g = normalize_gene_id(raw_gene, strip_version=False)
+                    if g:
+                        out[g] = val
+                    g_unver = normalize_gene_id(raw_gene, strip_version=True)
+                    if g_unver:
+                        out.setdefault(g_unver, val)
             except (TypeError, ValueError):
                 continue
         return out
@@ -432,13 +474,14 @@ class GeneAnnotator:
             self.logger.info(f"Processing Excel file: {safe_excel_file}")
             self.gene_service.fetch_gene_descriptions()
 
+            used_sheets: Set[str] = set()
             with pd.ExcelWriter(output_file) as writer:
                 for combination in combinations:
                     try:
                         df = pd.read_excel(excel_file, sheet_name=combination)
                         annotated_df = self.add_descriptions_to_dataframe(df, gene_column=gene_column)
-                        safe_combination = str(combination).replace("\n", "").replace("\r", "")
-                        annotated_df.to_excel(writer, sheet_name=safe_combination, index=False)
+                        safe_sheet = _sanitize_excel_sheet_name(str(combination), used_sheets)
+                        annotated_df.to_excel(writer, sheet_name=safe_sheet, index=False)
                     except Exception as e:
                         safe_error = str(e).replace("\n", "").replace("\r", "")
                         safe_combination = str(combination).replace("\n", "").replace("\r", "")
@@ -465,9 +508,9 @@ class GeneAnnotator:
             result_df = df.copy()
 
             gene_names = []
-            for _, row in result_df.iterrows():
-                if pd.notna(row["Genes"]) and str(row["Genes"]).strip():
-                    genes = str(row["Genes"]).split(",")
+            for raw_genes_val in result_df["Genes"]:
+                if not _is_scalar_na(raw_genes_val) and str(raw_genes_val).strip():
+                    genes = str(raw_genes_val).split(",")
                     names = []
                     for gene in genes:
                         gene_clean = gene.strip()

@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA Pipeline Package
 
@@ -18,3 +21,5 @@ Classes:
 from .pipeline import Pipeline
 
 __all__ = ["Pipeline"]
+
+__author__ = "Naveen Duhan"

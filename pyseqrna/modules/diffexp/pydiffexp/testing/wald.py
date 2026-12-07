@@ -127,7 +127,8 @@ class WaldTester(BaseHypothesisTester):
         lfc, se = extract_contrast_lfc_and_se(fit, contrast)
         # If paired with QL dispersion, scale SE by sqrt(ql_s2_post) when available
         if dispersion.ql_s2_post is not None:
-            ql_scale = np.sqrt(np.where(np.isfinite(dispersion.ql_s2_post), dispersion.ql_s2_post, 1.0))
+            ql_s2_arr = dispersion.ql_s2_post
+            ql_scale = np.sqrt(np.where(np.isfinite(ql_s2_arr), np.maximum(ql_s2_arr, 1e-8), 1.0))
             se = se * ql_scale
 
         n_genes = dataset.n_genes
@@ -152,7 +153,8 @@ class WaldTester(BaseHypothesisTester):
             cb = fit.beta @ c_mat  # (M, q)
             ccovc = np.einsum("ik,mij,jl->mkl", c_mat, fit.covariance, c_mat)
             if dispersion.ql_s2_post is not None:
-                s2_scale = np.where(np.isfinite(dispersion.ql_s2_post), dispersion.ql_s2_post, 1.0)
+                ql_s2_arr = dispersion.ql_s2_post
+                s2_scale = np.where(np.isfinite(ql_s2_arr), np.maximum(ql_s2_arr, 1e-8), 1.0)
                 ccovc = ccovc * s2_scale[:, None, None]
             valid = np.all(np.isfinite(cb), axis=1) & np.all(np.isfinite(ccovc), axis=(1, 2))
             if np.any(valid):

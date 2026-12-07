@@ -48,6 +48,8 @@ try:
 
     HAS_PLOTTING = True
 except ImportError:
+    plt = None  # type: ignore[assignment]
+    sns = None  # type: ignore[assignment]
     HAS_PLOTTING = False
 
 OKABE_ITO_PALETTE: Dict[str, str] = {
@@ -60,7 +62,7 @@ OKABE_ITO_PALETTE: Dict[str, str] = {
     "text": "#222222",
 }
 
-PUBLICATION_RC_STYLE: Dict[str, Any] = {
+PUBLICATION_RC_STYLE: Dict[Any, Any] = {
     "font.family": "sans-serif",
     "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
     "font.size": 9,
@@ -90,6 +92,7 @@ def _save_overview_figure(
     palette: Dict[str, str],
 ) -> None:
     """Render and export the 2x2 multi-panel ``alignment_stats_overview`` PNG and PDF figures."""
+    assert plt is not None and sns is not None
     fig_width = min(max(11.0, len(df) * 0.55), 18.0)
     fig = plt.figure(figsize=(fig_width, 9.0))
     grid = fig.add_gridspec(2, 2, hspace=0.38, wspace=0.24)
@@ -98,7 +101,8 @@ def _save_overview_figure(
     # Panel A: Overall alignment rate with cohort median
     ax = axes[0]
     bars = ax.bar(x, df["Alignment_Rate"], color=palette["aligned"], edgecolor="white", linewidth=0.8)
-    median_rate = float(df["Alignment_Rate"].median())
+    median_val: Any = df["Alignment_Rate"].median()
+    median_rate = float(median_val) if bool(pd.notna(median_val)) else 0.0
     ax.axhline(median_rate, color=palette["accent"], linestyle="--", linewidth=1.2, label=f"Median {median_rate:.1f}%")
     ax.set_title("Alignment rate by sample")
     ax.set_ylabel("Aligned reads (%)")
@@ -195,10 +199,12 @@ def _save_alignment_rate_figure(
     palette: Dict[str, str],
 ) -> None:
     """Render and export the standalone ``alignment_rate_by_sample`` bar plot in PNG and PDF formats."""
+    assert plt is not None and sns is not None
     rate_fig_width = min(max(8.0, len(df) * 0.38), 14.0)
     fig, ax = plt.subplots(figsize=(rate_fig_width, 5.2))
     bars = ax.bar(x, df["Alignment_Rate"], color=palette["aligned"], edgecolor="white", linewidth=0.8)
-    median_rate = float(df["Alignment_Rate"].median())
+    median_val: Any = df["Alignment_Rate"].median()
+    median_rate = float(median_val) if bool(pd.notna(median_val)) else 0.0
     ax.axhline(median_rate, color=palette["accent"], linestyle="--", linewidth=1.2, label=f"Median {median_rate:.1f}%")
     ax.set_title("Alignment rate by sample", fontsize=13, fontweight="bold", pad=14)
     ax.set_ylabel("Aligned reads (%)")
@@ -235,6 +241,7 @@ def _save_mapping_composition_figure(
     palette: Dict[str, str],
 ) -> None:
     """Render and export the standalone horizontal stacked ``mapping_composition`` plot in PNG and PDF formats."""
+    assert plt is not None and sns is not None
     comp_height = min(max(5.0, len(df) * 0.30), 10.0)
     fig, ax = plt.subplots(figsize=(9.0, comp_height))
     y = list(range(len(df)))
@@ -273,6 +280,7 @@ def _save_read_count_retention_figure(
     palette: Dict[str, str],
 ) -> None:
     """Render and export the standalone horizontal ``read_count_retention`` plot in PNG and PDF formats."""
+    assert plt is not None and sns is not None
     count_height = min(max(5.5, len(df) * 0.34), 11.0)
     fig, ax = plt.subplots(figsize=(9.5, count_height))
     bar_height = 0.24
@@ -311,6 +319,7 @@ def _save_alignment_rate_matrix_figure(
     heatmap_data: pd.DataFrame,
 ) -> None:
     """Render and export the standalone ``alignment_rate_matrix`` heatmap in PNG and PDF formats."""
+    assert plt is not None and sns is not None
     matrix_fig_width = min(max(8.5, len(df) * 0.42), 16.0)
     matrix_fig_height = 3.4 if len(df) <= 24 else 3.8
     fig, ax = plt.subplots(figsize=(matrix_fig_width, matrix_fig_height))
@@ -358,6 +367,7 @@ def render_alignment_visualizations(
         if logger is not None:
             logger.warning("Matplotlib/seaborn not available, skipping visualizations")
         return False
+    assert plt is not None and sns is not None
 
     if df.empty:
         if logger is not None:
@@ -370,12 +380,18 @@ def render_alignment_visualizations(
 
         sample_labels = df["Sample_ID"].astype(str).tolist()
         x = list(range(len(df)))
-        unique_pct = df["Unique_Rate"].clip(lower=0, upper=100)
-        multi_pct = df["Multi_Rate"].clip(lower=0, upper=100)
-        unmapped_pct = (100 - df["Alignment_Rate"]).clip(lower=0, upper=100)
-        counts_millions = df[["Total_Reads", "Trimmed_Reads", "Aligned_Reads"]].fillna(0) / 1_000_000
-        heatmap_data = df[["Sample_ID", "Alignment_Rate", "Unique_Rate", "Multi_Rate"]].set_index("Sample_ID").T
-        heatmap_data.index = ["Aligned", "Unique", "Multi"]
+        unique_pct: pd.Series = pd.Series(df["Unique_Rate"], dtype=float).clip(lower=0.0, upper=100.0)
+        multi_pct: pd.Series = pd.Series(df["Multi_Rate"], dtype=float).clip(lower=0.0, upper=100.0)
+        unmapped_pct: pd.Series = pd.Series(100.0 - (unique_pct + multi_pct), dtype=float).clip(
+            lower=0.0, upper=100.0
+        )
+        counts_millions: pd.DataFrame = (
+            pd.DataFrame(df[["Total_Reads", "Trimmed_Reads", "Aligned_Reads"]]).fillna(0) / 1_000_000.0
+        )
+        heatmap_data: pd.DataFrame = (
+            pd.DataFrame(df[["Sample_ID", "Alignment_Rate", "Unique_Rate", "Multi_Rate"]]).set_index("Sample_ID").T
+        )
+        heatmap_data.index = pd.Index(["Aligned", "Unique", "Multi"])
 
         with plt.rc_context(PUBLICATION_RC_STYLE):
             sns.set_theme(style="ticks", context="paper")

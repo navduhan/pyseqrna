@@ -47,6 +47,7 @@ Classes / Functions / Exceptions:
 """
 
 import os
+import re
 import logging
 import pandas as pd
 import numpy as np
@@ -129,8 +130,8 @@ class BaseDiffExp(ABC):
             self.logger = logger
 
         # Initialize data storage
-        self.count_data = None
-        self.sample_data = None
+        self.count_data: Optional[pd.DataFrame] = None
+        self.sample_data: Optional[pd.DataFrame] = None
 
         # Store parameters needed during early data loading/alignment.
         self.gene_column = gene_column
@@ -201,8 +202,8 @@ class BaseDiffExp(ABC):
             self.out_dir.mkdir(parents=True, exist_ok=True)
 
         # Initialize results containers
-        self.results = {}
-        self.filtered_results = {}
+        self.results: Dict[str, pd.DataFrame] = {}
+        self.filtered_results: Dict[str, Any] = {}
 
         # Validate loaded data
         self._validate_loaded_data()
@@ -217,6 +218,12 @@ class BaseDiffExp(ABC):
         if isinstance(self.count_matrix_file, pd.DataFrame):
             self.logger.info("Using provided count matrix DataFrame")
             self.count_data = self.count_matrix_file.copy()
+            if self.gene_column not in self.count_data.columns and (
+                self.count_data.index.name is not None
+                or not isinstance(self.count_data.index, pd.RangeIndex)
+            ):
+                self.count_data = self.count_data.reset_index()
+                self.count_data.columns = [self.gene_column] + list(self.count_data.columns[1:])
         else:
             self.logger.info(f"Loading count matrix from: {self.count_matrix_file}")
             self.count_data = self._load_file_as_dataframe(self.count_matrix_file, "count matrix")
@@ -308,8 +315,8 @@ class BaseDiffExp(ABC):
             sample_identifier_column = "Sample"
 
         if sample_identifier_column is not None:
-            sample_ids = self.sample_data[sample_identifier_column].astype(str)
-            duplicated = sample_ids[sample_ids.duplicated()].unique().tolist()
+            sample_ids = pd.Series(self.sample_data[sample_identifier_column], dtype="object").astype(str)
+            duplicated = pd.unique(sample_ids[sample_ids.duplicated()]).tolist()
             if duplicated:
                 raise DifferentialExpressionError(f"Duplicate sample identifiers found in sample metadata: {duplicated}")
 
@@ -324,17 +331,19 @@ class BaseDiffExp(ABC):
                     len(count_sample_columns),
                     len(sample_ids),
                 )
-                self.count_data = self.count_data[[self.gene_column] + sample_ids.tolist()].copy()
+                self.count_data = pd.DataFrame(
+                    self.count_data.loc[:, [self.gene_column] + sample_ids.tolist()]
+                ).copy()
 
             self.sample_data = self.sample_data.copy()
             self.sample_data[sample_identifier_column] = sample_ids
             self.sample_data = self.sample_data.set_index(sample_identifier_column, drop=False)
-            self.sample_data = self.sample_data.loc[sample_ids.tolist()].copy()
+            self.sample_data = pd.DataFrame(self.sample_data.loc[sample_ids.tolist()]).copy()
             return
 
         if len(self.sample_data) == len(count_sample_columns):
             self.sample_data = self.sample_data.copy()
-            self.sample_data.index = count_sample_columns
+            self.sample_data.index = pd.Index(count_sample_columns)
 
     @staticmethod
     def parse_comparison_groups(
@@ -393,7 +402,7 @@ class BaseDiffExp(ABC):
             raise DifferentialExpressionError(
                 f"Samples for comparison '{c1}-{c2}' ({ordered_samples}) were not found in count matrix columns."
             )
-        return count_df_indexed[selected_cols].copy(), sub_tf
+        return pd.DataFrame(count_df_indexed.loc[:, selected_cols]).copy(), pd.DataFrame(sub_tf)
 
     def _validate_inputs(self) -> None:
         """Validate input files and parameters."""
@@ -422,7 +431,12 @@ class BaseDiffExp(ABC):
         if self.log2fc_threshold < 0:
             raise DifferentialExpressionError("Log2 fold change threshold must be non-negative")
 
-    def _record_internal_operation(self, operation_type: str, details: str, comparison: str = None) -> None:
+    def _record_internal_operation(
+        self,
+        operation_type: str,
+        details: str,
+        comparison: Optional[str] = None,
+    ) -> None:
         """
         Record internal operations for execution reporting.
 
@@ -455,7 +469,9 @@ class BaseDiffExp(ABC):
         Returns:
             DataFrame containing the count matrix
         """
-        return self.count_data.copy()
+        if self.count_data is None:
+            raise DifferentialExpressionError("Count matrix data has not been loaded")
+        return pd.DataFrame(self.count_data.copy())
 
     def load_sample_info(self) -> pd.DataFrame:
         """
@@ -464,7 +480,9 @@ class BaseDiffExp(ABC):
         Returns:
             DataFrame containing sample information
         """
-        return self.sample_data.copy()
+        if self.sample_data is None:
+            raise DifferentialExpressionError("Sample metadata has not been loaded")
+        return pd.DataFrame(self.sample_data.copy())
 
     def _build_dryrun_results(self, count_df: pd.DataFrame) -> Dict[str, pd.DataFrame]:
         """
@@ -598,13 +616,22 @@ class BaseDiffExp(ABC):
                 self.logger.info(f"Created placeholder Excel file: {output_file}")
                 return str(output_file)
 
-            # Save DataFrames with data
+            # Save DataFrames with data (sanitize sheet names to Excel <=31-char / valid-char rules)
+            used_sheet_names: set[str] = set()
             with pd.ExcelWriter(output_file, engine="openpyxl") as writer:
                 sheets_added = 0
                 for sheet_name, df in data_dict.items():
                     if not df.empty:
-                        df.to_excel(writer, sheet_name=sheet_name, index=False)
-                        self.logger.info(f"Added {sheet_name} sheet to {output_file}")
+                        clean_base = re.sub(r"[:\\/?*\[\]]", "_", str(sheet_name)).strip() or "Sheet"
+                        candidate_sheet = clean_base[:31]
+                        suffix_idx = 1
+                        while candidate_sheet in used_sheet_names:
+                            tag = f"_{suffix_idx}"
+                            candidate_sheet = f"{clean_base[: 31 - len(tag)]}{tag}"
+                            suffix_idx += 1
+                        used_sheet_names.add(candidate_sheet)
+                        df.to_excel(writer, sheet_name=candidate_sheet, index=False)
+                        self.logger.info(f"Added {candidate_sheet} sheet to {output_file}")
                         sheets_added += 1
 
                 if sheets_added == 0:
@@ -626,7 +653,7 @@ class BaseDiffExp(ABC):
         self,
         combined_results: pd.DataFrame,
         individual_results: Dict[str, pd.DataFrame],
-    ) -> Tuple[List[str], int, Dict[str, pd.DataFrame]]:
+    ) -> Tuple[List[str], int, Dict[str, Any]]:
         """
         Create filtered DEG files with the specified naming convention.
 
@@ -642,12 +669,13 @@ class BaseDiffExp(ABC):
 
             # Check if we have annotation metadata columns in combined_results
             has_annotations = any(col in combined_results.columns for col in RICH_DE_METADATA_COLUMNS)
+            has_reps = bool(getattr(self, "has_replicates", True))
 
             # Initialize DEGFilter with current settings
             deg_filter = DEGFilter(
                 fdr_threshold=self.fdr_threshold,
                 fold_threshold=2**self.log2fc_threshold,  # Convert log2 to fold
-                has_replicates=True,  # Assuming we have replicates
+                has_replicates=has_reps,
                 extra_columns=has_annotations,  # Set to True if we have Name, Description columns
                 logger=self.logger,
             )
@@ -685,7 +713,7 @@ class BaseDiffExp(ABC):
             # Calculate total DEGs from filtered results
             total_degs = 0
             if "summary" in filtered_results:
-                total_degs = filtered_results["summary"]["Total_DEGs"].sum()
+                total_degs = int(filtered_results["summary"]["Total_DEGs"].sum())
 
             return output_files, total_degs, filtered_results
 
@@ -693,7 +721,7 @@ class BaseDiffExp(ABC):
             self.logger.error(f"Failed to create filtered DEG files: {str(e)}")
             raise DifferentialExpressionError(f"Failed to create filtered DEG files: {str(e)}")
 
-    def create_gene_files_for_annotation(self, filtered_results: Dict[str, pd.DataFrame]) -> List[str]:
+    def create_gene_files_for_annotation(self, filtered_results: Dict[str, Any]) -> List[str]:
         """
         Create individual gene files for each comparison for annotation purposes.
 
@@ -729,10 +757,21 @@ class BaseDiffExp(ABC):
                         # Extract gene names and clean them
                         if self.gene_column in comparison_df.columns:
 
-                            def _clean_genes(df: pd.DataFrame) -> pd.Series:
-                                if df is None or df.empty or self.gene_column not in df.columns:
+                            def _clean_genes(df: Optional[pd.DataFrame]) -> pd.Series:
+                                """Normalize DEG identifiers by stripping GFF prefixes and uppercasing."""
+                                if (
+                                    df is None
+                                    or not isinstance(df, pd.DataFrame)
+                                    or df.empty
+                                    or self.gene_column not in df.columns
+                                ):
                                     return pd.Series(dtype=str)
-                                return df[self.gene_column].astype(str).str.replace("gene:", "", regex=False).str.upper()
+                                gene_s = pd.Series(df[self.gene_column], dtype="object").astype(str)
+                                return (
+                                    gene_s.str.replace("gene:", "", regex=False)
+                                    .str.replace("gene-", "", regex=False)
+                                    .str.upper()
+                                )
 
                             # Use the DEGFilter's already separated groups so
                             # suffixed result columns (for example logFC(A-B))
@@ -777,7 +816,9 @@ class BaseDiffExp(ABC):
 
     @abstractmethod
     def analyze_differential_expression(
-        self, count_df: pd.DataFrame = None, sample_df: pd.DataFrame = None
+        self,
+        count_df: Optional[pd.DataFrame] = None,
+        sample_df: Optional[pd.DataFrame] = None,
     ) -> Dict[str, pd.DataFrame]:
         """
         Perform differential expression analysis.
@@ -815,6 +856,7 @@ class BaseDiffExp(ABC):
             self.logger.info(f"Starting {self.tool_name} differential expression analysis")
 
             # Create log file for differential expression
+            log_file: Optional[Path] = None
             if not self.dryrun:
                 log_file = self.out_dir / f"{self.tool_name}_differential_expression.log"
                 self._create_diffexp_log(log_file)
@@ -822,64 +864,59 @@ class BaseDiffExp(ABC):
             # Get data (already loaded in constructor)
             count_df = self.count_data
             sample_df = self.sample_data
+            if count_df is None or sample_df is None:
+                raise DifferentialExpressionError("Count matrix or sample metadata failed to load")
 
             # Perform differential expression analysis, or simulate it for dry-run.
+            analysis_results: Any
             if self.dryrun:
                 analysis_results = self._build_dryrun_results(count_df)
             else:
                 analysis_results = self.analyze_differential_expression(count_df=count_df, sample_df=sample_df)
             self._record_internal_operation("analysis", "Differential expression analysis complete")
 
-            # Handle different result formats
-            if isinstance(analysis_results, pd.DataFrame):
-                # Single combined DataFrame (like DESeq2)
-                combined_results = analysis_results
-                individual_results = {}
-
-                # Extract individual comparison results for sheets
+            def _extract_individual_sheets(wide_df: pd.DataFrame) -> Dict[str, pd.DataFrame]:
+                """Slice comparison-specific DataFrames from a wide multi-comparison table."""
+                sheets: Dict[str, pd.DataFrame] = {}
+                annotation_cols = [c for c in RICH_DE_METADATA_COLUMNS if c in wide_df.columns]
                 for comparison in self.comparisons:
-                    comparison_cols = [col for col in combined_results.columns if f"({comparison})" in col]
+                    suffix = f"({comparison})"
+                    comparison_cols = [col for col in wide_df.columns if str(col).endswith(suffix)]
                     if comparison_cols:
-                        # Create individual comparison DataFrame
-                        comparison_df = combined_results[[self.gene_column] + comparison_cols].copy()
-                        # Rename columns to remove comparison suffix
-                        new_cols = [self.gene_column] + [col.replace(f"({comparison})", "") for col in comparison_cols]
+                        selected_cols = [self.gene_column] + annotation_cols + comparison_cols
+                        comparison_df = pd.DataFrame(wide_df.loc[:, selected_cols]).copy()
+                        new_cols = (
+                            [self.gene_column]
+                            + annotation_cols
+                            + [str(col)[: -len(suffix)] for col in comparison_cols]
+                        )
                         comparison_df.columns = new_cols
-                        individual_results[comparison] = comparison_df
+                        sheets[comparison] = comparison_df
+                return sheets
 
-                self.results = {"combined_results": combined_results}
+            # Handle different result formats
+            combined_results: Optional[pd.DataFrame] = None
+            if isinstance(analysis_results, pd.DataFrame):
+                comb_df: pd.DataFrame = analysis_results
+                combined_results = comb_df
+                individual_results = _extract_individual_sheets(comb_df)
+                self.results = {"combined_results": comb_df}
                 self.results.update(individual_results)
 
             elif isinstance(analysis_results, dict):
-                # Dictionary format (like edgeR)
-                if "combined_results" in analysis_results:
-                    combined_results = analysis_results["combined_results"]
-                    individual_results = {}
-
-                    # Extract individual comparison results for sheets
-                    for comparison in self.comparisons:
-                        comparison_cols = [col for col in combined_results.columns if f"({comparison})" in col]
-                        if comparison_cols:
-                            annotation_cols = [c for c in RICH_DE_METADATA_COLUMNS if c in combined_results.columns]
-
-                            # Include gene column, annotation columns, and comparison columns
-                            selected_cols = [self.gene_column] + annotation_cols + comparison_cols
-                            comparison_df = combined_results[selected_cols].copy()
-
-                            # Rename comparison columns (remove the comparison suffix)
-                            new_cols = (
-                                [self.gene_column]
-                                + annotation_cols
-                                + [col.replace(f"({comparison})", "") for col in comparison_cols]
-                            )
-                            comparison_df.columns = new_cols
-                            individual_results[comparison] = comparison_df
-
-                    self.results = {"combined_results": combined_results}
+                if "combined_results" in analysis_results and isinstance(
+                    analysis_results["combined_results"], pd.DataFrame
+                ):
+                    comb_df = analysis_results["combined_results"]
+                    combined_results = comb_df
+                    individual_results = _extract_individual_sheets(comb_df)
+                    self.results = {"combined_results": comb_df}
                     self.results.update(individual_results)
                 else:
                     # Traditional dict format
-                    self.results = analysis_results
+                    self.results = {
+                        str(k): v for k, v in analysis_results.items() if isinstance(v, pd.DataFrame)
+                    }
                     combined_results = None
                     individual_results = {}
             else:
@@ -962,7 +999,7 @@ class BaseDiffExp(ABC):
             }
 
             # Update log file with completion status
-            if not self.dryrun:
+            if not self.dryrun and log_file is not None:
                 self._update_diffexp_log(log_file, summary_stats)
 
             self.logger.info(f"{self.tool_name} differential expression analysis completed successfully")
@@ -1055,3 +1092,6 @@ class BaseDiffExp(ABC):
         except Exception as e:
             self.logger.warning(f"Failed to add gene names: {str(e)}")
             return results_df
+
+
+__author__ = "Naveen Duhan"

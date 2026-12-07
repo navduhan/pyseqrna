@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -32,6 +32,10 @@ try:
     logging.getLogger("matplotlib").setLevel(logging.WARNING)
     logging.getLogger("fontTools").setLevel(logging.WARNING)
 except ImportError:
+    FigureCanvasAgg = None  # type: ignore[assignment,misc]
+    Figure = None  # type: ignore[assignment,misc]
+    plt = None  # type: ignore[assignment]
+    sns = None  # type: ignore[assignment]
     HAS_PLOTTING = False
 
 
@@ -45,6 +49,7 @@ def create_mmg_visualizations(
         if logger is not None:
             logger.warning("Matplotlib/seaborn not available, skipping PyMMG visualizations")
         return []
+    assert plt is not None and sns is not None and Figure is not None and FigureCanvasAgg is not None
     if results_df.empty:
         return []
 
@@ -52,26 +57,35 @@ def create_mmg_visualizations(
     if not sample_cols:
         return []
 
+    plot_df = results_df.copy()
+    numeric_samples = pd.DataFrame(plot_df[sample_cols]).apply(pd.to_numeric, errors="coerce").fillna(0.0)
+    plot_df[sample_cols] = numeric_samples
+    if "Total_Counts" not in plot_df.columns:
+        plot_df["Total_Counts"] = numeric_samples.sum(axis=1)
+    if "Samples_Detected" not in plot_df.columns:
+        plot_df["Samples_Detected"] = (numeric_samples > 0).sum(axis=1)
+
+    top_df = plot_df.nlargest(min(30, len(plot_df)), "Total_Counts").copy()
+    if top_df.empty:
+        return []
+
     plots_dir = out_dir / "plots"
     plots_dir.mkdir(parents=True, exist_ok=True)
 
-    plot_df = results_df.copy()
-    if "Total_Counts" not in plot_df.columns:
-        plot_df["Total_Counts"] = plot_df[sample_cols].sum(axis=1)
-    if "Samples_Detected" not in plot_df.columns:
-        plot_df["Samples_Detected"] = (plot_df[sample_cols] > 0).sum(axis=1)
-
-    top_df = plot_df.nlargest(min(30, len(plot_df)), "Total_Counts").copy()
-    heatmap_data = np.log1p(top_df[sample_cols].astype(float))
-    heatmap_data.index = top_df["MMG"]
-    sample_totals = plot_df[sample_cols].sum().sort_values(ascending=False)
+    top_numeric = pd.DataFrame(top_df[sample_cols]).apply(pd.to_numeric, errors="coerce").fillna(0.0).clip(lower=0.0)
+    heatmap_data = pd.DataFrame(
+        np.log1p(top_numeric.to_numpy(dtype=float)),
+        index=pd.Index(top_df["MMG"].astype(str), name="MMG"),
+        columns=sample_cols,
+    )
+    sample_totals = numeric_samples.sum(axis=0).sort_values(ascending=False)
 
     palette = {
         "counts": "#0072B2",
         "samples": "#009E73",
         "sample_total": "#E69F00",
     }
-    style_context = {
+    style_context: Dict[Any, Any] = {
         "font.family": "sans-serif",
         "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
         "font.size": 9,
@@ -123,7 +137,7 @@ def create_mmg_visualizations(
         ax = axes[2]
         detected_counts = plot_df["Samples_Detected"].value_counts().sort_index()
         detected_x = list(range(len(detected_counts)))
-        ax.bar(detected_x, detected_counts.values, color=palette["samples"])
+        ax.bar(detected_x, detected_counts.to_numpy(dtype=float), color=palette["samples"])
         ax.set_title("Sample recurrence")
         ax.set_xlabel("Samples with count > 0")
         ax.set_ylabel("Number of MMGs")
@@ -133,7 +147,7 @@ def create_mmg_visualizations(
 
         ax = axes[3]
         sample_x = list(range(len(sample_totals)))
-        ax.bar(sample_x, sample_totals.values, color=palette["sample_total"])
+        ax.bar(sample_x, sample_totals.to_numpy(dtype=float), color=palette["sample_total"])
         ax.set_title("MMG burden by sample")
         ax.set_xlabel("Sample")
         ax.set_ylabel("Grouped reads")

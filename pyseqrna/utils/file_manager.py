@@ -75,16 +75,16 @@ class FileManager:
     - File existence validation
     """
 
-    def __init__(self, logger: logging.Logger):
+    def __init__(self, logger: Optional[logging.Logger] = None):
         """
-        Initialize the FileManager with a logger instance.
+        Initialize the FileManager with an optional logger instance.
 
         Parameters
         ----------
-        logger : logging.Logger
+        logger : Optional[logging.Logger]
             Logger instance for recording operations and errors
         """
-        self.logger = logger
+        self.logger = logger or logging.getLogger(__name__)
 
     def extract_filename(self, file_path: Union[str, Path]) -> str:
         """
@@ -526,3 +526,6 @@ class FileManager:
 
         self.logger.info(f"Found {len(matches)} file(s) matching '{pattern}' in '{directory}'")
         return matches
+
+
+__author__ = "Naveen Duhan"

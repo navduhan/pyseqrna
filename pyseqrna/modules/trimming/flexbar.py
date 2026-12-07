@@ -37,7 +37,7 @@ Dependencies:
 
 import shutil
 import subprocess
-from typing import List, Union, Tuple
+from typing import Any, List, Tuple, Union
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
@@ -53,7 +53,7 @@ class FlexbarTrimmer(ReadTrimmer):
     comprehensive logging.
     """
 
-    def _init_specific(self, **kwargs):
+    def _init_specific(self, **kwargs: Any) -> None:
         """
         Initialize Flexbar-specific attributes.
 
@@ -157,9 +157,6 @@ class FlexbarTrimmer(ReadTrimmer):
 
         self.logger.debug(f"Using output directory: {output_dir}")
 
-        # Prepare output file paths
-        output_files = self.prepare_output_file(sample_name)
-
         # Build Flexbar arguments from config
         flexbar_args = []
 
@@ -191,6 +188,10 @@ class FlexbarTrimmer(ReadTrimmer):
             flexbar_args.extend(["--threads", str(self.cpu_threads)])
             self.logger.debug(f"Adding threads parameter: --threads {self.cpu_threads}")
 
+        # Ensure gzipped output when prepare_output_file expects .fastq.gz
+        if not any(arg in {"-z", "--zip-output"} for arg in flexbar_args):
+            flexbar_args.extend(["-z", "GZ"])
+
         # Build final command
         command_parts = [self.executable_path]
 
@@ -204,17 +205,11 @@ class FlexbarTrimmer(ReadTrimmer):
                 raise TrimmingError(f"No read file provided for {sample_name}")
             command_parts.extend(["-r", reads[0]])
 
-        # Add output file path with correct naming for consistency
-        output_files = self.prepare_output_file(sample_name)
-        if self.paired:
-            # For paired-end, use the first file as the base name
-            output_file = output_files[0]
-        else:
-            output_file = output_files
-
-        # Flexbar automatically appends .fastq.gz, so remove it from our filename
-        output_file = str(output_file).replace(".fastq.gz", "")
-        command_parts.extend(["-t", output_file])
+        # Flexbar appends _1.fastq.gz / _2.fastq.gz to --target in paired-end mode
+        # and .fastq.gz in single-end mode (when -z GZ is active).
+        self.prepare_output_file(sample_name)
+        target_prefix = str(output_dir / sample_name) if self.paired else str(output_dir / f"{sample_name}_trimmed")
+        command_parts.extend(["-t", target_prefix])
 
         # Add other Flexbar arguments
         command_parts.extend(flexbar_args)
@@ -262,18 +257,18 @@ class FlexbarTrimmer(ReadTrimmer):
 
         return False
 
-    def prepare_output_file(self, sample_name: str) -> str:
+    def prepare_output_file(self, sample_name: str) -> Union[str, Tuple[str, str]]:
         """
-        Override base method to return the actual Flexbar output file path.
+        Override base method to return the actual Flexbar output file path(s).
 
-        For consistency with Trim Galore, Flexbar should create output files in the
-        flexbar_results subdirectory with sample-specific names.
+        Flexbar writes ``<target>_1.fastq.gz`` and ``<target>_2.fastq.gz`` in paired-end
+        mode and ``<target>.fastq.gz`` in single-end mode when ``-z GZ`` is enabled.
 
         Args:
             sample_name: Name of the sample
 
         Returns:
-            Path to the Flexbar output file for the sample
+            Path (single-end) or ``(R1, R2)`` tuple (paired-end) to the Flexbar output file(s).
         """
         # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
@@ -283,15 +278,13 @@ class FlexbarTrimmer(ReadTrimmer):
         if not self.dryrun:
             output_dir.mkdir(parents=True, exist_ok=True)
 
-        # For consistency with Trim Galore, use sample-specific naming
-        # For single-end: {sample_name}_trimmed.fastq.gz
-        # For paired-end: {sample_name}_R1_trimmed.fastq.gz and {sample_name}_R2_trimmed.fastq.gz
         if self.paired:
-            # For paired-end, we need to handle both R1 and R2
-            r1_file = output_dir / f"{sample_name}_R1_trimmed.fastq.gz"
-            r2_file = output_dir / f"{sample_name}_R2_trimmed.fastq.gz"
+            r1_file = output_dir / f"{sample_name}_1.fastq.gz"
+            r2_file = output_dir / f"{sample_name}_2.fastq.gz"
             return (str(r1_file), str(r2_file))
         else:
-            # For single-end
             output_file = output_dir / f"{sample_name}_trimmed.fastq.gz"
             return str(output_file)
+
+
+__author__ = "Naveen Duhan"

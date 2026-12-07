@@ -250,7 +250,11 @@ class XrefGeneSetEnricher:
             if not Path(gmt_file).exists():
                 raise XrefEnrichmentError(f"GMT file not found: {gmt_file}")
             gmt_df, bg = read_gmt_file(gmt_file, default_ontology=cat.upper())
-            self.df = gmt_df if self.has_ontology else gmt_df[["ID", "Term", "Gene", "Gene_length"]].copy()
+            self.df = (
+                gmt_df.copy()
+                if self.has_ontology
+                else pd.DataFrame(gmt_df.loc[:, ["ID", "Term", "Gene", "Gene_length"]]).copy()
+            )
             self.background_count = bg
             self.provenance = {"source": "gmt_file", "path": str(gmt_file), "category": cat}
         else:
@@ -279,7 +283,16 @@ class XrefGeneSetEnricher:
                     if nm:
                         self.symbol_map[str(r["Gene"]).strip()] = nm
 
-            all_g = {g for genes in self.df.get("Gene", []) for g in genes} if not self.df.empty else set()
+            all_g = (
+                {
+                    g
+                    for genes in self.df["Gene"]
+                    if isinstance(genes, (list, tuple, set, frozenset))
+                    for g in genes
+                }
+                if (not self.df.empty and "Gene" in self.df.columns)
+                else set()
+            )
             self.background_count = len(all_g)
             self.provenance = {
                 "category": cat,
@@ -426,8 +439,10 @@ class XrefGeneSetEnricher:
             except Exception as exc:
                 self.logger.warning(f"{self.title_label} plotting failed for {sample}: {exc}")
 
-        if not self.dryrun:
-            out_csv = os.path.join(outdir, f"{prefix}.csv")
+        out_csv = os.path.join(outdir, f"{prefix}.csv")
+        if self.dryrun:
+            self.dry_run_manager.simulate_file_operation("create", out_csv)
+        else:
             ora_res.df.to_csv(out_csv, index=False)
             ora_res.output_files.append(out_csv)
 
@@ -466,9 +481,11 @@ class XrefGeneSetEnricher:
 
         gsea_res.df = self._decorate_results(gsea_res.df)
         stem = prefix or f"pyseqrna_{self.category.capitalize()}"
-        if not self.dryrun:
+        out_csv = os.path.join(outdir, f"{stem}_GSEA.csv")
+        if self.dryrun:
+            self.dry_run_manager.simulate_file_operation("create", out_csv)
+        else:
             os.makedirs(outdir, exist_ok=True)
-            out_csv = os.path.join(outdir, f"{stem}_GSEA.csv")
             gsea_res.df.to_csv(out_csv, index=False)
             gsea_res.output_files.append(out_csv)
             if plot:

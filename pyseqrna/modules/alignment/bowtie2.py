@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
 """
 
 import os
-from typing import Dict, List, Optional, Union, Any
+from typing import Any, Dict, Mapping, Optional, Union
 from .base import BaseAligner, AlignmentError
 from ...utils.command_builder import config_option_args, join_command
 
@@ -53,14 +53,14 @@ class Bowtie2Aligner(BaseAligner):
         genome: str,
         out_dir: str,
         param_dir: Optional[str] = None,
-        logger=None,
+        logger: Optional[Any] = None,
         dryrun: bool = False,
         cpu_threads: Optional[int] = None,
         slurm: bool = False,
         dep: str = "",
-        dry_run_manager=None,
+        dry_run_manager: Optional[Any] = None,
         slurm_config: Optional[Dict[str, str]] = None,
-    ):
+    ) -> None:
         """
         Initialize Bowtie2 aligner.
 
@@ -99,8 +99,10 @@ class Bowtie2Aligner(BaseAligner):
             bool: True if index exists and is valid, False otherwise
         """
         try:
-            # Check for Bowtie2 index files
-            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self.genome))
+            # Check for Bowtie2 index files (using decompressed genome copy name)
+            genome_base = self.file_manager.extract_name_without_extension(
+                os.path.basename(self._genome_index_path())
+            )
             index_files = [
                 self.index_dir / f"{genome_base}.1.bt2",
                 self.index_dir / f"{genome_base}.2.bt2",
@@ -168,10 +170,12 @@ class Bowtie2Aligner(BaseAligner):
                 return ",".join(job_ids.values())
             return None
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"Bowtie2 index building failed: {str(e)}")
 
-    def run_alignment(self, target: Optional[Dict[str, List[str]]] = None, paired: bool = False) -> Dict[str, Any]:
+    def run_alignment(self, target: Optional[Mapping[str, Any]] = None, paired: bool = False) -> Dict[str, Any]:
         """
         Run Bowtie2 alignment on RNA-seq reads.
 
@@ -204,10 +208,13 @@ class Bowtie2Aligner(BaseAligner):
             commands = {}
             results = {}
 
+            genome_base = self.file_manager.extract_name_without_extension(
+                os.path.basename(self._genome_index_path())
+            )
+            index_prefix = str(self.index_dir / genome_base)
+
             for sample_id, file_paths in target.items():
-                # Build Bowtie2 alignment command
-                genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self.genome))
-                index_prefix = str(self.index_dir / genome_base)
+                reads = self._extract_sample_reads(sample_id, file_paths, paired)
                 # Put output files directly in tool results directory
                 output_bam = str(self.results_dir / f"{sample_id}_aligned.bam")
 
@@ -216,10 +223,10 @@ class Bowtie2Aligner(BaseAligner):
                 cmd_parts.extend(["-p", str(self.cpu_threads)])
 
                 # Handle input files
-                if paired and len(file_paths) >= 2:
-                    cmd_parts.extend(["-1", file_paths[0], "-2", file_paths[1]])
+                if paired:
+                    cmd_parts.extend(["-1", reads[0], "-2", reads[1]])
                 else:
-                    cmd_parts.extend(["-U", file_paths[0]])
+                    cmd_parts.extend(["-U", reads[0]])
 
                 # Add extra options from the [alignment] section
                 cmd_parts.extend(extra_args)
@@ -250,12 +257,18 @@ class Bowtie2Aligner(BaseAligner):
             job_ids = self.execute_command(commands, str(self.alignment_dir), "bowtie2_alignment")
 
             # Add job IDs to results if using SLURM
-            if job_ids:
+            if self.slurm and job_ids:
                 for sample_id, job_id in job_ids.items():
-                    results[sample_id]["job_id"] = job_id
+                    if sample_id in results:
+                        results[sample_id]["job_id"] = job_id
 
             self.logger.info("Bowtie2 alignment completed successfully")
             return results
 
+        except AlignmentError:
+            raise
         except Exception as e:
             raise AlignmentError(f"Bowtie2 alignment failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

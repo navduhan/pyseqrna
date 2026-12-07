@@ -33,15 +33,18 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import pandas as pd
+from typing import Any, Optional
+
 import numpy as np
+import pandas as pd
 from .base import BaseNormalizer, NormalizationError
 
 
 class FPKMNormalizer(BaseNormalizer):
     """FPKM normalizer implementation."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize FPKMNormalizer."""
         super().__init__(*args, **kwargs)
         self.logger.info("FPKM normalizer initialized")
 
@@ -49,8 +52,8 @@ class FPKMNormalizer(BaseNormalizer):
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """Perform FPKM normalization."""
         try:
@@ -59,48 +62,37 @@ class FPKMNormalizer(BaseNormalizer):
             # Record this operation for the execution report
             self._record_internal_operation("normalization_started", "Starting FPKM normalization")
 
-            # Use pre-loaded data if available, otherwise load
-            if count_df is None:
-                df = self.load_count_matrix()
-            else:
-                df = count_df
-            if gene_lengths is None:
-                gene_lengths = self._extract_gene_lengths()
-
-            count_df = df.set_index(self.gene_column)
-            matched_genes = pd.Index.intersection(count_df.index, gene_lengths.index)
-
-            if len(matched_genes) == 0:
-                raise NormalizationError("No matching genes found between count matrix and annotation file")
+            _, count_df_indexed, _ = self._prepare_counts_matrix(count_df, check_zero_library=True)
+            matched_genes, matched_counts_df, counts, lengths = self._align_counts_and_lengths(
+                count_df_indexed,
+                gene_lengths,
+            )
 
             # Record calculation start
             self._record_internal_operation(
                 "calculation_started",
-                f"Calculating FPKM for {len(matched_genes)} genes across {len(count_df.columns)} samples (fragment-based normalization)",
+                f"Calculating FPKM for {len(matched_genes)} genes across {len(matched_counts_df.columns)} samples (fragment-based normalization)",
             )
 
-            counts = np.asarray(count_df.loc[matched_genes], dtype=float)
-            lengths = np.asarray(gene_lengths.loc[matched_genes]["Length"], dtype=float)
-
             # FPKM: fragments = total_reads / 2 for paired-end
-            total_fragments = counts.sum(axis=0) / 2
+            total_fragments = counts.sum(axis=0) / 2.0
             fpkm = 1e9 * counts / (total_fragments[np.newaxis, :] * lengths[:, np.newaxis])
 
-            fpkm_df = pd.DataFrame(data=fpkm, index=matched_genes, columns=count_df.columns)
-            fpkm_df.insert(0, self.gene_column, matched_genes.values)
+            fpkm_df = pd.DataFrame(data=fpkm, index=matched_genes, columns=matched_counts_df.columns)
+            fpkm_df.insert(0, self.gene_column, matched_genes.to_numpy())
 
             self.normalized_data = fpkm
 
             # Record calculation completion
-            mean_fpkm_per_sample = fpkm.mean(axis=0).mean()
+            mean_fpkm_per_sample = float(fpkm.mean(axis=0).mean())
             self._record_internal_operation(
                 "calculation_completed",
                 f"FPKM calculation completed. Mean FPKM per sample: {mean_fpkm_per_sample:.2f}",
             )
 
             if plot:
-                sample_names = count_df.columns.tolist()
-                fig, ax = self.create_boxplot(counts, fpkm, sample_names, save_plot=True)
+                sample_names = [str(col) for col in matched_counts_df.columns]
+                fig, _ax = self.create_boxplot(counts, fpkm, sample_names, save_plot=True)
                 if fig is not None:
                     self._record_internal_operation("plot_created", "FPKM comparison boxplot created and saved")
 
@@ -111,7 +103,7 @@ class FPKMNormalizer(BaseNormalizer):
             # Record overall completion
             self._record_internal_operation(
                 "normalization_completed",
-                f"FPKM normalization completed: {len(matched_genes)} genes, {len(count_df.columns)} samples, mean FPKM: {mean_fpkm_per_sample:.2f}",
+                f"FPKM normalization completed: {len(matched_genes)} genes, {len(matched_counts_df.columns)} samples, mean FPKM: {mean_fpkm_per_sample:.2f}",
             )
 
             self.logger.info(f"FPKM normalization completed: {len(matched_genes)} genes")
@@ -119,3 +111,6 @@ class FPKMNormalizer(BaseNormalizer):
 
         except Exception as e:
             raise NormalizationError(f"FPKM normalization failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

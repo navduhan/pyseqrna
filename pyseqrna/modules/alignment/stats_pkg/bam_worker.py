@@ -42,20 +42,24 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .models import AlignmentStatsError, SampleStats
 
+pysam: Any = None
 try:
-    import pysam
+    import pysam as _pysam  # type: ignore[import-not-found]
 
+    pysam = _pysam
     HAS_PYSAM = True
 except ImportError:
     HAS_PYSAM = False
 
+pyfastx: Any = None
 try:
-    import pyfastx
+    import pyfastx as _pyfastx  # type: ignore[import-not-found]
 
+    pyfastx = _pyfastx
     HAS_PYFASTX = True
 except ImportError:
     HAS_PYFASTX = False
@@ -169,8 +173,13 @@ def _ensure_sorted_indexed_bam(bam_file: str) -> str:
         target_bam = sorted_bam
 
     bai_path = Path(target_bam + ".bai")
+    alt_bai_path = Path(target_bam).with_suffix(".bai")
     bam_path = Path(target_bam)
-    if not bai_path.exists() or bai_path.stat().st_mtime < bam_path.stat().st_mtime:
+    has_current_index = (
+        (bai_path.exists() and bai_path.stat().st_mtime >= bam_path.stat().st_mtime)
+        or (alt_bai_path.exists() and alt_bai_path.stat().st_mtime >= bam_path.stat().st_mtime)
+    )
+    if not has_current_index:
         pysam.index(target_bam)
 
     return target_bam
@@ -239,7 +248,7 @@ def _analyze_bam_file_standalone(bam_file: str, sample_id: str, paired: bool = F
 def extract_sample_fastq_lists(
     sample_id: str,
     sample_info: List[str],
-    trimmed_dict: Optional[Dict[str, Union[str, List[str]]]],
+    trimmed_dict: Optional[Mapping[str, Any]],
     paired: bool = False,
 ) -> Tuple[List[str], List[str]]:
     """
@@ -257,6 +266,10 @@ def extract_sample_fastq_lists(
     raw_files: List[str] = []
     if len(sample_info) >= 3:
         raw_files = [sample_info[2], sample_info[3]] if (paired and len(sample_info) >= 4) else [sample_info[2]]
+    elif paired and len(sample_info) == 2:
+        raw_files = [sample_info[0], sample_info[1]]
+    elif not paired and len(sample_info) == 1:
+        raw_files = [sample_info[0]]
 
     trimmed_files: List[str] = []
     raw_trimmed = trimmed_dict.get(sample_id) if trimmed_dict else None
@@ -334,7 +347,7 @@ def _calculate_bam_sample_stats_worker(
 
 def execute_bam_worker_pool(
     samples_needing_bam: List[str],
-    sample_dict: Dict[str, List[str]],
+    sample_dict: Mapping[str, List[str]],
     bam_workers: int,
     paired: bool,
     get_bam_fn: Callable[[str], Optional[str]],

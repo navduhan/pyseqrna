@@ -34,11 +34,16 @@ import json
 from pathlib import Path
 import platform
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
 from ...__version__ import __version__
+
+if TYPE_CHECKING:
+    from ...utils import CheckpointManager, CommandExecutor, LogManager, ResourceManager
+    from ...utils.dry_run_manager import DryRunManager
+    from ..pipeline import _RawLoggerAdapter
 
 
 _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
@@ -137,6 +142,42 @@ class SlurmHelpersMixin:
     Mixin providing SLURM job scheduling, parallel resource sizing, and run-record serialization.
     """
 
+    logger: Union[LogManager, _RawLoggerAdapter]
+    resource_manager: ResourceManager
+    command_executor: CommandExecutor
+    checkpoint_manager: Optional[CheckpointManager]
+    dry_run_manager: DryRunManager
+    input_file: str
+    samples_path: str
+    reference_genome: str
+    feature_file: str
+    output_dir: str
+    threads: int
+    memory: int
+    local_jobs: int
+    slurm: bool
+    slurm_partition: Optional[str]
+    slurm_account: Optional[str]
+    slurm_time: Optional[str]
+    slurm_email: Optional[str]
+    slurm_qos: Optional[str]
+    slurm_array_max_parallel: int
+    slurm_cpus_per_task: int
+    slurm_memory_per_task: int
+    slurm_wait_timeout_hours: float
+    resume: str
+    resume_policy: str
+    dryrun: bool
+    quality_tool: str
+    trimming_tool: str
+    alignment_tool: str
+    transcript_assembler: str
+    quant_method: str
+    normalization_method: str
+    diffexp_tool: str
+    enable_multimapped_groups: bool
+    enable_transcript_assembly: bool
+
     def _setup_slurm_config(self) -> None:
         """Generate ``slurm.ini`` in the output directory and validate the SLURM environment."""
         try:
@@ -144,12 +185,12 @@ class SlurmHelpersMixin:
             memory_mb = self.threads * 8000
 
             slurm_config_path = self.resource_manager.write_slurm_ini(
-                partition=self.slurm_partition,
+                partition=self.slurm_partition if self.slurm_partition else "NA",
                 cpus=self.threads,
                 memory=memory_mb,
                 ntasks=1,
                 account=self.slurm_account if self.slurm_account else "",
-                time=self.slurm_time,
+                time=self.slurm_time if self.slurm_time else "24:00:00",
                 email=self.slurm_email if self.slurm_email else "",
                 qos=self.slurm_qos if self.slurm_qos else "",
                 output_dir=self.output_dir,
@@ -314,15 +355,22 @@ class SlurmHelpersMixin:
     def _convert_numpy_for_json(self, obj: Any) -> Any:
         """Recursively convert NumPy and ``Path`` values into JSON-serializable Python primitives."""
         if isinstance(obj, dict):
-            return {key: self._convert_numpy_for_json(value) for key, value in obj.items()}
+            return {
+                (str(key) if not isinstance(key, (str, int, float, bool)) and key is not None else key): self._convert_numpy_for_json(value)
+                for key, value in obj.items()
+            }
         if isinstance(obj, (list, tuple)):
             return [self._convert_numpy_for_json(item) for item in obj]
+        if isinstance(obj, set):
+            return [self._convert_numpy_for_json(item) for item in sorted(obj, key=str)]
+        if isinstance(obj, np.bool_):
+            return bool(obj)
         if isinstance(obj, np.integer):
             return int(obj)
         if isinstance(obj, np.floating):
             return float(obj)
         if isinstance(obj, np.ndarray):
-            return obj.tolist()
+            return [self._convert_numpy_for_json(item) for item in obj.tolist()]
         if isinstance(obj, Path):
             return str(obj)
         return obj
@@ -417,6 +465,7 @@ class SlurmHelpersMixin:
         """Collect user-facing pipeline configuration attributes for comprehensive reports."""
         config = {key: getattr(self, key, None) for key in _REPORT_CONFIG_KEYS}
         config["run_multimapped_groups"] = self.enable_multimapped_groups
+        config["run_transcript_assembly"] = getattr(self, "enable_transcript_assembly", False)
         return config
 
 

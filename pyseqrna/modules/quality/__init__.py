@@ -27,7 +27,7 @@ Functions:
 :Version: 1.0.0
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Mapping, Optional
 from .base import QualityControl
 from .fastqc import FastQCQualityControl
 
@@ -57,7 +57,7 @@ def get_default_quality_tool() -> str:
 
 def create_quality_control(
     tool_name: str,
-    sample_dict: Dict[str, List[str]],
+    sample_dict: Mapping[str, Any],
     out_dir: str,
     param_dir: Optional[str] = None,
     paired: bool = False,
@@ -66,9 +66,9 @@ def create_quality_control(
     job_id: Optional[str] = None,
     cpu_threads: Optional[int] = None,
     logger: Optional[Any] = None,
-    dry_run_manager=None,
+    dry_run_manager: Optional[Any] = None,
     slurm_config: Optional[Dict[str, str]] = None,
-    **kwargs,
+    **kwargs: Any,
 ) -> QualityControl:
     """
     Factory function to create quality control instances.
@@ -125,3 +125,5 @@ __all__ = [
     "get_default_quality_tool",
     "AVAILABLE_QUALITY_TOOLS",
 ]
+
+__author__ = "Naveen Duhan"

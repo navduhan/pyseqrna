@@ -16,4 +16,5 @@ analysis lives in ``pyseqrna.modules.coexpression``.
 from .base import ClusteringError
 from .native import ClusteringAnalyzer
 
+__author__ = "Naveen Duhan"
 __all__ = ["ClusteringAnalyzer", "ClusteringError"]

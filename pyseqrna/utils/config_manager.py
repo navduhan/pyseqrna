@@ -78,7 +78,23 @@ class ConfigManager:
             "fdr_threshold": {"type": "float", "range": [0, 1], "default": 0.05},
             "fold_change": {"type": "float", "default": 2.0},
             "no_replicates": {"type": "bool", "default": False},
-            "normalization": {"type": "str", "choices": ["RPKM", "TPM", "CPM"]},
+            "normalization": {
+                "type": "str",
+                "choices": [
+                    "RPKM",
+                    "TPM",
+                    "CPM",
+                    "FPKM",
+                    "TMM",
+                    "MEDIAN_RATIO",
+                    "rpkm",
+                    "tpm",
+                    "cpm",
+                    "fpkm",
+                    "tmm",
+                    "median_ratio",
+                ],
+            },
             "sample_comparisons": {"type": "str", "default": "all"},
         },
         "Quality_Control": {
@@ -120,11 +136,11 @@ class ConfigManager:
             "kegg_analysis": {"type": "bool", "default": False},
         },
         "Tools": {
-            "trimmer": {"type": "str", "choices": ["trim_galore", "trimmomatic"]},
-            "aligner": {"type": "str", "choices": ["STAR", "hisat2", "bowtie2"]},
+            "trimmer": {"type": "str", "choices": ["trim_galore", "trimmomatic", "flexbar"]},
+            "aligner": {"type": "str", "choices": ["STAR", "star", "hisat2", "bowtie2", "bwa", "minimap2"]},
             "quantifier": {
                 "type": "str",
-                "choices": ["pyfeatcount", "PyFeatCount", "featureCounts", "htseq-count"],
+                "choices": ["pyfeatcount", "PyFeatCount", "featureCounts", "featurecounts", "htseq", "htseq-count"],
             },
             "de_tool": {
                 "type": "str",

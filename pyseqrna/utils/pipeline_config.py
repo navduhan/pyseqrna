@@ -109,7 +109,7 @@ class QuantificationConfig:
     mmg_collapse_contained_groups: bool = True
     mmg_stranded: str = "no"
     mmg_export_fasta: bool = True
-    normalize_counts: bool = False
+    normalize_counts: bool = True
     normalization_method: str = "rpkm"
     skip_normalization_plots: bool = False
 

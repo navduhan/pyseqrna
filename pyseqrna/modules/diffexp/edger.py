@@ -32,8 +32,10 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
+import importlib
+from typing import Any, Dict, List, Optional
+
 import pandas as pd
-from typing import Dict, Any, List
 
 from .base import BaseDiffExp, DifferentialExpressionError
 
@@ -72,6 +74,7 @@ class EdgeRDiffExp(BaseDiffExp):
             *args,
             **kwargs,
         )
+        self.tool_name = "edger"
         self.bcv = bcv
         self.has_replicates = has_replicates
         self.logger.info("edgeR differential expression analyzer initialized")
@@ -82,17 +85,16 @@ class EdgeRDiffExp(BaseDiffExp):
     def _check_r_dependencies(self) -> None:
         """Check if R and required packages are available."""
         try:
-            # Try to import rpy2
-            import rpy2.robjects as robjects
-            from rpy2.robjects.packages import importr
+            importlib.import_module("rpy2.robjects")
+            r_packages = importlib.import_module("rpy2.robjects.packages")
 
             # Record dependency check
             self._record_internal_operation("dependency_check", "Checking R, edgeR and limma dependencies")
 
             # Try to import edgeR and limma
             try:
-                importr("edgeR")
-                importr("limma")
+                r_packages.importr("edgeR")
+                r_packages.importr("limma")
                 self.logger.info("edgeR and limma R packages found and loaded successfully")
                 self._record_internal_operation("dependency_found", "edgeR and limma R packages are available")
             except Exception:
@@ -112,12 +114,19 @@ class EdgeRDiffExp(BaseDiffExp):
         Run edgeR analysis using the exact working original approach.
         """
         try:
-            import rpy2.robjects as robjects
-            from rpy2.robjects.packages import importr
-            from rpy2.robjects import pandas2ri, numpy2ri, default_converter
-            from rpy2.robjects.conversion import localconverter
-            from rpy2.rinterface_lib.callbacks import logger as rpy2_logger
             import logging
+
+            robjects = importlib.import_module("rpy2.robjects")
+            r_packages = importlib.import_module("rpy2.robjects.packages")
+            r_conv = importlib.import_module("rpy2.robjects.conversion")
+            r_callbacks = importlib.import_module("rpy2.rinterface_lib.callbacks")
+
+            pandas2ri = robjects.pandas2ri
+            numpy2ri = robjects.numpy2ri
+            default_converter = robjects.default_converter
+            localconverter = r_conv.localconverter
+            rpy2_logger = r_callbacks.logger
+            importr = r_packages.importr
 
             # Define to_dataframe function like in original
             to_dataframe = robjects.r("function(x) data.frame(x)")
@@ -141,8 +150,7 @@ class EdgeRDiffExp(BaseDiffExp):
                 comparison,
             )
 
-            # Use exact variable names from working original code
-            count_df[[self.gene_column]].values
+            # Index count matrix by gene column
             countDF = count_df.set_index(self.gene_column)
             targetFile = sample_df.copy()
 
@@ -227,7 +235,9 @@ class EdgeRDiffExp(BaseDiffExp):
             raise DifferentialExpressionError(f"edgeR analysis failed for {comparison}: {str(e)}")
 
     def analyze_differential_expression(
-        self, count_df: pd.DataFrame = None, sample_df: pd.DataFrame = None
+        self,
+        count_df: Optional[pd.DataFrame] = None,
+        sample_df: Optional[pd.DataFrame] = None,
     ) -> Dict[str, pd.DataFrame]:
         """
         Implement the exact original edgeR approach that works.
@@ -245,10 +255,12 @@ class EdgeRDiffExp(BaseDiffExp):
                 count_df = self.count_data
             if sample_df is None:
                 sample_df = self.sample_data
+            if count_df is None or sample_df is None:
+                raise DifferentialExpressionError("Count matrix and sample metadata are required")
 
-            # Initialize results DataFrame with gene names exactly like original
-            gene_id = count_df[[self.gene_column]].values
-            edger_results = pd.DataFrame(gene_id, columns=[self.gene_column])
+            # Initialize results DataFrame with gene names
+            gene_ids = count_df[self.gene_column].to_numpy()
+            edger_results = pd.DataFrame({self.gene_column: gene_ids})
             successful_comparisons: List[str] = []
             failed_comparisons: List[str] = []
 
@@ -276,6 +288,9 @@ class EdgeRDiffExp(BaseDiffExp):
 
             if not successful_comparisons:
                 raise DifferentialExpressionError("edgeR failed for all comparisons: " + ", ".join(failed_comparisons))
+
+            if self.add_gene_names and self.gene_annotator is not None:
+                edger_results = self.add_gene_annotations(edger_results)
 
             # Return single DataFrame like DESeq2 in the expected format
             return {"combined_results": edger_results}
@@ -323,3 +338,6 @@ class EdgeRDiffExp(BaseDiffExp):
                 }
 
         return summary
+
+
+__author__ = "Naveen Duhan"

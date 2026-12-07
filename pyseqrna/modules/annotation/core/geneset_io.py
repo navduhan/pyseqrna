@@ -54,9 +54,9 @@ from .result_models import normalize_gene_id
 
 
 def _open_text_maybe_gzip(path: Union[str, Path]) -> TextIO:
-    """Open a plain-text or ``.gz`` compressed file in UTF-8 text mode."""
+    """Open a plain-text or ``.gz``/``.bgz`` compressed file in UTF-8 text mode."""
     p = Path(path)
-    if p.suffix.lower() == ".gz":
+    if p.name.lower().endswith((".gz", ".bgz")):
         return gzip.open(p, "rt", encoding="utf-8", errors="replace")
     return open(p, "r", encoding="utf-8", errors="replace")
 
@@ -132,9 +132,17 @@ def read_gene_list_input(
     if isinstance(source, pd.DataFrame):
         df = source.copy()
         if "Gene" not in df.columns:
-            first_col = df.columns[0]
-            df = df.rename(columns={first_col: "Gene"})
-        genes = df["Gene"]
+            if len(df.columns) == 0:
+                if not isinstance(df.index, pd.RangeIndex) and len(df.index) > 0:
+                    genes = pd.Series(df.index, dtype=str)
+                else:
+                    raise error_cls("No valid Gene column found in empty DataFrame")
+            else:
+                first_col = df.columns[0]
+                df = df.rename(columns={first_col: "Gene"})
+                genes = df["Gene"]
+        else:
+            genes = df["Gene"]
     elif isinstance(source, pd.Series):
         genes = source.copy()
     elif isinstance(source, (str, Path)):

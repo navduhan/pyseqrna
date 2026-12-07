@@ -34,15 +34,18 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import pandas as pd
+from typing import Any, Optional
+
 import numpy as np
+import pandas as pd
 from .base import BaseNormalizer, NormalizationError
 
 
 class RPKMNormalizer(BaseNormalizer):
     """RPKM normalizer implementation."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize RPKMNormalizer."""
         super().__init__(*args, **kwargs)
         self.logger.info("RPKM normalizer initialized")
 
@@ -50,8 +53,8 @@ class RPKMNormalizer(BaseNormalizer):
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """Perform RPKM normalization."""
         try:
@@ -60,48 +63,36 @@ class RPKMNormalizer(BaseNormalizer):
             # Record this operation for the execution report
             self._record_internal_operation("normalization_started", "Starting RPKM normalization")
 
-            # Use pre-loaded data if available, otherwise load
-            if count_df is None:
-                df = self.load_count_matrix()
-            else:
-                df = count_df
-
-            if gene_lengths is None:
-                gene_lengths = self._extract_gene_lengths()
-
-            count_df_indexed = df.set_index(self.gene_column)
-            matched_genes = pd.Index.intersection(count_df_indexed.index, gene_lengths.index)
-
-            if len(matched_genes) == 0:
-                raise NormalizationError("No matching genes found between count matrix and annotation file")
+            _, count_df_indexed, _ = self._prepare_counts_matrix(count_df, check_zero_library=True)
+            matched_genes, matched_counts_df, counts, lengths = self._align_counts_and_lengths(
+                count_df_indexed,
+                gene_lengths,
+            )
 
             # Record calculation start
             self._record_internal_operation(
                 "calculation_started",
-                f"Calculating RPKM for {len(matched_genes)} genes across {len(count_df_indexed.columns)} samples with gene length normalization",
+                f"Calculating RPKM for {len(matched_genes)} genes across {len(matched_counts_df.columns)} samples with gene length normalization",
             )
-
-            counts = np.asarray(count_df_indexed.loc[matched_genes], dtype=float)
-            lengths = np.asarray(gene_lengths.loc[matched_genes]["Length"], dtype=float)
 
             total_reads = counts.sum(axis=0)
             rpkm = 1e9 * counts / (total_reads[np.newaxis, :] * lengths[:, np.newaxis])
 
-            rpkm_df = pd.DataFrame(data=rpkm, index=matched_genes, columns=count_df_indexed.columns)
-            rpkm_df.insert(0, self.gene_column, matched_genes.values)
+            rpkm_df = pd.DataFrame(data=rpkm, index=matched_genes, columns=matched_counts_df.columns)
+            rpkm_df.insert(0, self.gene_column, matched_genes.to_numpy())
 
             self.normalized_data = rpkm
 
             # Record calculation completion
-            mean_rpkm_per_sample = rpkm.mean(axis=0).mean()
+            mean_rpkm_per_sample = float(rpkm.mean(axis=0).mean())
             self._record_internal_operation(
                 "calculation_completed",
                 f"RPKM calculation completed. Mean RPKM per sample: {mean_rpkm_per_sample:.2f}",
             )
 
             if plot:
-                sample_names = count_df_indexed.columns.tolist()
-                fig, ax = self.create_boxplot(counts, rpkm, sample_names, save_plot=True)
+                sample_names = [str(col) for col in matched_counts_df.columns]
+                fig, _ax = self.create_boxplot(counts, rpkm, sample_names, save_plot=True)
                 if fig is not None:
                     self._record_internal_operation("plot_created", "RPKM comparison boxplot created and saved")
 
@@ -112,7 +103,7 @@ class RPKMNormalizer(BaseNormalizer):
             # Record overall completion
             self._record_internal_operation(
                 "normalization_completed",
-                f"RPKM normalization completed: {len(matched_genes)} genes, {len(count_df_indexed.columns)} samples, mean RPKM: {mean_rpkm_per_sample:.2f}",
+                f"RPKM normalization completed: {len(matched_genes)} genes, {len(matched_counts_df.columns)} samples, mean RPKM: {mean_rpkm_per_sample:.2f}",
             )
 
             self.logger.info(f"RPKM normalization completed: {len(matched_genes)} genes")
@@ -120,3 +111,6 @@ class RPKMNormalizer(BaseNormalizer):
 
         except Exception as e:
             raise NormalizationError(f"RPKM normalization failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

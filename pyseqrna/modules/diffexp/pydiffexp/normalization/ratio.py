@@ -108,6 +108,10 @@ class MedianRatioNormalizer(BaseNormalizer):
             DataValidationError: If every gene contains at least one zero across samples.
         """
         counts = dataset.counts
+        libs = dataset.library_sizes.astype(np.float64)
+        if np.any(libs <= 0):
+            zero_samples = [dataset.sample_names[i] for i in np.flatnonzero(libs <= 0)]
+            raise DataValidationError(f"Samples with zero total counts cannot be normalized: {zero_samples}")
         ctrl_mask = _resolve_control_mask(dataset, self.control_genes)
         sub_counts = counts[:, ctrl_mask]
 
@@ -167,6 +171,10 @@ class PosCountsNormalizer(BaseNormalizer):
             Populated NormalizationResult.
         """
         counts = dataset.counts
+        libs = dataset.library_sizes.astype(np.float64)
+        if np.any(libs <= 0):
+            zero_samples = [dataset.sample_names[i] for i in np.flatnonzero(libs <= 0)]
+            raise DataValidationError(f"Samples with zero total counts cannot be normalized: {zero_samples}")
         ctrl_mask = _resolve_control_mask(dataset, self.control_genes)
         sub_counts = counts[:, ctrl_mask]
 
@@ -253,6 +261,10 @@ class IterativeNormalizer(BaseNormalizer):
             Populated NormalizationResult.
         """
         counts = dataset.counts
+        libs = dataset.library_sizes.astype(np.float64)
+        if np.any(libs <= 0):
+            zero_samples = [dataset.sample_names[i] for i in np.flatnonzero(libs <= 0)]
+            raise DataValidationError(f"Samples with zero total counts cannot be normalized: {zero_samples}")
         nz_mask = np.sum(counts > 0, axis=0) > 0
         if not np.any(nz_mask):
             raise DataValidationError("Iterative normalization requires at least one non-zero gene")

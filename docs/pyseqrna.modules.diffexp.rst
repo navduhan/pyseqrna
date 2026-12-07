@@ -7,7 +7,7 @@ Subpackages
 .. toctree::
    :maxdepth: 4
 
-   pyseqrna.modules.diffexp.pydiffexpress
+   pyseqrna.modules.diffexp.pydiffexp
 
 Submodules
 ----------
@@ -44,10 +44,10 @@ pyseqrna.modules.diffexp.edger module
    :show-inheritance:
    :undoc-members:
 
-pyseqrna.modules.diffexp.pydiffexpress\_wrapper module
-------------------------------------------------------
+pyseqrna.modules.diffexp.pydiffexp\_wrapper module
+--------------------------------------------------
 
-.. automodule:: pyseqrna.modules.diffexp.pydiffexpress_wrapper
+.. automodule:: pyseqrna.modules.diffexp.pydiffexp_wrapper
    :members:
    :show-inheritance:
    :undoc-members:

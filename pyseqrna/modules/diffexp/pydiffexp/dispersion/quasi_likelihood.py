@@ -58,6 +58,8 @@ from .profile_apl import ProfileAPLDispersionEstimator
 
 __author__ = "Naveen Duhan"
 
+_NORMAL_MAD_SCALE = 0.6744897501960817  # norm.ppf(0.75), equivalent to scale='normal'
+
 
 def _invert_trigamma(target: float) -> float:
     """Solve $\\psi_1(x) = \\text{target}$ for $x > 0$ via asymptotic init + Brent bracketing.
@@ -81,7 +83,8 @@ def _invert_trigamma(target: float) -> float:
         lo *= 0.1
     while float(polygamma(1, hi)) >= target:
         hi *= 10.0
-    return float(brentq(lambda x: float(polygamma(1, x)) - target, lo, hi, xtol=1e-10))
+    root = brentq(lambda x: float(polygamma(1, x)) - target, lo, hi, xtol=1e-10, full_output=False)
+    return float(root[0]) if isinstance(root, tuple) else float(root)
 
 
 def squeeze_var(
@@ -125,7 +128,7 @@ def squeeze_var(
     resid = z - z_trend
     lo_q, hi_q = np.quantile(resid, [robust_winsor_tail[0], 1.0 - robust_winsor_tail[1]])
     resid_win = np.clip(resid, lo_q, hi_q)
-    mad_sd = float(median_abs_deviation(resid, scale="normal", nan_policy="omit"))
+    mad_sd = float(median_abs_deviation(resid, scale=_NORMAL_MAD_SCALE, nan_policy="omit"))
     emp_var = max(float(np.var(resid_win, ddof=1)) if resid.size > 1 else 0.0, 0.5 * (mad_sd**2))
 
     excess_trigamma = emp_var - v_log_chisq

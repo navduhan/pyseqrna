@@ -42,11 +42,14 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import pandas as pd
-import numpy as np
+from typing import Any, Dict, List, Optional, Tuple
+
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter
+import numpy as np
+import pandas as pd
 import seaborn as sns
-from typing import Dict, List, Any, Optional, Tuple
 
 from .base import DifferentialExpressionError
 
@@ -136,14 +139,52 @@ class DEGFilter:
                 if c in deg_df_indexed.columns
             ]
 
+            index_cols: List[str] = []
+            if self.mmg and "MMG" in deg_df_indexed.columns:
+                index_cols.append("MMG")
+            if "Gene" in deg_df_indexed.columns:
+                index_cols.append("Gene")
+            else:
+                non_metric = [
+                    str(col)
+                    for col in deg_df_indexed.columns
+                    if "(" not in str(col)
+                    and str(col) not in set(candidate_meta_cols)
+                    and str(col)
+                    not in {
+                        "MMG",
+                        "baseMean",
+                        "AveLogCPM",
+                        "logCPM",
+                        "logFC",
+                        "log2FC",
+                        "log2FoldChange",
+                        "unshrunk_logFC",
+                        "unshrunk_log2FC",
+                        "lfcSE",
+                        "stat",
+                        "LR",
+                        "F",
+                        "pvalue",
+                        "FDR",
+                        "padj",
+                        "svalue",
+                        "cooks_outlier",
+                    }
+                ]
+                if not non_metric:
+                    raise DifferentialExpressionError("Could not locate 'Gene' identifier column in DEG table")
+                index_cols.append(non_metric[0])
+
             if self.extra_columns and candidate_meta_cols:
                 for mc in candidate_meta_cols:
                     deg_df_indexed[mc] = deg_df_indexed[mc].fillna("")
-                deg_df_indexed = deg_df_indexed.set_index(["Gene"] + candidate_meta_cols)
-            elif self.mmg:
-                deg_df_indexed = deg_df_indexed.set_index(["MMG", "Gene"])
-            else:
-                deg_df_indexed = deg_df_indexed.set_index("Gene")
+                index_cols.extend(candidate_meta_cols)
+
+            deg_df_indexed = deg_df_indexed.set_index(index_cols)
+            has_any_suffixed_col = any(
+                "(" in str(col) and str(col).endswith(")") for col in deg_df_indexed.columns
+            )
 
             for c in compare_list:
                 if self.logger:
@@ -151,53 +192,70 @@ class DEGFilter:
 
                 suffix = f"({c})"
                 matching_cols = [col for col in deg_df_indexed.columns if str(col).endswith(suffix)]
-                dk = deg_df_indexed[matching_cols]
 
-                # Define column names based on exact comparison suffix
+                # Support single-comparison unsuffixed result tables when no suffixed columns exist
+                if not matching_cols and len(compare_list) == 1 and not has_any_suffixed_col:
+                    dk = pd.DataFrame(deg_df_indexed.copy())
+                    fdr_candidates = [col for col in dk.columns if str(col).strip() in {"FDR", "padj"}]
+                    lfc_candidates = [
+                        col for col in dk.columns if str(col).strip() in {"logFC", "log2FC", "log2FoldChange"}
+                    ]
+                else:
+                    dk = pd.DataFrame(deg_df_indexed.loc[:, matching_cols])
+                    fdr_candidates = [
+                        col
+                        for col in matching_cols
+                        if str(col)[: -len(suffix)].strip() in {"FDR", "padj"}
+                    ]
+                    lfc_candidates = [
+                        col
+                        for col in matching_cols
+                        if str(col)[: -len(suffix)].strip() in {"logFC", "log2FC", "log2FoldChange"}
+                    ]
+
+                # Define column names based on exact metric prefix (never matching unshrunk_logFC)
                 if f"FDR({c})" in dk.columns and f"logFC({c})" in dk.columns:
-                    fdr_col = f"FDR({c})"
-                    lfc_col = f"logFC({c})"
+                    fdr_col: Optional[str] = f"FDR({c})"
+                    lfc_col: Optional[str] = f"logFC({c})"
                 elif f"padj({c})" in dk.columns and f"log2FoldChange({c})" in dk.columns:
                     fdr_col = f"padj({c})"
                     lfc_col = f"log2FoldChange({c})"
+                elif fdr_candidates and lfc_candidates:
+                    fdr_col = str(fdr_candidates[0])
+                    lfc_col = str(lfc_candidates[0])
                 else:
-                    # Fallback within exact comparison-suffixed columns only
-                    fdr_cols = [col for col in matching_cols if str(col).split("(", 1)[0].strip() in {"FDR", "padj"}]
-                    lfc_cols = [
-                        col for col in matching_cols if str(col).split("(", 1)[0].strip() in {"logFC", "log2FoldChange"}
-                    ]
+                    fdr_col = None
+                    lfc_col = None
 
-                    if fdr_cols and lfc_cols:
-                        fdr_col = fdr_cols[0]
-                        lfc_col = lfc_cols[0]
-                    else:
-                        if self.logger:
-                            self.logger.warning(f"Could not find FDR/logFC columns for comparison {c}")
-                        empty = deg_df_indexed.iloc[0:0].reset_index()
-                        DEGs[c] = empty
-                        Ups[c] = empty
-                        Downs[c] = empty
-                        summary_records.append(
-                            {
-                                "Comparisons": c,
-                                "Total_DEGs": 0,
-                                "Up_DEGs": 0,
-                                "Down_DEGs": 0,
-                            }
-                        )
-                        continue
+                if fdr_col is None or lfc_col is None:
+                    if self.logger:
+                        self.logger.warning(f"Could not find FDR/logFC columns for comparison {c}")
+                    empty = deg_df_indexed.iloc[0:0].reset_index()
+                    DEGs[c] = empty
+                    Ups[c] = empty
+                    Downs[c] = empty
+                    summary_records.append(
+                        {
+                            "Comparisons": c,
+                            "Total_DEGs": 0,
+                            "Up_DEGs": 0,
+                            "Down_DEGs": 0,
+                        }
+                    )
+                    continue
 
+                lfc_vals = pd.Series(pd.to_numeric(dk[lfc_col], errors="coerce"), index=dk.index)
                 if self.has_replicates:
-                    fdr_filtered = dk[dk[fdr_col] <= self.fdr_threshold].dropna()
-
-                    upDF = fdr_filtered[fdr_filtered[lfc_col] >= self.log2_fold_threshold]
-                    downDF = fdr_filtered[fdr_filtered[lfc_col] <= -self.log2_fold_threshold]
+                    fdr_vals = pd.Series(pd.to_numeric(dk[fdr_col], errors="coerce"), index=dk.index)
+                    sig_mask = fdr_vals.notna() & lfc_vals.notna() & (fdr_vals <= self.fdr_threshold)
+                    up_mask = sig_mask & (lfc_vals >= self.log2_fold_threshold)
+                    down_mask = sig_mask & (lfc_vals <= -self.log2_fold_threshold)
                 else:
-                    upDF = dk[dk[lfc_col] >= self.log2_fold_threshold]
-                    downDF = dk[dk[lfc_col] <= -self.log2_fold_threshold]
+                    up_mask = lfc_vals.notna() & (lfc_vals >= self.log2_fold_threshold)
+                    down_mask = lfc_vals.notna() & (lfc_vals <= -self.log2_fold_threshold)
 
-                upDF = upDF.reset_index()
-                downDF = downDF.reset_index()
+                upDF = pd.DataFrame(dk.loc[up_mask]).reset_index()
+                downDF = pd.DataFrame(dk.loc[down_mask]).reset_index()
                 final = pd.concat([upDF, downDF], axis=0)
                 DEGs[c] = final
                 Ups[c] = upDF
@@ -242,7 +300,7 @@ class DEGFilter:
         figsize: Tuple[int, int],
         text_size: int,
         save_path: Optional[str] = None,
-    ) -> plt.Figure:
+    ) -> Figure:
         """
         Create a publication-ready DEG summary plot.
 
@@ -256,7 +314,7 @@ class DEGFilter:
             matplotlib Figure object
         """
         try:
-            style_context = {
+            style_context: Dict[Any, Any] = {
                 "font.family": "sans-serif",
                 "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
                 "font.size": 9,
@@ -292,19 +350,25 @@ class DEGFilter:
                     ]
                 )
 
-            plot_df["Total_DEGs"] = pd.to_numeric(plot_df["Total_DEGs"], errors="coerce").fillna(0).astype(int)
-            plot_df["Up_DEGs"] = pd.to_numeric(plot_df["Up_DEGs"], errors="coerce").fillna(0).astype(int)
-            plot_df["Down_DEGs"] = pd.to_numeric(plot_df["Down_DEGs"], errors="coerce").fillna(0).astype(int)
-            plot_df = plot_df.sort_values(["Total_DEGs", "Comparisons"], ascending=[True, True])
+            for col_name in ("Total_DEGs", "Up_DEGs", "Down_DEGs"):
+                plot_df[col_name] = (
+                    pd.Series(pd.to_numeric(plot_df[col_name], errors="coerce"), index=plot_df.index)
+                    .fillna(0)
+                    .astype(int)
+                )
+            plot_df = plot_df.sort_values(by=["Total_DEGs", "Comparisons"], ascending=[True, True])
             plot_df["Down_plot"] = -plot_df["Down_DEGs"]
-            labels = plot_df["Comparisons"].astype(str).values.tolist()
+            labels = plot_df["Comparisons"].astype(str).to_numpy().tolist()
 
             fig_height = max(5.5, min(24.0, len(labels) * 0.55 + 3.0))
             fig_width = max(float(figsize[0]), 10.5)
             text_size = max(8, min(int(text_size), 12))
 
-            updata = plot_df["Up_DEGs"].values.tolist()
-            downdata = plot_df["Down_plot"].values.tolist()
+            up_arr = plot_df["Up_DEGs"].to_numpy(dtype=int)
+            down_arr = plot_df["Down_DEGs"].to_numpy(dtype=int)
+            tot_arr = plot_df["Total_DEGs"].to_numpy(dtype=int)
+            updata = up_arr.tolist()
+            downdata = (-down_arr).tolist()
             y_positions = np.arange(len(plot_df))
 
             with plt.rc_context(style_context):
@@ -336,13 +400,13 @@ class DEGFilter:
                     alpha=0.75,
                 )
 
-                max_count = int(max(plot_df["Up_DEGs"].max(), plot_df["Down_DEGs"].max(), 1))
+                max_count = max(int(np.max(up_arr)), int(np.max(down_arr)), 1)
                 x_limit = max(max_count * 1.38, 1)
                 ax.set_xlim(-x_limit, x_limit)
                 ax.set_yticks(y_positions)
                 ax.set_yticklabels(labels, fontsize=text_size)
                 ax.set_ylim(-0.7, len(plot_df) - 0.3)
-                ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{abs(int(x)):,}" if x else "0"))
+                ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{abs(int(x)):,}" if x else "0"))
 
                 xlabel = "Number of MMGs" if self.mmg else "Number of genes"
                 ax.set_xlabel(xlabel, fontsize=text_size, fontweight="bold", labelpad=12)
@@ -351,7 +415,7 @@ class DEGFilter:
 
                 label_offset = max(x_limit * 0.035, 0.25)
                 if len(plot_df) <= 60:
-                    for y, up_count, down_count in zip(y_positions, plot_df["Up_DEGs"], plot_df["Down_DEGs"]):
+                    for y, up_count, down_count in zip(y_positions, up_arr.tolist(), down_arr.tolist()):
                         if up_count > 0:
                             ax.text(
                                 up_count + label_offset,
@@ -373,7 +437,7 @@ class DEGFilter:
                                 color=palette["text"],
                             )
 
-                if int(plot_df["Total_DEGs"].sum()) == 0:
+                if int(np.sum(tot_arr)) == 0:
                     ax.text(
                         0.5,
                         0.5,
@@ -440,4 +504,5 @@ class DEGFilter:
                 self.logger.error(f"Failed to create DEG plot: {str(e)}")
             raise DifferentialExpressionError(f"Failed to create DEG plot: {str(e)}")
 
-    # File saving functionality moved to base class - this method removed
+
+__author__ = "Naveen Duhan"

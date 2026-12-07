@@ -16,29 +16,37 @@ Classes:
 :Version: 1.0.0
 """
 
+from __future__ import annotations
+
 from pathlib import Path
-from typing import Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from ...modules.transcript_assembly import (
     create_transcript_assembler,
     get_available_transcript_assemblers,
 )
 
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
+
 
 class TranscriptAssemblyRunner:
     """Pipeline runner for transcript assembly."""
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """Initialize the transcript assembly stage runner with the active Pipeline context."""
         self.ctx = pipeline_context
 
     def run_transcript_assembly(self) -> bool:
         """Run transcript assembly with the configured assembler."""
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("transcript_assembly"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("transcript_assembly")
-            completed_tool = stage_metadata.get("tool", "unknown") if stage_metadata else "unknown"
+        ckpt = self.ctx.checkpoint_manager
+        assembler_name = str(self.ctx.transcript_assembler).lower()
 
-            if completed_tool == self.ctx.transcript_assembler:
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("transcript_assembly"):
+            stage_metadata = ckpt.get_stage_metadata("transcript_assembly")
+            completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
+
+            if completed_tool.lower() == assembler_name:
                 user_choice = self.ctx._ask_user_rerun_stage("transcript_assembly", completed_tool)
                 if user_choice is None:
                     return False
@@ -47,7 +55,7 @@ class TranscriptAssemblyRunner:
                     self.ctx.logger.info("Transcript assembly already completed, skipping")
                     return True
                 self.ctx.logger.info("Re-running transcript assembly stage")
-                self.ctx.checkpoint_manager.mark_stage_incomplete("transcript_assembly")
+                ckpt.mark_stage_incomplete("transcript_assembly")
             else:
                 self.ctx.logger.warning(
                     "Transcript assembly completed with %s, but %s was requested.",
@@ -60,8 +68,9 @@ class TranscriptAssemblyRunner:
                 if user_choice is None:
                     return False
                 if user_choice is False:
+                    self.ctx.transcript_assembly_results = stage_metadata or {}
                     return True
-                self.ctx.checkpoint_manager.mark_stage_incomplete("transcript_assembly")
+                ckpt.mark_stage_incomplete("transcript_assembly")
 
         self.ctx.logger.info("Starting transcript assembly with %s", self.ctx.transcript_assembler)
 
@@ -73,7 +82,6 @@ class TranscriptAssemblyRunner:
             return False
 
         available = get_available_transcript_assemblers()
-        assembler_name = str(self.ctx.transcript_assembler).lower()
         if assembler_name not in available:
             self.ctx.logger.error(
                 "Unsupported transcript assembler: %s. Available: %s",
@@ -110,7 +118,7 @@ class TranscriptAssemblyRunner:
                 logger=self.ctx.logger.logger,
                 dry_run_manager=self.ctx.dry_run_manager,
                 slurm_config=slurm_config,
-                local_jobs=self.ctx.local_jobs,
+                local_jobs=int(slurm_config.get("local_jobs", self.ctx.local_jobs)),
                 merge=self.ctx.stringtie_merge,
                 estimate_abundance=self.ctx.stringtie_estimate_abundance,
                 ballgown=self.ctx.stringtie_ballgown,
@@ -119,8 +127,10 @@ class TranscriptAssemblyRunner:
             results = assembler.run()
             self.ctx.transcript_assembly_results = results
 
-            if hasattr(assembler, "command_executor") and hasattr(assembler.command_executor, "executed_commands"):
-                self.ctx.dry_run_manager.record_executed_commands(assembler.command_executor.executed_commands)
+            cmd_exec = getattr(assembler, "command_executor", None)
+            executed = getattr(cmd_exec, "executed_commands", None)
+            if isinstance(executed, list):
+                self.ctx.dry_run_manager.record_executed_commands(executed)
 
             metadata = self.ctx._convert_numpy_for_json(
                 {
@@ -136,19 +146,20 @@ class TranscriptAssemblyRunner:
                 }
             )
 
-            self.ctx.checkpoint_manager.mark_stage_complete(
-                "transcript_assembly",
-                metadata=metadata,
-                dry_run=self.ctx.dryrun,
-            )
+            if ckpt is not None:
+                ckpt.mark_stage_complete(
+                    "transcript_assembly",
+                    metadata=metadata,
+                    dry_run=self.ctx.dryrun,
+                )
             self.ctx.logger.info("Transcript assembly completed successfully")
             return True
 
-        except Exception:
-            self.ctx.logger.exception("Transcript assembly failed")
+        except Exception as exc:
+            self.ctx.logger.error(f"Transcript assembly failed: {exc}", exc_info=True)
             return False
 
-    def _extract_bam_files(self, alignment_results: Dict[str, Any]) -> Dict[str, str]:
+    def _extract_bam_files(self, alignment_results: Optional[Dict[str, Any]]) -> Dict[str, str]:
         """Extract sample-keyed BAM paths from alignment metadata."""
         bam_files = {}
         for sample_name, file_info in (alignment_results or {}).items():

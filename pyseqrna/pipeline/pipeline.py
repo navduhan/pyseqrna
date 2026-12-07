@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from ..utils import (
     CheckpointManager,
@@ -171,8 +171,8 @@ class Pipeline(
         log2fc_threshold: float = 1.0,
         pvalue_threshold: float = 0.05,
         subset: bool = False,
-        threads: int = 1,
-        memory: int = 8,
+        threads: Optional[int] = 1,
+        memory: Optional[int] = 8,
         local_jobs: int = 1,
         skip_quality: bool = False,
         quality_tool: str = "fastqc",
@@ -286,8 +286,10 @@ class Pipeline(
         self.reference_genome = reference_genome
         self.feature_file = feature_file
         self.output_dir = output_dir
-        self.threads = threads
-        self.memory = memory
+        requested_threads: Optional[int] = threads
+        requested_memory: Optional[int] = memory
+        self.threads: int = int(threads) if threads is not None else 1
+        self.memory: int = int(memory) if memory is not None else 8
         self.local_jobs = int(local_jobs if local_jobs is not None else 1)
 
         self.species = species
@@ -324,7 +326,7 @@ class Pipeline(
         self.enrich_coexpression = bool(enrich_coexpression)
         self.enrich_mmg = bool(enrich_mmg)
         self.skip_diffexp = skip_diffexp
-        self.diffexp_tool = diffexp_tool
+        self.diffexp_tool = str(diffexp_tool or "pydiffexp").strip().lower()
         self.diffexp_normalization = diffexp_normalization
         self.diffexp_abundance = diffexp_abundance
         self.diffexp_dispersion = diffexp_dispersion
@@ -337,13 +339,13 @@ class Pipeline(
         self.subset = subset
 
         self.skip_quality = skip_quality
-        self.quality_tool = quality_tool
+        self.quality_tool = str(quality_tool or "fastqc").strip().lower()
         self.quality_trim = quality_trim
         self.resume = resume
         self.skip_trim = skip_trim
-        self.trimming_tool = trimming_tool
+        self.trimming_tool = str(trimming_tool or "trim_galore").strip().lower()
         self.skip_alignment = skip_alignment
-        self.alignment_tool = alignment_tool
+        self.alignment_tool = str(alignment_tool or "star").strip().lower()
         self.alignment_stats = bool(alignment_stats)
         self.alignment_stats_source = str(alignment_stats_source or "auto").lower()
         self.enable_transcript_assembly = bool(run_transcript_assembly)
@@ -354,7 +356,13 @@ class Pipeline(
         self.quantification_annotation = str(quantification_annotation or "reference").lower()
         self.downstream_count_source = str(downstream_count_source or "reference").lower()
         self.quantification_annotation_file = self.feature_file
-        self.quantification_tool = quantification_tool
+        resolved_quant = (
+            quantification_tool
+            if quant_method == "pyfeatcount" and quantification_tool != "pyfeatcount"
+            else quant_method
+        )
+        self.quant_method = str(resolved_quant or "pyfeatcount").strip().lower()
+        self.quantification_tool = self.quant_method
         self.dryrun = dryrun
         self.force = force
         self.resume_policy = str(resume_policy or "skip").lower()
@@ -377,7 +385,6 @@ class Pipeline(
         self.force_paired = force_paired
         self.force_single_end = force_single_end
 
-        self.quant_method = quant_method
         self.skip_quantification = skip_quantification
         self.quant_overlap_mode = quant_overlap_mode
         self.quant_stranded = quant_stranded
@@ -395,7 +402,7 @@ class Pipeline(
         self.mmg_export_fasta = bool(mmg_export_fasta)
 
         self.normalize_counts = normalize_counts
-        self.normalization_method = normalization_method
+        self.normalization_method = str(normalization_method or "rpkm").strip().lower()
         self.skip_normalization_plots = skip_normalization_plots
         self.run_clustering = run_clustering
         self.cluster_target = cluster_target
@@ -410,7 +417,7 @@ class Pipeline(
         self.cluster_cmap = cluster_cmap
         self.run_coexpression = run_coexpression
         self.enable_coexpression = run_coexpression
-        self.coexpression_tool = coexpression_tool
+        self.coexpression_tool = str(coexpression_tool or "pycoexpression").strip().lower()
         self.coexpression_tightness = coexpression_tightness
         self.coexpression_k_values = coexpression_k_values
         self.coexpression_outlier = coexpression_outlier
@@ -441,6 +448,7 @@ class Pipeline(
 
         pending_kwargs = dict(kwargs)
 
+        self.logger: Union[LogManager, _RawLoggerAdapter]
         if logger is None:
             self.logger = LogManager()
         elif hasattr(logger, "logger"):
@@ -462,6 +470,25 @@ class Pipeline(
                 )
             setattr(self, key, value)
 
+        if "threads" in pending_kwargs:
+            requested_threads = pending_kwargs["threads"]
+        if "memory" in pending_kwargs:
+            requested_memory = pending_kwargs["memory"]
+        if "run_coexpression" in pending_kwargs and "enable_coexpression" not in pending_kwargs:
+            self.enable_coexpression = bool(self.run_coexpression)
+        elif "enable_coexpression" in pending_kwargs and "run_coexpression" not in pending_kwargs:
+            self.run_coexpression = bool(self.enable_coexpression)
+        if "run_transcript_assembly" in pending_kwargs and "enable_transcript_assembly" not in pending_kwargs:
+            self.enable_transcript_assembly = bool(pending_kwargs["run_transcript_assembly"])
+        if "run_multimapped_groups" in pending_kwargs and "enable_multimapped_groups" not in pending_kwargs:
+            self.enable_multimapped_groups = bool(pending_kwargs["run_multimapped_groups"])
+        if "quantification_tool" in pending_kwargs and "quant_method" not in pending_kwargs:
+            self.quant_method = str(self.quantification_tool).strip().lower()
+            self.quantification_tool = self.quant_method
+        elif "quant_method" in pending_kwargs:
+            self.quant_method = str(self.quant_method).strip().lower()
+            self.quantification_tool = self.quant_method
+
         if float(self.slurm_wait_timeout_hours) <= 0:
             raise ValueError(f"slurm_wait_timeout_hours must be > 0, got {self.slurm_wait_timeout_hours}")
 
@@ -476,30 +503,34 @@ class Pipeline(
         self.dry_run_manager = DryRunManager(enabled=self.dryrun, logger=self.logger.logger)
 
         resource_allocation = self.resource_manager.allocate_resources(
-            user_threads=threads, user_memory=memory, use_slurm=self.slurm
+            user_threads=requested_threads, user_memory=requested_memory, use_slurm=self.slurm
         )
-        self.threads = resource_allocation["threads"]
-        self.memory = resource_allocation["memory"]
+        self.threads = int(resource_allocation["threads"])
+        self.memory = (
+            max(1, int(resource_allocation["memory"]))
+            if requested_memory is None
+            else int(resource_allocation["memory"])
+        )
 
         self.logger.info(f"Pipeline configured with {self.threads} threads and {self.memory}GB memory")
         self._validate_init_params()
 
-        self.checkpoint_manager = None
-        self.sample_dict = {}
-        self.quality_results = None
-        self.quality_trim_results = None
-        self.trimming_results = None
-        self.trimming_stats_results = None
-        self.alignment_results = None
-        self.prepared_bam_results = None
-        self.alignment_stats_results = None
-        self.transcript_assembly_results = None
-        self.quantification_results = None
-        self.normalization_results = None
-        self.differential_expression_results = None
-        self.comparisons = []
-        self._paired_end_cache = None
-        self._last_slurm_job_id = ""
+        self.checkpoint_manager: Optional[CheckpointManager] = None
+        self.sample_dict: Dict[str, List[str]] = {}
+        self.quality_results: Optional[Dict[str, Any]] = None
+        self.quality_trim_results: Optional[Dict[str, Any]] = None
+        self.trimming_results: Optional[Dict[str, Any]] = None
+        self.trimming_stats_results: Optional[Dict[str, Any]] = None
+        self.alignment_results: Optional[Dict[str, Any]] = None
+        self.prepared_bam_results: Optional[Dict[str, Any]] = None
+        self.alignment_stats_results: Optional[Dict[str, Any]] = None
+        self.transcript_assembly_results: Optional[Dict[str, Any]] = None
+        self.quantification_results: Optional[Any] = None
+        self.normalization_results: Optional[Any] = None
+        self.differential_expression_results: Optional[Any] = None
+        self.comparisons: List[str] = []
+        self._paired_end_cache: Optional[bool] = None
+        self._last_slurm_job_id: str = ""
 
         self.preprocessing = PreProcessingRunner(self)
         self.alignment = AlignmentRunner(self)
@@ -528,9 +559,10 @@ class Pipeline(
         try:
             if self.resume != "all":
                 self.output_dir = str(Path(self.output_dir).resolve())
-                self.checkpoint_manager = CheckpointManager(self.output_dir, logger=self.logger.logger)
-                if self.checkpoint_manager.checkpoint_file.exists():
-                    self.logger.info(f"📋 Loaded checkpoint from {self.checkpoint_manager.checkpoint_file}")
+                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger)
+                self.checkpoint_manager = ckpt
+                if ckpt.checkpoint_file.exists():
+                    self.logger.info(f"📋 Loaded checkpoint from {ckpt.checkpoint_file}")
             else:
                 self.logger.info("Setting up PySeqRNA pipeline")
                 if not self.file_manager.verify_files_exist(self.input_file, self.reference_genome, self.feature_file):
@@ -546,7 +578,8 @@ class Pipeline(
                 )
                 self.output_dir = str(Path(self.output_dir).resolve())
                 self.logger.info(f"Created output directory: {self.output_dir}")
-                self.checkpoint_manager = CheckpointManager(self.output_dir, logger=self.logger.logger)
+                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger)
+                self.checkpoint_manager = ckpt
 
                 quality_trim_dir = Path(self.output_dir) / "1.Quality_and_trimming"
                 if not self.dryrun:
@@ -558,8 +591,8 @@ class Pipeline(
             self.logger.update_log_directory(str(self.output_dir))
 
             if self.dryrun:
-                self.checkpoint_manager.dry_run_completed = True
-                self.checkpoint_manager.save_checkpoint()
+                ckpt.dry_run_completed = True
+                ckpt.save_checkpoint()
                 self.logger.info("Set dry_run_completed flag to True for dry-run mode")
 
             self.logger.info("Checkpoint manager initialized")
@@ -618,8 +651,8 @@ class Pipeline(
             self.logger.info("Pipeline setup completed successfully")
             return True
 
-        except Exception:
-            self.logger.exception("Pipeline setup failed")
+        except Exception as exc:
+            self.logger.error(f"Pipeline setup failed: {exc}", exc_info=True)
             return False
 
     def run_quality_control(self) -> bool:

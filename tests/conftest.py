@@ -1,5 +1,17 @@
-import pytest
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Shared pytest fixtures for PySeqRNA unit and integration tests.
+
+:Created: June 12, 2021
+:Updated: March 18, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
+"""
+
 import pandas as pd
+import pytest
 
 
 @pytest.fixture
@@ -39,3 +51,6 @@ def temp_outdir(tmp_path):
     d = tmp_path / "output"
     d.mkdir()
     return str(d)
+
+
+__author__ = "Naveen Duhan"

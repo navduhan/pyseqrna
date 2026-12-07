@@ -149,10 +149,12 @@ def test_fdr_computed_across_all_tested_sets_before_pvalue_cutoff():
     unsorted_p = [0.04, 0.001, 0.039, 0.20, 0.01]
     bh = adjust_pvalues(unsorted_p, method="fdr_bh")
     expected_bh = multipletests(unsorted_p, method="fdr_bh")[1]
+    assert expected_bh is not None
     assert np.allclose(bh, expected_bh)
 
     bonf = adjust_pvalues(unsorted_p, method="bonferroni")
     expected_bonf = multipletests(unsorted_p, method="bonferroni")[1]
+    assert expected_bonf is not None
     assert np.allclose(bonf, expected_bonf)
 
 
@@ -233,6 +235,7 @@ def test_go_obo_propagation_gaf_and_simplification(tmp_path):
 
     go = GeneOntology(gaf_file=str(gaf_file), obo_file=str(obo_file), use_cache=False)
     # GO:0009628 had 0 direct GAF rows, but inherited all 6 genes from child GO:0009414!
+    assert go.df is not None
     parent_row = go.df[go.df["ID"] == "GO:0009628"].iloc[0]
     assert parent_row["Gene_length"] == 6
     assert "AT9G99990" not in parent_row["Gene"]

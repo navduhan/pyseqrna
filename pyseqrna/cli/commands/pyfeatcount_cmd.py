@@ -22,7 +22,7 @@ import re
 from textwrap import dedent
 from typing import Dict, Optional, Sequence
 
-from ...modules.quantification.pyfeatcount import OverlapMode, PyFeatCountQuantifier
+from ..formatter import ModernHelpFormatter
 
 
 def resolve_direct_bam_inputs(
@@ -89,7 +89,7 @@ def create_pyfeatcount_parser() -> argparse.ArgumentParser:
               pyseqrna pyfeatcount -a TAIR10.gff3.gz --bam-dir star_bams/ --stranded auto -T 8 -o counts_out
               pyseqrna pyfeatcount -a genes.gtf -b M1=M1.bam V1=V1.bam --mode IntersectionNotEmpty --multimap-mode em
         """),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=ModernHelpFormatter,
     )
     req = parser.add_argument_group("Required Inputs")
     req.add_argument("-a", "--annotation", required=True, help="Annotation file (.gtf, .gff, .gff3, or .gz)")
@@ -144,6 +144,8 @@ def create_pyfeatcount_parser() -> argparse.ArgumentParser:
 
 def run_pyfeatcount_subcommand(args: argparse.Namespace, pyseqrna_logger) -> int:
     """Execute ``pyseqrna pyfeatcount`` and export ``Raw_Counts.tsv``, ``Raw_Counts.xlsx``, and QC tables."""
+    from ...modules.quantification.pyfeatcount import OverlapMode, PyFeatCountQuantifier
+
     bam_map = resolve_direct_bam_inputs(args.bams, args.bam_dir, dryrun=args.dryrun)
     outdir = Path(args.outdir)
     if not args.dryrun:

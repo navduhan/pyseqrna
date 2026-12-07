@@ -21,14 +21,14 @@ Functions:
 :Version: 1.0.0
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional, Type
 from .base import BaseDiffExp, DifferentialExpressionError
 from .deseq2 import DESeq2DiffExp
 from .edger import EdgeRDiffExp
 from .deg_filter import DEGFilter
 from .pydiffexp_wrapper import PyDiffExpWrapper
 
-AVAILABLE_TOOLS = {
+AVAILABLE_TOOLS: Dict[str, Type[BaseDiffExp]] = {
     "pydiffexp": PyDiffExpWrapper,
     "deseq2": DESeq2DiffExp,
     "edger": EdgeRDiffExp,
@@ -40,8 +40,8 @@ DEFAULT_TOOL = "pydiffexp"
 
 def create_diffexp_analyzer(
     tool_name: str,
-    count_matrix_file: str,
-    sample_info_file: str,
+    count_matrix_file: Any,
+    sample_info_file: Any,
     comparisons: List[str],
     out_dir: str = ".",
     species: Optional[str] = None,
@@ -52,9 +52,9 @@ def create_diffexp_analyzer(
     fdr_threshold: float = 0.05,  # Add fdr_threshold parameter
     log2fc_threshold: float = 1.0,  # Add log2fc_threshold parameter
     subset: bool = False,  # Add subset parameter
-    logger=None,
+    logger: Optional[Any] = None,
     dryrun: bool = False,
-    dry_run_manager=None,
+    dry_run_manager: Optional[Any] = None,
     **kwargs: Any,
 ) -> BaseDiffExp:
     """
@@ -115,7 +115,7 @@ def create_deg_filter(
     has_replicates: bool = True,
     mmg: bool = False,
     extra_columns: bool = False,
-    logger=None,
+    logger: Optional[Any] = None,
 ) -> DEGFilter:
     """
     Factory function to create DEGFilter instances.
@@ -174,6 +174,7 @@ __all__ = [
     "get_default_tool",
     "AVAILABLE_TOOLS",
     "DEFAULT_TOOL",
+    "__version__",
 ]
 
 from pyseqrna.__version__ import __version__

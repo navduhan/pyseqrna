@@ -523,3 +523,6 @@ class CheckpointManager:
                 return False
             completed.add(stage)
         return True
+
+
+__author__ = "Naveen Duhan"

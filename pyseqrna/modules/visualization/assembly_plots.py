@@ -18,13 +18,20 @@ Classes:
 """
 
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import TYPE_CHECKING, Dict, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
 
+if TYPE_CHECKING:
+    from .base import BaseVisualizer
 
-class AssemblyPlotsMixin:
+    _MixinBase = BaseVisualizer
+else:
+    _MixinBase = object
+
+
+class AssemblyPlotsMixin(_MixinBase):
     """Mixin providing transcript assembly summary plots from StringTie GTF outputs."""
 
     @staticmethod
@@ -38,8 +45,8 @@ class AssemblyPlotsMixin:
         Returns:
             Total number of transcript feature records in the GTF.
         """
-        with gtf_file.open(encoding="utf-8") as handle:
-            return sum(1 for line in handle if "\ttranscript\t" in line)
+        with gtf_file.open(encoding="utf-8", errors="replace") as handle:
+            return sum(1 for line in handle if not line.startswith("#") and "\ttranscript\t" in line)
 
     def _collect_stringtie_counts(self, transcript_dir: Path) -> Dict[str, int]:
         """
@@ -86,18 +93,23 @@ class AssemblyPlotsMixin:
             return None
 
         self._apply_publication_style()
-        labels, values = zip(*counts.items())
-        fig_width = min(16, max(7, len(labels) * 0.48))
+        labels = [str(k) for k in counts.keys()]
+        values = [int(v) for v in counts.values()]
+        fig_width = min(16.0, max(7.0, len(labels) * 0.48))
         fig, ax = plt.subplots(figsize=(fig_width, 4.2), dpi=300)
-        colors = ["#E69F00" if label == "Merged" else "#0072B2" for label in labels]
-        ax.bar(np.arange(len(labels)), values, color=colors, edgecolor="white")
-        ax.set_xticks(np.arange(len(labels)))
-        ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
-        ax.set_ylabel("Transcript records")
-        ax.set_title("StringTie assembly summary", pad=10)
-        ax.grid(axis="y", alpha=0.3)
-        self._style_axis(ax)
-        self._save_figure(fig, output_file)
+        try:
+            colors = ["#E69F00" if label == "Merged" else "#0072B2" for label in labels]
+            ax.bar(np.arange(len(labels)), values, color=colors, edgecolor="white")
+            ax.set_xticks(np.arange(len(labels)))
+            ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
+            ax.set_ylabel("Transcript records")
+            ax.set_title("StringTie assembly summary", pad=10)
+            ax.grid(axis="y", alpha=0.3)
+            self._style_axis(ax)
+            self._save_figure(fig, output_file)
+        except Exception:
+            plt.close(fig)
+            raise
         return output_file
 
 

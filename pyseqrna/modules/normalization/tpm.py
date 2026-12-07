@@ -34,8 +34,10 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-import pandas as pd
+from typing import Any, Optional
+
 import numpy as np
+import pandas as pd
 
 from .base import BaseNormalizer, NormalizationError
 
@@ -48,7 +50,7 @@ class TPMNormalizer(BaseNormalizer):
     Formula: TPM = (counts / gene_length) * 1e6 / sum(counts / gene_length)
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize TPMNormalizer."""
         super().__init__(*args, **kwargs)
         self.logger.info("TPM normalizer initialized")
@@ -57,8 +59,8 @@ class TPMNormalizer(BaseNormalizer):
         self,
         plot: bool = True,
         save_results: bool = True,
-        count_df: pd.DataFrame = None,
-        gene_lengths: pd.DataFrame = None,
+        count_df: Optional[pd.DataFrame] = None,
+        gene_lengths: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Perform TPM normalization on count data.
@@ -78,46 +80,40 @@ class TPMNormalizer(BaseNormalizer):
             # Record this operation for the execution report
             self._record_internal_operation("normalization_started", "Starting TPM normalization")
 
-            # Use pre-loaded data if available, otherwise load
-            if count_df is None:
-                df = self.load_count_matrix()
-            else:
-                df = count_df
-            if gene_lengths is None:
-                gene_lengths = self._extract_gene_lengths()
-
-            # Extract gene names and count data
-            df[self.gene_column]
-            count_df = df.set_index(self.gene_column)
-
-            # Match genes between count data and length data
-            matched_genes = pd.Index.intersection(count_df.index, gene_lengths.index)
-
-            if len(matched_genes) == 0:
-                raise NormalizationError("No matching genes found between count matrix and annotation file")
+            _, count_df_indexed, _ = self._prepare_counts_matrix(count_df, check_zero_library=True)
+            matched_genes, matched_counts_df, counts, lengths = self._align_counts_and_lengths(
+                count_df_indexed,
+                gene_lengths,
+            )
 
             # Record calculation start
             self._record_internal_operation(
                 "calculation_started",
-                f"Calculating TPM for {len(matched_genes)} genes across {len(count_df.columns)} samples with gene length normalization",
+                f"Calculating TPM for {len(matched_genes)} genes across {len(matched_counts_df.columns)} samples with gene length normalization",
             )
 
-            counts = np.asarray(count_df.loc[matched_genes], dtype=float)
-            lengths = np.asarray(gene_lengths.loc[matched_genes]["Length"], dtype=float)
-
             # Calculate TPM: normalize by gene length first, then by library size
-            counts_per_kb = counts / (lengths[:, np.newaxis] / 1000)
-            tpm = (counts_per_kb * 1e6) / counts_per_kb.sum(axis=0)
+            counts_per_kb = counts / (lengths[:, np.newaxis] / 1000.0)
+            rpk_totals = counts_per_kb.sum(axis=0)
+            if np.any(rpk_totals <= 0) or np.any(~np.isfinite(rpk_totals)):
+                zero_samples = [
+                    str(col)
+                    for col, tot in zip(matched_counts_df.columns, rpk_totals)
+                    if not np.isfinite(tot) or tot <= 0
+                ]
+                raise NormalizationError(f"Samples with zero length-scaled totals found: {zero_samples}")
+
+            tpm = (counts_per_kb * 1e6) / rpk_totals[np.newaxis, :]
 
             # Create TPM DataFrame
-            tpm_df = pd.DataFrame(data=tpm, index=matched_genes, columns=count_df.columns)
-            tpm_df.insert(0, self.gene_column, matched_genes.values)
+            tpm_df = pd.DataFrame(data=tpm, index=matched_genes, columns=matched_counts_df.columns)
+            tpm_df.insert(0, self.gene_column, matched_genes.to_numpy())
 
             # Store normalized data
             self.normalized_data = tpm
 
             # Record calculation completion
-            mean_tpm_per_sample = tpm.mean(axis=0).mean()
+            mean_tpm_per_sample = float(tpm.mean(axis=0).mean())
             self._record_internal_operation(
                 "calculation_completed",
                 f"TPM calculation completed. Mean TPM per sample: {mean_tpm_per_sample:.2f}",
@@ -125,8 +121,8 @@ class TPMNormalizer(BaseNormalizer):
 
             # Create plots and save results
             if plot:
-                sample_names = count_df.columns.tolist()
-                fig, ax = self.create_boxplot(counts, tpm, sample_names, save_plot=True)
+                sample_names = [str(col) for col in matched_counts_df.columns]
+                fig, _ax = self.create_boxplot(counts, tpm, sample_names, save_plot=True)
                 if fig is not None:
                     self._record_internal_operation("plot_created", "TPM comparison boxplot created and saved")
 
@@ -137,7 +133,7 @@ class TPMNormalizer(BaseNormalizer):
             # Record overall completion
             self._record_internal_operation(
                 "normalization_completed",
-                f"TPM normalization completed: {len(matched_genes)} genes, {len(count_df.columns)} samples, mean TPM: {mean_tpm_per_sample:.2f}",
+                f"TPM normalization completed: {len(matched_genes)} genes, {len(matched_counts_df.columns)} samples, mean TPM: {mean_tpm_per_sample:.2f}",
             )
 
             self.logger.info(f"TPM normalization completed: {len(matched_genes)} genes")
@@ -145,3 +141,6 @@ class TPMNormalizer(BaseNormalizer):
 
         except Exception as e:
             raise NormalizationError(f"TPM normalization failed: {str(e)}")
+
+
+__author__ = "Naveen Duhan"

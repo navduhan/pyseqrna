@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Package
 
@@ -20,3 +23,5 @@ Classes:
 from .argument_manager import ArgumentManager
 
 __all__ = ["ArgumentManager"]
+
+__author__ = "Naveen Duhan"

@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Sequence Alignment Command
 
@@ -284,3 +287,6 @@ def run_alignment_subcommand(args, pyseqrna_logger) -> int:
 
     pyseqrna_logger.info("Standalone alignment completed successfully")
     return 0
+
+
+__author__ = "Naveen Duhan"

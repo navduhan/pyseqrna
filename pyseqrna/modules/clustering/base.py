@@ -49,7 +49,8 @@ class BaseClustering:
         logger: Optional[Any] = None,
         dryrun: bool = False,
         dry_run_manager: Optional[Any] = None,
-    ):
+    ) -> None:
+        """Initialize common clustering paths, logging, and dry-run state."""
         self.matrix_file = matrix_file
         self.out_dir = Path(out_dir)
         self.logger = logger
@@ -59,7 +60,10 @@ class BaseClustering:
         if not self.dryrun:
             self.out_dir.mkdir(parents=True, exist_ok=True)
 
-    def _log(self, level: str, message: str, *args) -> None:
+    def _log(self, level: str, message: str, *args: Any) -> None:
         """Log when a logger exists, otherwise stay quiet."""
         if self.logger:
             getattr(self.logger, level)(message, *args)
+
+
+__author__ = "Naveen Duhan"

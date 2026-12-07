@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Counts Normalization Command
 
@@ -91,3 +94,6 @@ def run_normalization_subcommand(args, pyseqrna_logger) -> int:
     pyseqrna_logger.info(f"  - Samples: {stats.get('total_samples', 0)}")
     pyseqrna_logger.info(f"  - Mean counts per sample: {stats.get('mean_counts_per_sample', 0):.2f}")
     return 0
+
+
+__author__ = "Naveen Duhan"

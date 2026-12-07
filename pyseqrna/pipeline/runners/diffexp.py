@@ -31,15 +31,20 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-from pathlib import Path
+from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, cast
+
+if TYPE_CHECKING:
+    from ..pipeline import Pipeline
 
 
 class DifferentialExpressionRunner:
     """Coordinate differential expression analysis stages using PyDiffExp, DESeq2, or edgeR."""
 
-    def __init__(self, pipeline_context):
+    def __init__(self, pipeline_context: Pipeline) -> None:
         """Initialize the differential expression runner with an active ``Pipeline`` context."""
         self.ctx = pipeline_context
 
@@ -54,32 +59,35 @@ class DifferentialExpressionRunner:
             self.ctx.logger.info("Differential expression analysis skipped by user request")
             return True
 
+        ckpt = self.ctx.checkpoint_manager
+        diffexp_tool_name = str(self.ctx.diffexp_tool).lower()
+
         # Only check for completed stages if we're in resume mode (not 'all')
-        if self.ctx.resume != "all" and self.ctx.checkpoint_manager.is_stage_complete("differential"):
-            stage_metadata = self.ctx.checkpoint_manager.get_stage_metadata("differential")
-            completed_tool = stage_metadata.get("tool", "unknown") if stage_metadata else "unknown"
+        if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("differential"):
+            stage_metadata = ckpt.get_stage_metadata("differential")
+            stored_settings: Dict[str, Any] = stage_metadata or {}
+            completed_tool = str(stored_settings.get("tool", "unknown"))
 
             # Check if tool and native component settings match.
             component_matches = True
-            if self.ctx.diffexp_tool == "pydiffexp":
+            if diffexp_tool_name == "pydiffexp":
                 component_matches = (
-                    stage_metadata.get("diffexp_normalization") == self.ctx.diffexp_normalization
-                    and stage_metadata.get("diffexp_abundance") == self.ctx.diffexp_abundance
-                    and stage_metadata.get("diffexp_dispersion") == self.ctx.diffexp_dispersion
-                    and stage_metadata.get("diffexp_test") == self.ctx.diffexp_test
-                    and stage_metadata.get("diffexp_shrinkage", "none") == getattr(self.ctx, "diffexp_shrinkage", "none")
+                    stored_settings.get("diffexp_normalization") == self.ctx.diffexp_normalization
+                    and stored_settings.get("diffexp_abundance") == self.ctx.diffexp_abundance
+                    and stored_settings.get("diffexp_dispersion") == self.ctx.diffexp_dispersion
+                    and stored_settings.get("diffexp_test") == self.ctx.diffexp_test
+                    and stored_settings.get("diffexp_shrinkage", "none") == getattr(self.ctx, "diffexp_shrinkage", "none")
                 )
             # Thresholds and subsetting change the filtered DEG tables, so they are part of the
             # settings fingerprint too. Keys missing from older checkpoints are not compared.
-            requested_settings = {
+            requested_settings: Dict[str, Any] = {
                 "fdr_threshold": self.ctx.fdr_threshold,
                 "log2fc_threshold": self.ctx.log2fc_threshold,
                 "pvalue_threshold": self.ctx.pvalue_threshold,
                 "subset": self.ctx.subset,
             }
-            stored_settings = stage_metadata or {}
 
-            def _setting_matches(stored, requested) -> bool:
+            def _setting_matches(stored: Any, requested: Any) -> bool:
                 """Compare stored checkpoint scalar against requested pipeline parameter."""
                 if isinstance(requested, float) and isinstance(stored, (int, float)):
                     return abs(float(stored) - requested) < 1e-12
@@ -90,7 +98,7 @@ class DifferentialExpressionRunner:
                 for key, value in requested_settings.items()
                 if stored_settings.get(key) is not None
             )
-            tool_matches = completed_tool == self.ctx.diffexp_tool and component_matches and threshold_matches
+            tool_matches = completed_tool.lower() == diffexp_tool_name and component_matches and threshold_matches
 
             if tool_matches:
                 # Ask user if they want to re-run or skip
@@ -100,8 +108,8 @@ class DifferentialExpressionRunner:
                     return False
                 elif user_choice is False:  # User chose to skip
                     # Load differential expression results from checkpoint
-                    if stage_metadata and "output_file" in stage_metadata:
-                        self.ctx.differential_expression_results = stage_metadata["output_file"]
+                    if "output_file" in stored_settings:
+                        self.ctx.differential_expression_results = stored_settings["output_file"]
                         self.ctx.logger.info(
                             f"Differential expression already completed with {self.ctx.diffexp_tool}, loaded results from checkpoint"
                         )
@@ -113,7 +121,7 @@ class DifferentialExpressionRunner:
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run differential expression stage")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("differential")
+                    ckpt.mark_stage_incomplete("differential")
             else:
                 # Tool mismatch - inform user and ask
                 mismatch_info = f"Tool/settings mismatch: {completed_tool} vs {self.ctx.diffexp_tool}"
@@ -126,19 +134,21 @@ class DifferentialExpressionRunner:
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if "output_file" in stored_settings:
+                        self.ctx.differential_expression_results = stored_settings["output_file"]
                     self.ctx.logger.warning("User chose to skip despite tool mismatch. This may cause issues.")
                     return True
                 else:  # User chose to re-run
                     self.ctx.logger.info("User chose to re-run differential expression stage with new settings")
                     # Mark as incomplete to force re-run
-                    self.ctx.checkpoint_manager.mark_stage_incomplete("differential")
+                    ckpt.mark_stage_incomplete("differential")
 
         self.ctx.logger.info(f"Starting differential expression analysis with {self.ctx.diffexp_tool}")
 
         # Check dependencies - need quantification results
         if self.ctx.quantification_results is None:
-            if self.ctx.checkpoint_manager.is_stage_complete("quantification"):
-                quantification_metadata = self.ctx.checkpoint_manager.get_stage_metadata("quantification")
+            if ckpt is not None and ckpt.is_stage_complete("quantification"):
+                quantification_metadata = ckpt.get_stage_metadata("quantification")
                 if quantification_metadata and "output_file" in quantification_metadata:
                     self.ctx.quantification_results = quantification_metadata["output_file"]
                     self.ctx.logger.info("Loaded quantification results from checkpoint")
@@ -163,7 +173,7 @@ class DifferentialExpressionRunner:
             from ...modules.diffexp import create_diffexp_analyzer, get_available_tools
 
             available_tools = get_available_tools()
-            if self.ctx.diffexp_tool.lower() not in available_tools:
+            if diffexp_tool_name not in available_tools:
                 self.ctx.logger.error(
                     f"Unsupported differential expression tool: {self.ctx.diffexp_tool}. Available: {', '.join(available_tools)}"
                 )
@@ -183,9 +193,9 @@ class DifferentialExpressionRunner:
             self.ctx.logger.info(f"Using sample combinations: {actual_combinations}")
 
             diffexp_module = create_diffexp_analyzer(
-                tool_name=self.ctx.diffexp_tool,
-                count_matrix_file=self.ctx.quantification_results,  # Pass DataFrame directly
-                sample_info_file=processed_targets,  # Pass DataFrame directly
+                tool_name=diffexp_tool_name,
+                count_matrix_file=cast(Any, self.ctx.quantification_results),  # Pass DataFrame or path directly
+                sample_info_file=cast(Any, processed_targets),  # Pass DataFrame directly
                 comparisons=actual_combinations,  # Use actual combinations from input processor
                 out_dir=str(diffexp_dir),
                 param_dir=self.ctx.param_dir,
@@ -219,8 +229,10 @@ class DifferentialExpressionRunner:
             self.ctx.differential_expression_results = results
 
             # Record executed commands from the differential expression module
-            if hasattr(diffexp_module, "command_executor") and hasattr(diffexp_module.command_executor, "executed_commands"):
-                self.ctx.dry_run_manager.record_executed_commands(diffexp_module.command_executor.executed_commands)
+            cmd_exec = getattr(diffexp_module, "command_executor", None)
+            executed = getattr(cmd_exec, "executed_commands", None)
+            if isinstance(executed, list):
+                self.ctx.dry_run_manager.record_executed_commands(executed)
 
             mmg_results = None
             if self.ctx.enable_multimapped_groups:
@@ -235,7 +247,7 @@ class DifferentialExpressionRunner:
                 stats = diffexp_module.get_summary_stats(results)
                 self.ctx.logger.info("Differential expression completed successfully:")
                 self.ctx.logger.info(f"  - Tool: {self.ctx.diffexp_tool}")
-                if self.ctx.diffexp_tool == "pydiffexp":
+                if diffexp_tool_name == "pydiffexp":
                     self.ctx.logger.info(
                         "  - Components: normalization=%s, dispersion=%s, test=%s, shrinkage=%s",
                         self.ctx.diffexp_normalization,
@@ -249,17 +261,22 @@ class DifferentialExpressionRunner:
                 self.ctx.logger.info(f"  - Genes with significant results: {stats.get('genes_with_significant_results', 0)}")
 
             # Enhanced metadata collection with detailed file tracking
-            output_files = results.get("output_files", []) if results else []
+            output_files: List[str] = list(results.get("output_files", [])) if isinstance(results, dict) else []
             if mmg_results:
                 output_files.extend(mmg_results.get("output_files", []))
-            main_output_file = (
-                str(diffexp_dir / "All_gene_expression.xlsx")
-                if output_files
-                else str(diffexp_dir / "Differential_Expression_Results.xlsx")
-            )
+            xlsx_main = diffexp_dir / "All_gene_expression.xlsx"
+            tsv_main = diffexp_dir / "All_gene_expression.tsv"
+            if xlsx_main.exists():
+                main_output_file = str(xlsx_main)
+            elif tsv_main.exists():
+                main_output_file = str(tsv_main)
+            else:
+                main_output_file = (
+                    str(xlsx_main) if output_files else str(diffexp_dir / "Differential_Expression_Results.xlsx")
+                )
 
             # Collect detailed file information
-            detailed_output_files = {}
+            detailed_output_files: Dict[str, Any] = {}
             total_size = 0
             for file_path in output_files:
                 if Path(file_path).exists():
@@ -279,7 +296,7 @@ class DifferentialExpressionRunner:
 
             # Enhanced metadata with comprehensive information
             metadata = {
-                "tool": self.ctx.diffexp_tool,
+                "tool": diffexp_tool_name,
                 "diffexp_normalization": self.ctx.diffexp_normalization,
                 "diffexp_abundance": self.ctx.diffexp_abundance,
                 "diffexp_dispersion": self.ctx.diffexp_dispersion,
@@ -297,11 +314,14 @@ class DifferentialExpressionRunner:
                 "log2fc_threshold": self.ctx.log2fc_threshold,
                 "pvalue_threshold": self.ctx.pvalue_threshold,
                 "subset": self.ctx.subset,
-                "summary_stats": self.ctx._convert_numpy_for_json(results.get("summary", {})) if results else {},
+                "summary_stats": self.ctx._convert_numpy_for_json(results.get("summary", {}))
+                if isinstance(results, dict)
+                else {},
                 "mmg_summary_stats": self.ctx._convert_numpy_for_json(mmg_results.get("summary", {})) if mmg_results else {},
             }
 
-            self.ctx.checkpoint_manager.mark_stage_complete("differential", metadata=metadata, dry_run=self.ctx.dryrun)
+            if ckpt is not None:
+                ckpt.mark_stage_complete("differential", metadata=metadata, dry_run=self.ctx.dryrun)
 
             return True
 

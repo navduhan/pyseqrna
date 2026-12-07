@@ -144,7 +144,7 @@ def shrink_lfc_summary(
                     bounds=(lo_b, hi_b),
                     method="bounded",
                 )
-                g_hat = float(opt.x)
+                g_hat = float(getattr(opt, "x"))
             shrunk_nat[idx] = g_hat
             # Laplace curvature with positive-definite floor from MM weight
             curv = (1.0 / v_i) + max(0.0, 2.0 * (s2_0 - g_hat * g_hat) / ((s2_0 + g_hat * g_hat) ** 2))
@@ -199,6 +199,8 @@ def shrink_contrast_lfc(
     ln2 = float(np.log(2.0))
     log2_e = 1.0 / ln2
     c_vec = np.asarray(contrast.vector, dtype=np.float64)
+    if np.allclose(c_vec, 0.0):
+        raise DesignMatrixError("Contrast vector cannot be all zeros")
 
     # Estimate Empirical Bayes prior scale S from the unshrunk contrast estimates
     prior_s = _estimate_prior_scale(result.log2_fc * ln2, result.lfc_se * ln2, m_key)
@@ -291,7 +293,10 @@ def shrink_contrast_lfc(
     else:
         hess[:, 0, 0] += 1.0 / s2_0
 
-    post_cov = np.linalg.inv(hess)
+    try:
+        post_cov = np.linalg.inv(hess)
+    except np.linalg.LinAlgError:
+        post_cov = np.linalg.pinv(hess)
     post_sd_nat = np.sqrt(np.maximum(post_cov[:, 0, 0], 1e-12))
 
     shrunk_lfc[v_idx] = gamma[:, 0] * log2_e

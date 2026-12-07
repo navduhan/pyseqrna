@@ -20,7 +20,7 @@ from collections import defaultdict
 import gzip
 from pathlib import Path
 import re
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, TextIO, Tuple
 
 from ..base import QuantificationError
 from .models import BIN_SIZE
@@ -42,19 +42,22 @@ def parse_gff_gtf_attributes(attrs: str) -> Dict[str, str]:
         pair = raw_pair.strip()
         if not pair:
             continue
-        if "=" in pair:
+        eq_idx = pair.find("=")
+        ws_match = re.search(r"\s", pair)
+        ws_idx = ws_match.start() if ws_match else -1
+        if eq_idx != -1 and (ws_idx == -1 or eq_idx < ws_idx):
             k, v = pair.split("=", 1)
             attr_dict[k.strip()] = v.strip().strip('"')
-        elif " " in pair:
-            k, v = pair.split(" ", 1)
+        elif ws_idx != -1:
+            k, v = pair.split(None, 1)
             attr_dict[k.strip()] = v.strip().strip('"')
     return attr_dict
 
 
-def open_annotation(path: Path) -> Iterable[str]:
+def open_annotation(path: Path) -> TextIO:
     """Open plain-text or ``.gz`` compressed GTF/GFF3 annotation files."""
     if path.suffix.lower() == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
+        return gzip.open(path, "rt", encoding="utf-8", errors="replace")  # type: ignore[return-value]
     return open(path, "r", encoding="utf-8", errors="replace")
 
 
@@ -269,8 +272,10 @@ def parse_annotation_features(
 
             if not root_gene:
                 m = re.match(r"^(.+?)(?:\.\d+|-[RT][A-Z0-9]+|_T\d+)$", p_id)
-                root_gene = m.group(1) if m else p_id
-            resolved.append((root_gene, p_id))
+                resolved_gene = str(m.group(1)) if (m and m.group(1)) else p_id
+            else:
+                resolved_gene = root_gene
+            resolved.append((resolved_gene, p_id))
         return resolved
 
     records_to_use = raw_exons if raw_exons else cds_records
