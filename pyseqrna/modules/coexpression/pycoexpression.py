@@ -33,8 +33,8 @@ Dependencies:
 Classes / Functions / Exceptions:
     - PyCoexpression: Built-in gene co-expression clustering using K-Means and Silhouette scores.
 
-:Created: May 21, 2026
-:Updated: December 6, 2026
+:Created: October 16, 2024
+:Updated: November 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

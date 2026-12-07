@@ -30,8 +30,8 @@ Classes / Functions / Exceptions:
     - XrefGeneSetEnricher: Unified ORA and Preranked GSEA analyzer for xref gene-set categories.
     - build_xref_external_url: Constructs external Pathway Browser, InterPro, and Ontology URLs.
 
-:Created: December 5, 2026
-:Updated: December 5, 2026
+:Created: June 3, 2026
+:Updated: November 4, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -346,6 +346,7 @@ class XrefGeneSetEnricher:
         return out
 
     def _decorate_results(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Attach gene symbols and ontology metadata columns to enrichment results."""
         if df is None or df.empty:
             return df
         out = self._hydrate_interpro_descriptions(df)

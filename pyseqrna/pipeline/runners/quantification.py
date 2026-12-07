@@ -9,9 +9,9 @@ and multimapped groups (MMG) analyses. It interfaces with quantification engines
 executes normalization algorithms, and manages checkpoint logging.
 
 Features:
-    - Gene expression quantification using Genomic Overlaps, FeatureCounts, or HTSeq
+    - Gene expression quantification using PyFeatCount, FeatureCounts, or HTSeq
     - Expression count normalization using RPKM, TPM, CPM, or TMM
-    - Multimapped group (MMG) analysis using aligned BAM files
+    - Multimapped gene group (PyMMG) analysis using aligned BAM files
     - Dynamic verification of sorted BAM files before quantification runs
     - Checkpoint metadata generation including summary statistics and output file logs
     - Diagnostic plot generation during normalization stages
@@ -27,7 +27,7 @@ Classes / Functions / Exceptions:
     - QuantificationRunner: Coordinates expression quantification, count normalization, and multimapped groups analyses.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: November 24, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -41,7 +41,7 @@ from datetime import datetime
 
 from ...modules.quantification import create_quantifier, get_available_quantifiers
 from ...modules.normalization import create_normalizer, get_available_normalizers
-from ...modules.multimapped_groups import create_multimapped_groups_analyzer
+from ...modules.pymmg import create_pymmg_analyzer
 
 
 class QuantificationRunner:
@@ -119,8 +119,8 @@ class QuantificationRunner:
 
             self.ctx.logger.info(f"Found {len(bam_files)} BAM files for multimapped groups analysis")
 
-            # Create multimapped groups analyzer
-            mmg_analyzer = create_multimapped_groups_analyzer(
+            # Create PyMMG analyzer
+            mmg_analyzer = create_pymmg_analyzer(
                 bam_files=bam_files,
                 gff_file=self.ctx.feature_file,
                 reference_genome=self.ctx.reference_genome,
@@ -167,7 +167,7 @@ class QuantificationRunner:
                 self.ctx.checkpoint_manager.mark_stage_complete(
                     "multimapped_groups",
                     metadata={
-                        "tool": "multimapped_groups_analyzer",
+                        "tool": "pymmg",
                         "output_files": results.get("output_files", []),
                         "output_file": str(raw_mmg_file) if raw_mmg_file else None,
                         "summary_stats": summary_stats,
@@ -292,7 +292,7 @@ class QuantificationRunner:
                 self.ctx.logger.info("Quantifying reads with the %s annotation: %s", source_name, annotation_file)
 
                 extra_quant_kwargs = {}
-                if self.ctx.quant_method.lower() == "genomic_overlaps":
+                if self.ctx.quant_method.lower() == "pyfeatcount":
                     if getattr(self.ctx, "quant_overlap_mode", None) is not None:
                         extra_quant_kwargs["overlap_mode"] = self.ctx.quant_overlap_mode
                     if getattr(self.ctx, "quant_stranded", None) is not None:

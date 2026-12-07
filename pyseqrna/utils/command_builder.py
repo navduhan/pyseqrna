@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA Command Builder Utilities
 
@@ -9,7 +12,8 @@ Features:
     - Collect option tokens from a config section while skipping pipeline-managed keys and flags
     - Join argv tokens into a command string, quoting every token except shell operators
 
-:Created: December 4, 2026
+:Created: September 11, 2025
+:Updated: October 2, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -76,3 +80,5 @@ def join_command(parts: Iterable[Any]) -> str:
         text = str(part)
         tokens.append(text if text in SHELL_OPERATORS else shlex.quote(text))
     return " ".join(tokens)
+
+__author__ = "Naveen Duhan"

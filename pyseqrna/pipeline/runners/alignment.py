@@ -26,7 +26,7 @@ Classes / Functions / Exceptions:
     - AlignmentRunner: Coordinates the alignment, BAM preparation, and alignment statistics stages of the pipeline.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: September 14, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

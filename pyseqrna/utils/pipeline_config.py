@@ -34,8 +34,8 @@ Classes / Functions / Exceptions:
     - ExecutionConfig: Threads, memory, resume policy, dry-run, and SLURM settings.
     - PipelineConfig: Top-level composite configuration container for PySeqRNA runs.
 
-:Created: December 5, 2026
-:Updated: December 5, 2026
+:Created: November 26, 2025
+:Updated: October 18, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -92,7 +92,7 @@ class QuantificationConfig:
     """Gene quantification, multimapped gene groups (MMG), and normalization configuration."""
 
     skip_quantification: bool = False
-    quant_method: str = "genomic_overlaps"
+    quant_method: str = "pyfeatcount"
     quantification_annotation: str = "reference"
     downstream_count_source: str = "reference"
     quant_overlap_mode: Optional[str] = None
@@ -144,11 +144,13 @@ class DiffExpConfig:
     """Differential expression backend, statistical model, and cutoff configuration."""
 
     skip_diffexp: bool = False
-    diffexp_tool: str = "pydiffexpress"
+    diffexp_tool: str = "pydiffexp"
     diffexp_normalization: str = "median_ratio"
     diffexp_abundance: str = "base_mean"
     diffexp_dispersion: str = "map"
     diffexp_test: str = "wald"
+    diffexp_shrinkage: str = "none"
+    diffexp_filter_by_expr: bool = False
     fdr_threshold: float = 0.05
     log2fc_threshold: float = 1.0
     pvalue_threshold: float = 0.05
@@ -298,7 +300,7 @@ class PipelineConfig:
             ),
             quantification=QuantificationConfig(
                 skip_quantification=getattr(args, "skip_quantification", False),
-                quant_method=getattr(args, "quant_method", "genomic_overlaps"),
+                quant_method=getattr(args, "quant_method", "pyfeatcount"),
                 quantification_annotation=getattr(args, "quantification_annotation", "reference"),
                 downstream_count_source=getattr(args, "downstream_count_source", "reference"),
                 quant_overlap_mode=getattr(args, "quant_overlap_mode", None),
@@ -342,11 +344,13 @@ class PipelineConfig:
             ),
             diffexp=DiffExpConfig(
                 skip_diffexp=getattr(args, "skip_diffexp", False),
-                diffexp_tool=getattr(args, "diffexp_tool", "pydiffexpress"),
+                diffexp_tool=getattr(args, "diffexp_tool", "pydiffexp"),
                 diffexp_normalization=getattr(args, "diffexp_normalization", "median_ratio"),
                 diffexp_abundance=getattr(args, "diffexp_abundance", "base_mean"),
                 diffexp_dispersion=getattr(args, "diffexp_dispersion", "map"),
                 diffexp_test=getattr(args, "diffexp_test", "wald"),
+                diffexp_shrinkage=getattr(args, "diffexp_shrinkage", "none"),
+                diffexp_filter_by_expr=getattr(args, "diffexp_filter_by_expr", False),
                 fdr_threshold=getattr(args, "fdr_threshold", 0.05),
                 log2fc_threshold=log2fc,
                 pvalue_threshold=getattr(args, "pvalue_threshold", 0.05),

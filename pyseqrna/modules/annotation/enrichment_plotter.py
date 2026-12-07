@@ -28,8 +28,8 @@ Dependencies:
 Classes / Functions / Exceptions:
     - EnrichmentPlotterBase: Base plotting engine inherited by GO, KEGG, and Xref plotters.
 
-:Created: December 5, 2026
-:Updated: December 5, 2026
+:Created: June 16, 2026
+:Updated: October 29, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -86,6 +86,7 @@ class EnrichmentPlotterBase:
 
     @staticmethod
     def _truncate_labels(labels: pd.Series, width: int = 48) -> List[str]:
+        """Truncate long ontology or pathway labels to a readable maximum character width."""
         out = []
         for raw in labels.astype(str):
             clean = raw.strip()
@@ -94,7 +95,9 @@ class EnrichmentPlotterBase:
 
     @staticmethod
     def _parse_ratio_series(series: pd.Series) -> pd.Series:
+        """Convert string or numeric gene-ratio entries into floating-point proportions."""
         def _to_float(val: object) -> float:
+            """Parse a single ratio token (e.g. '12/150') or scalar into a float."""
             if pd.isna(val):
                 return np.nan
             text = str(val).strip()
@@ -114,6 +117,7 @@ class EnrichmentPlotterBase:
 
     @staticmethod
     def _save_dual(fig: plt.Figure, png_path: str) -> None:
+        """Save the matplotlib Figure to both 300-DPI PNG and vector PDF files."""
         os.makedirs(os.path.dirname(png_path) or ".", exist_ok=True)
         fig.savefig(png_path, dpi=300, bbox_inches="tight")
         stem, ext = os.path.splitext(png_path)
@@ -130,6 +134,7 @@ class EnrichmentPlotterBase:
         size_by: Optional[str] = "Counts",
         ontology: Optional[str] = None,
     ) -> pd.DataFrame:
+        """Filter, sort, and compute derived plotting columns for top enriched terms."""
         if not isinstance(df, pd.DataFrame):
             raise TypeError("Input df must be a pandas DataFrame.")
 
@@ -198,6 +203,7 @@ class EnrichmentPlotterBase:
 
     @staticmethod
     def _resolve_colormap_and_norm(values: np.ndarray, color_by: str):
+        """Construct a continuous colormap and normalization range for significance shading."""
         cmap_name = "viridis_r" if color_by in {"FDR", "Pvalues"} else "viridis"
         vmin = float(np.nanmin(values)) if values.size else 0.0
         vmax = float(np.nanmax(values)) if values.size else 1.0
@@ -217,6 +223,7 @@ class EnrichmentPlotterBase:
 
     @staticmethod
     def _scale_bubble_sizes(counts: np.ndarray, min_size: float = 70.0, max_size: float = 340.0) -> np.ndarray:
+        """Scale overlap gene counts linearly into marker point areas."""
         if counts.size == 0:
             return np.array([], dtype=float)
         cmin, cmax = float(np.nanmin(counts)), float(np.nanmax(counts))
@@ -226,6 +233,7 @@ class EnrichmentPlotterBase:
 
     @classmethod
     def _add_bubble_size_legend(cls, ax: plt.Axes, counts: np.ndarray, title: str = "Gene Count") -> None:
+        """Attach a representative gene-count bubble size legend to the axes."""
         if counts.size == 0:
             return
         cmin, cmax = int(round(float(np.nanmin(counts)))), int(round(float(np.nanmax(counts))))

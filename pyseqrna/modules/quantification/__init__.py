@@ -5,9 +5,9 @@
 Quantification module for RNA-seq data.
 
 This module provides various quantification methods for RNA-seq data including:
-- featureCounts: Fast and accurate read counting
-- HTSeq-count: Flexible read counting with various overlap modes
-- GenomicOverlaps: Novel method implementing advanced overlap counting algorithms
+- PyFeatCount: Pure-Python single-pass CIGAR-aware feature and exon quantifier
+- featureCounts: Fast external C read counting
+- HTSeq-count: External Python overlap read counting
 
 Usage:
     from pyseqrna.modules.quantification import create_quantifier, get_available_quantifiers
@@ -27,13 +27,12 @@ from typing import Dict, List, Optional, Any
 from .base import BaseQuantifier, QuantificationError
 from .featurecounts import FeatureCountsQuantifier
 from .htseq import HTSeqQuantifier
-from .genomic_overlaps import GenomicOverlapsQuantifier, OverlapMode
+from .pyfeatcount import OverlapMode, PyFeatCountQuantifier
 
-# Available quantifier implementations
 AVAILABLE_QUANTIFIERS = {
+    "pyfeatcount": PyFeatCountQuantifier,
     "featurecounts": FeatureCountsQuantifier,
     "htseq": HTSeqQuantifier,
-    "genomic_overlaps": GenomicOverlapsQuantifier,
 }
 
 
@@ -54,7 +53,7 @@ def get_default_quantifier() -> str:
     Returns:
         Default quantifier name
     """
-    return "genomic_overlaps"
+    return "pyfeatcount"
 
 
 def create_quantifier(
@@ -77,7 +76,7 @@ def create_quantifier(
     Factory function to create quantifier instances.
 
     Args:
-        quantifier_name: Name of the quantifier to create (featurecounts, htseq, genomic_overlaps)
+        quantifier_name: Name of the quantifier to create (pyfeatcount, featurecounts, htseq)
         bam_dict: Dictionary mapping sample names to BAM file paths
         annotation_file: Path to annotation file (GFF/GTF)
         out_dir: Output directory for results
@@ -128,7 +127,7 @@ __all__ = [
     "QuantificationError",
     "FeatureCountsQuantifier",
     "HTSeqQuantifier",
-    "GenomicOverlapsQuantifier",
+    "PyFeatCountQuantifier",
     "OverlapMode",
     "create_quantifier",
     "get_available_quantifiers",

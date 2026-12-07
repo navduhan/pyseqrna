@@ -32,7 +32,7 @@ Classes / Functions / Exceptions:
     - AnnotationRunner: Coordinates GO, KEGG, Reactome, InterPro, and Anatomy enrichment stages.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: October 30, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -74,6 +74,7 @@ class AnnotationRunner:
         self.ctx = pipeline_context
 
     def _has_annotation_source(self) -> bool:
+        """Determine whether online or offline functional annotation inputs are available."""
         return bool(
             getattr(self.ctx, "species", None)
             or getattr(self.ctx, "xref_file", None)
@@ -143,6 +144,7 @@ class AnnotationRunner:
 
     @staticmethod
     def _write_summary_tables(summary_frames: Dict[str, pd.DataFrame], out_dir: Path, stem: str) -> List[str]:
+        """Export combined multi-comparison enrichment summary TSV and Excel workbooks."""
         written: List[str] = []
         non_empty = {name: frame for name, frame in summary_frames.items() if frame is not None and not frame.empty}
         if not non_empty:
@@ -172,6 +174,7 @@ class AnnotationRunner:
         return written
 
     def _collect_coexpression_files(self) -> List[Path]:
+        """Collect non-empty co-expression cluster gene tables for functional enrichment."""
         if not getattr(self.ctx, "enrich_coexpression", False):
             return []
         coexp_dir = Path(self.ctx.output_dir) / "5.Coexpression"
@@ -180,6 +183,7 @@ class AnnotationRunner:
         return sorted(p for p in coexp_dir.rglob("Cluster_*.tsv") if p.is_file() and p.stat().st_size > 0)
 
     def _collect_mmg_files(self, diffexp_dir: Path) -> List[Path]:
+        """Collect differentially expressed MMG member gene lists for functional enrichment."""
         if not getattr(self.ctx, "enrich_mmg", False):
             return []
         diff_genes_dir = diffexp_dir / "diff_genes"

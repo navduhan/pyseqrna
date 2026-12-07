@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA Version Information Module
 
@@ -8,7 +11,7 @@ Features:
     - Exposes version metadata (__version__, __author__, etc.)
 
 :Created: May 20, 2021
-:Updated: May 20, 2026
+:Updated: November 20, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

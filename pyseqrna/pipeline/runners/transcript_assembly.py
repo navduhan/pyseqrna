@@ -10,7 +10,8 @@ preparation and before count quantification.
 Classes:
     TranscriptAssemblyRunner: Runs configured transcript assembly tools.
 
-:Created: June 17, 2026
+:Created: June 17, 2025
+:Updated: June 17, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -28,6 +29,7 @@ class TranscriptAssemblyRunner:
     """Pipeline runner for transcript assembly."""
 
     def __init__(self, pipeline_context):
+        """Initialize the transcript assembly stage runner with the active Pipeline context."""
         self.ctx = pipeline_context
 
     def run_transcript_assembly(self) -> bool:
@@ -154,3 +156,5 @@ class TranscriptAssemblyRunner:
             if isinstance(bam_path, str) and bam_path.endswith(".bam"):
                 bam_files[sample_name] = bam_path
         return bam_files
+
+__author__ = "Naveen Duhan"

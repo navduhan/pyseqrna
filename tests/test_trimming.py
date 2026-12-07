@@ -9,7 +9,7 @@ sequential and multi-process ``TrimmingStats`` FASTQ parsing on paired-end and
 single-end ``.fastq.gz`` inputs.
 
 :Created: January 20, 2025
-:Updated: December 6, 2026
+:Updated: September 9, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

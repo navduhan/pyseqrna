@@ -5,11 +5,11 @@
 PySeqRNA Pipeline Differential Expression Runner
 
 This module coordinates differential gene expression analysis steps. It interfaces with
-statistical packages (DESeq2, edgeR, or PyDiffExpress) to discover differentially expressed genes (DEGs),
+statistical packages (PyDiffExp, DESeq2, or edgeR) to discover differentially expressed genes (DEGs),
 manages target comparisons, filters results by significance thresholds, and archives output logs.
 
 Features:
-    - Statistical testing for DEGs using DESeq2, edgeR, or PyDiffExpress
+    - Statistical testing for DEGs using PyDiffExp, DESeq2, or edgeR
     - Dynamic comparison setup from experimental factor designs
     - Checkpoint evaluation and smart resume verification on tool/normalization changes
     - File tracking including size, modification times, and existence audits
@@ -23,7 +23,7 @@ Dependencies:
     - External packages/tools: R environment with DESeq2/edgeR installed (optional, depends on tool choice)
 
 Classes / Functions / Exceptions:
-    - DifferentialExpressionRunner: Coordinates differential expression analysis steps using DESeq2, edgeR, or PyDiffExpress.
+    - DifferentialExpressionRunner: Coordinates differential expression analysis steps using PyDiffExp, DESeq2, or edgeR.
 
 :Created: May 20, 2021
 :Updated: May 12, 2026
@@ -37,7 +37,10 @@ from datetime import datetime
 
 
 class DifferentialExpressionRunner:
+    """Coordinate differential expression analysis stages using PyDiffExp, DESeq2, or edgeR."""
+
     def __init__(self, pipeline_context):
+        """Initialize the differential expression runner with an active ``Pipeline`` context."""
         self.ctx = pipeline_context
 
     def run_differential_expression(self) -> bool:
@@ -58,12 +61,13 @@ class DifferentialExpressionRunner:
 
             # Check if tool and native component settings match.
             component_matches = True
-            if self.ctx.diffexp_tool == "pydiffexpress":
+            if self.ctx.diffexp_tool == "pydiffexp":
                 component_matches = (
                     stage_metadata.get("diffexp_normalization") == self.ctx.diffexp_normalization
                     and stage_metadata.get("diffexp_abundance") == self.ctx.diffexp_abundance
                     and stage_metadata.get("diffexp_dispersion") == self.ctx.diffexp_dispersion
                     and stage_metadata.get("diffexp_test") == self.ctx.diffexp_test
+                    and stage_metadata.get("diffexp_shrinkage", "none") == getattr(self.ctx, "diffexp_shrinkage", "none")
                 )
             # Thresholds and subsetting change the filtered DEG tables, so they are part of the
             # settings fingerprint too. Keys missing from older checkpoints are not compared.
@@ -76,6 +80,7 @@ class DifferentialExpressionRunner:
             stored_settings = stage_metadata or {}
 
             def _setting_matches(stored, requested) -> bool:
+                """Compare stored checkpoint scalar against requested pipeline parameter."""
                 if isinstance(requested, float) and isinstance(stored, (int, float)):
                     return abs(float(stored) - requested) < 1e-12
                 return stored == requested
@@ -197,6 +202,8 @@ class DifferentialExpressionRunner:
                 diffexp_abundance=self.ctx.diffexp_abundance,
                 diffexp_dispersion=self.ctx.diffexp_dispersion,
                 diffexp_test=self.ctx.diffexp_test,
+                diffexp_shrinkage=getattr(self.ctx, "diffexp_shrinkage", "none"),
+                diffexp_filter_by_expr=getattr(self.ctx, "diffexp_filter_by_expr", False),
                 feature_file=self.ctx.feature_file,
                 source=self.ctx.source,
                 ensembl_assembly=getattr(self.ctx, "ensembl_assembly", None),
@@ -228,13 +235,13 @@ class DifferentialExpressionRunner:
                 stats = diffexp_module.get_summary_stats(results)
                 self.ctx.logger.info("Differential expression completed successfully:")
                 self.ctx.logger.info(f"  - Tool: {self.ctx.diffexp_tool}")
-                if self.ctx.diffexp_tool == "pydiffexpress":
+                if self.ctx.diffexp_tool == "pydiffexp":
                     self.ctx.logger.info(
-                        "  - Components: normalization=%s, abundance=%s, dispersion=%s, test=%s",
+                        "  - Components: normalization=%s, dispersion=%s, test=%s, shrinkage=%s",
                         self.ctx.diffexp_normalization,
-                        self.ctx.diffexp_abundance,
                         self.ctx.diffexp_dispersion,
                         self.ctx.diffexp_test,
+                        getattr(self.ctx, "diffexp_shrinkage", "none"),
                     )
                 self.ctx.logger.info(f"  - Genes: {stats.get('total_genes', 0)}")
                 self.ctx.logger.info(f"  - Samples: {stats.get('total_samples', 0)}")
@@ -277,6 +284,8 @@ class DifferentialExpressionRunner:
                 "diffexp_abundance": self.ctx.diffexp_abundance,
                 "diffexp_dispersion": self.ctx.diffexp_dispersion,
                 "diffexp_test": self.ctx.diffexp_test,
+                "diffexp_shrinkage": getattr(self.ctx, "diffexp_shrinkage", "none"),
+                "diffexp_filter_by_expr": getattr(self.ctx, "diffexp_filter_by_expr", False),
                 "output_file": main_output_file,
                 "output_files": output_files,
                 "detailed_output_files": detailed_output_files,
@@ -299,3 +308,6 @@ class DifferentialExpressionRunner:
         except Exception as e:
             self.ctx.logger.error(f"Differential expression with {self.ctx.diffexp_tool} failed: {e}")
             return False
+
+
+__author__ = "Naveen Duhan"

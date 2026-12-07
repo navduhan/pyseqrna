@@ -8,7 +8,7 @@ This module serves as the main entry point for the PySeqRNA package,
 parsing subcommand arguments and launching the pipeline or specific analyses.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: December 2, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -69,6 +69,10 @@ def main():
     try:
         subcommand = sys.argv[1] if len(sys.argv) > 1 else None
         is_diffexp_subcommand = subcommand == "diffexp"
+        is_pydiffexp_subcommand = subcommand == "pydiffexp"
+        is_pyfeatcount_subcommand = subcommand == "pyfeatcount"
+        is_pymmg_subcommand = subcommand == "pymmg"
+        is_pycoexpression_subcommand = subcommand == "pycoexpression"
         is_alignment_subcommand = subcommand == "alignment"
         is_quantification_subcommand = subcommand == "quantification"
         is_normalization_subcommand = subcommand == "normalization"
@@ -83,9 +87,33 @@ def main():
 
         argument_manager = ArgumentManager()
 
-        from .utils.log_manager import LogManager
+        if print_runtime_banners:
+            from .utils.log_manager import LogManager
 
-        pyseqrna_logger = LogManager(print_end_banner=print_runtime_banners)
+            pyseqrna_logger = LogManager(print_end_banner=print_runtime_banners)
+
+        if is_pydiffexp_subcommand:
+            from .cli.commands.pydiffexp_cmd import run_pydiffexp_subcommand
+
+            sys.exit(run_pydiffexp_subcommand(sys.argv[2:], pyseqrna_logger))
+
+        if is_pyfeatcount_subcommand:
+            args = argument_manager.parse_pyfeatcount_args()
+            from .cli.commands.pyfeatcount_cmd import run_pyfeatcount_subcommand
+
+            sys.exit(run_pyfeatcount_subcommand(args, pyseqrna_logger))
+
+        if is_pymmg_subcommand:
+            args = argument_manager.parse_pymmg_args()
+            from .cli.commands.pymmg_cmd import run_pymmg_subcommand
+
+            sys.exit(run_pymmg_subcommand(args, pyseqrna_logger))
+
+        if is_pycoexpression_subcommand:
+            args = argument_manager.parse_pycoexpression_args()
+            from .cli.commands.pycoexpression_cmd import run_pycoexpression_subcommand
+
+            sys.exit(run_pycoexpression_subcommand(args, pyseqrna_logger))
 
         if is_diffexp_subcommand:
             args = argument_manager.parse_diffexp_args()
@@ -164,6 +192,9 @@ def main():
     finally:
         if pyseqrna_logger is not None:
             pyseqrna_logger.close_logger()
+
+
+__author__ = "Naveen Duhan"
 
 
 if __name__ == "__main__":

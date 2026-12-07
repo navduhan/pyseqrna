@@ -8,7 +8,7 @@ Covers shell quoting, tool parameter propagation, checkpoint invalidation, exact
 differential-expression comparison matching, ``PipelineConfig`` roundtrips, and lazy imports.
 
 :Created: May 18, 2026
-:Updated: December 5, 2026
+:Updated: October 27, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -35,6 +35,7 @@ matplotlib.use("Agg")
 
 
 def _executed_commands(mock_execute):
+    """Verify or execute executed commands."""
     args, _ = mock_execute.call_args
     return args[0]
 
@@ -43,6 +44,7 @@ def _executed_commands(mock_execute):
 
 
 def test_join_command_quotes_paths_but_not_shell_operators():
+    """Verify or execute test join command quotes paths but not shell operators."""
     command = join_command(["hisat2", "-U", "/data/my reads.fq", "|", "samtools", "sort", "-o", "out;x.bam", "-"])
 
     assert " | " in command
@@ -51,6 +53,7 @@ def test_join_command_quotes_paths_but_not_shell_operators():
 
 
 def test_config_option_args_skips_meta_keys_threads_and_na():
+    """Verify or execute test config option args skips meta keys threads and na."""
     params = {
         "index_dir": "hisat2_index",
         "threads": "--threads 120",
@@ -73,6 +76,7 @@ def test_config_option_args_skips_meta_keys_threads_and_na():
 @patch("pyseqrna.modules.alignment.hisat2.Hisat2Aligner.check_index", return_value=True)
 @patch("pyseqrna.modules.alignment.hisat2.Hisat2Aligner.execute_command", return_value={})
 def test_hisat2_applies_alignment_section_and_quotes_paths(mock_execute, _check, _which, _verify, temp_outdir, tmp_path):
+    """Verify or execute test hisat2 applies alignment section and quotes paths."""
     param_dir = tmp_path / "params"
     param_dir.mkdir()
     (param_dir / "hisat2.ini").write_text(
@@ -95,6 +99,7 @@ def test_hisat2_applies_alignment_section_and_quotes_paths(mock_execute, _check,
 @patch("pyseqrna.modules.alignment.bwa.BwaAligner.check_index", return_value=True)
 @patch("pyseqrna.modules.alignment.bwa.BwaAligner.execute_command", return_value={})
 def test_bwa_mem_uses_index_inside_index_dir(mock_execute, _check, _which, _verify, temp_outdir):
+    """Verify or execute test bwa mem uses index inside index dir."""
     aligner = BwaAligner(genome="/ref/genome.fa.gz", out_dir=temp_outdir, cpu_threads=2)
 
     aligner.run_alignment({"s1": ["r1.fq.gz"]}, paired=False)
@@ -111,6 +116,7 @@ def test_bwa_mem_uses_index_inside_index_dir(mock_execute, _check, _which, _veri
 @patch("pyseqrna.modules.alignment.star.StarAligner.check_index", return_value=True)
 @patch("pyseqrna.modules.alignment.star.StarAligner.execute_command", return_value={})
 def test_star_read_files_command_only_for_gzipped_reads(mock_execute, _check, _which, _verify, temp_outdir):
+    """Verify or execute test star read files command only for gzipped reads."""
     aligner = StarAligner(genome="/ref/genome.fa", out_dir=temp_outdir, cpu_threads=2)
 
     aligner.run_alignment({"plain": ["r1.fastq", "r2.fastq"], "gz": ["r1.fq.gz", "r2.fq.gz"]}, paired=True)
@@ -124,6 +130,7 @@ def test_star_read_files_command_only_for_gzipped_reads(mock_execute, _check, _w
 @patch("shutil.which", return_value="/usr/bin/tool")
 @patch("pyseqrna.modules.alignment.star.StarAligner.execute_command", return_value={})
 def test_star_index_supports_gff3_and_scales_sa_index(mock_execute, _which, temp_outdir, tmp_path):
+    """Verify or execute test star index supports gff3 and scales sa index."""
     genome = tmp_path / "genome.fa"
     genome.write_text(">chr1\n" + "ACGT" * 5000 + "\n")
     aligner = StarAligner(genome=str(genome), out_dir=temp_outdir, cpu_threads=2)
@@ -143,6 +150,7 @@ def test_star_index_supports_gff3_and_scales_sa_index(mock_execute, _which, temp
 @patch("shutil.which", return_value="/usr/bin/trimmomatic")
 @patch("pyseqrna.utils.file_manager.FileManager.verify_files_exist", return_value=True)
 def test_trimmomatic_reads_mode_section_and_orders_arguments(_verify, _which, temp_outdir):
+    """Verify or execute test trimmomatic reads mode section and orders arguments."""
     trimmer = TrimmomaticTrimmer(sample_dict={"s1": ["r1.fq.gz", "r2.fq.gz"]}, out_dir=temp_outdir, paired=True, cpu_threads=3)
 
     args = shlex.split(trimmer.prepare_command("s1", ["r1.fq.gz", "r2.fq.gz"]))
@@ -160,6 +168,7 @@ def test_trimmomatic_reads_mode_section_and_orders_arguments(_verify, _which, te
 
 
 def test_rerunning_a_stage_invalidates_downstream_stages(temp_outdir):
+    """Verify or execute test rerunning a stage invalidates downstream stages."""
     manager = CheckpointManager(temp_outdir)
     for stage in ("quality", "trimming", "alignment", "bam_preparation", "quantification", "differential"):
         manager.mark_stage_complete(stage, metadata={"tool": "x"})
@@ -173,6 +182,7 @@ def test_rerunning_a_stage_invalidates_downstream_stages(temp_outdir):
 
 
 def test_checkpoint_save_failure_is_raised(temp_outdir):
+    """Verify or execute test checkpoint save failure is raised."""
     manager = CheckpointManager(temp_outdir)
     manager.checkpoint_file = Path(temp_outdir) / "missing_dir" / "checkpoint.json"
 
@@ -181,6 +191,7 @@ def test_checkpoint_save_failure_is_raised(temp_outdir):
 
 
 def _pipeline(temp_outdir, **kwargs):
+    """Verify or execute pipeline."""
     return Pipeline(
         input_file="dummy_input.txt",
         samples_path="dummy_samples",
@@ -193,6 +204,7 @@ def _pipeline(temp_outdir, **kwargs):
 
 
 def test_resume_skip_reruns_stage_when_settings_changed(temp_outdir):
+    """Verify or execute test resume skip reruns stage when settings changed."""
     pipeline = _pipeline(temp_outdir, resume_policy="skip")
 
     assert pipeline._ask_user_rerun_stage("quality", "fastqc") is False
@@ -200,6 +212,7 @@ def test_resume_skip_reruns_stage_when_settings_changed(temp_outdir):
 
 
 def test_pipeline_fails_when_required_inputs_are_missing(temp_outdir):
+    """Verify or execute test pipeline fails when required inputs are missing."""
     pipeline = _pipeline(temp_outdir, resume="quantification", resume_policy="skip")
     pipeline.setup = lambda: True
     pipeline._log_pipeline_status_for_current_run = lambda: None
@@ -218,6 +231,7 @@ def test_pipeline_fails_when_required_inputs_are_missing(temp_outdir):
 
 
 def test_cli_can_turn_off_booleans_set_in_config(tmp_path, monkeypatch):
+    """Verify or execute test cli can turn off booleans set in config."""
     config_file = tmp_path / "run.ini"
     config_file.write_text(
         "[General]\n"
@@ -243,6 +257,7 @@ def test_cli_can_turn_off_booleans_set_in_config(tmp_path, monkeypatch):
 
 
 def test_volcano_highlights_genes_by_fdr(temp_outdir, monkeypatch):
+    """Verify or execute test volcano highlights genes by fdr."""
     deg = pd.DataFrame(
         {
             "Gene": ["sig", "raw_only", "ns"],
@@ -346,3 +361,5 @@ def test_top_level_package_import_is_lazy():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+__author__ = "Naveen Duhan"

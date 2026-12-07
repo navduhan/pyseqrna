@@ -29,7 +29,7 @@ Classes / Functions / Exceptions:
     - QualityControl: Abstract base class outlining standard quality control, execution, and validation interfaces.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: August 11, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

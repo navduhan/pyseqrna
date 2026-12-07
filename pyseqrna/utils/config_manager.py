@@ -124,17 +124,17 @@ class ConfigManager:
             "aligner": {"type": "str", "choices": ["STAR", "hisat2", "bowtie2"]},
             "quantifier": {
                 "type": "str",
-                "choices": ["featureCounts", "htseq-count", "genomic_overlaps"],
+                "choices": ["pyfeatcount", "PyFeatCount", "featureCounts", "htseq-count"],
             },
             "de_tool": {
                 "type": "str",
                 "choices": [
+                    "pydiffexp",
+                    "PyDiffExp",
                     "DESeq2",
                     "edgeR",
-                    "PyDiffExpress",
                     "deseq2",
                     "edger",
-                    "pydiffexpress",
                 ],
             },
         },
@@ -385,8 +385,8 @@ class ConfigManager:
         tools_params = {
             "trimmer": ("trim_galore", str),
             "aligner": ("STAR", str),
-            "quantifier": ("genomic_overlaps", str),
-            "de_tool": ("DESeq2", str),
+            "quantifier": ("pyfeatcount", str),
+            "de_tool": ("pydiffexp", str),
         }
         for param, (default, data_type) in tools_params.items():
             setattr(options, param, get_config_value("Tools", param, default, data_type))
@@ -834,3 +834,6 @@ class ConfigManager:
         safe_config_file_name = str(config_file_name).replace("\n", "").replace("\r", "")
         self.logger.warning(f"No valid tool config found for {safe_config_file_name}")
         return {}
+
+
+__author__ = "Naveen Duhan"

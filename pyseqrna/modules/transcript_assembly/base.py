@@ -12,7 +12,8 @@ Classes:
     TranscriptAssemblyError: Exception raised for transcript assembly failures.
     BaseTranscriptAssembler: Abstract base class for transcript assemblers.
 
-:Created: June 17, 2026
+:Created: June 12, 2025
+:Updated: June 17, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -175,3 +176,5 @@ class BaseTranscriptAssembler(ABC):
     @abstractmethod
     def run(self) -> Dict[str, Any]:
         """Run transcript assembly and return output metadata."""
+
+__author__ = "Naveen Duhan"

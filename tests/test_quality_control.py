@@ -8,7 +8,7 @@ Tests ``FastQCQualityControl`` initialization, command construction, and post-tr
 paired-end tuple/list sample dictionary handling.
 
 :Created: January 20, 2025
-:Updated: December 6, 2026
+:Updated: August 11, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

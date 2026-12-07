@@ -9,7 +9,7 @@ KEGG Pathway ORA/GSEA, Reactome, InterPro domains, Anatomy/Plant Ontology (``PO:
 species registry resolution, and standalone CLI execution.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: November 4, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -310,6 +310,7 @@ def test_gff_and_gtf_id_mapping_formats_and_bulk_kegg_rest(tmp_path):
     calls = []
 
     def fake_q_text(op, arg1, arg2=None):
+        """Verify or execute fake q text."""
         calls.append((op, arg1, arg2))
         if op == "list":
             return "path:hsa04110\tCell cycle - Homo sapiens (human)\npath:hsa04115\tp53 signaling pathway - Homo sapiens (human)\n"
@@ -674,6 +675,7 @@ def test_ensembl_xref_go_evidence_kegg_crosswalk_and_new_enrichers(tmp_path, mon
 
     # 2. KEGG REST + Ensembl xref Entrez crosswalk (KEGG returns numeric Entrez IDs 839501..839506 -> mapped to AT1G010x0!)
     def fake_kegg_q_text(op, arg1, arg2=None):
+        """Verify or execute fake kegg q text."""
         if op == "list":
             return "path:ath00592\talpha-Linolenic acid metabolism - Arabidopsis thaliana\npath:ath01100\tMetabolic pathways - Arabidopsis thaliana\n"
         if op == "link":
@@ -748,3 +750,4 @@ def test_ensembl_xref_go_evidence_kegg_crosswalk_and_new_enrichers(tmp_path, mon
     assert (cli_out / "6.Functional_Annotation" / "InterPro_Domains" / "Stress-Ctrl_Interpro.csv").exists()
     assert (cli_out / "6.Functional_Annotation" / "Anatomy_Ontology" / "Stress-Ctrl_Anatomy.csv").exists()
 
+__author__ = "Naveen Duhan"

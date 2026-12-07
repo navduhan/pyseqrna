@@ -21,7 +21,7 @@ Features:
     - PipelineConfig: Structured typed configuration sections for pipeline runs
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: October 5, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -61,6 +61,7 @@ _LAZY_UTILS = {
 
 
 def __getattr__(name: str) -> Any:
+    """Lazily import and cache utility classes exposed in ``__all__``."""
     if name in _LAZY_UTILS:
         mod_path, attr = _LAZY_UTILS[name]
         module = import_module(mod_path, __name__)
@@ -71,4 +72,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
+    """Return sorted module attribute names including lazily imported utilities."""
     return sorted(set(globals().keys()) | set(__all__))

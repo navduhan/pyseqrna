@@ -6,10 +6,10 @@ Unit Tests for Quantification and Multimapped Groups Modules
 
 Tests ``FeatureCountsQuantifier`` command building and verifies exact parity between
 sequential and multi-process ``ProcessPoolExecutor`` execution for
-``GenomicOverlapsQuantifier`` and ``MultimappedGroupsAnalyzer``.
+``PyFeatCountQuantifier`` and ``PyMMGAnalyzer``.
 
 :Created: January 20, 2025
-:Updated: December 6, 2026
+:Updated: November 25, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -23,12 +23,14 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from pyseqrna.modules.multimapped_groups import (
-    MultimappedGroupsAnalyzer,
+from pyseqrna.modules.pymmg import (
+    PyMMGAnalyzer,
     filter_mmg_fasta_by_ids,
+    genes_overlapping_read_binned,
+    reverse_complement,
 )
 from pyseqrna.modules.quantification.featurecounts import FeatureCountsQuantifier as FeatureCounts
-from pyseqrna.modules.quantification.genomic_overlaps import GenomicOverlapsQuantifier, OverlapMode
+from pyseqrna.modules.quantification.pyfeatcount import OverlapMode, PyFeatCountQuantifier
 
 
 @pytest.fixture
@@ -91,7 +93,7 @@ def _create_mini_gff_and_bams(base_dir: Path) -> tuple[Path, dict[str, str]]:
     Create a miniature GFF3 annotation and three coordinate-sorted, indexed BAM files.
 
     Includes uniquely mapped and NH>1 multi-mapped alignments across two genes so both
-    ``GenomicOverlapsQuantifier`` and ``MultimappedGroupsAnalyzer`` can be verified.
+    ``PyFeatCountQuantifier`` and ``PyMMGAnalyzer`` can be verified.
 
     Args:
         base_dir: Temporary directory for synthetic GFF3 and BAM files.
@@ -179,31 +181,31 @@ def _create_mini_gff_and_bams(base_dir: Path) -> tuple[Path, dict[str, str]]:
     return gff_path, bam_dict
 
 
-def test_genomic_overlaps_parallel_matches_sequential(tmp_path):
-    """Verify ProcessPoolExecutor GenomicOverlapsQuantifier matches sequential quantification."""
+def test_pyfeatcount_parallel_matches_sequential(tmp_path):
+    """Verify ProcessPoolExecutor PyFeatCountQuantifier matches sequential quantification."""
     gff_path, bam_dict = _create_mini_gff_and_bams(tmp_path)
 
-    seq_q = GenomicOverlapsQuantifier(
+    seq_q = PyFeatCountQuantifier(
         bam_dict=bam_dict,
         annotation_file=str(gff_path),
         out_dir=str(tmp_path / "go_seq"),
         overlap_mode=OverlapMode.UNION,
         filter_strategy="strict",
         min_mapping_quality=10,
-        count_multi_mapping=False,
+        multi_mapping_mode="none",
         cpu_threads=1,
     )
     seq_q.parallel_samples = 1
     df_seq = seq_q.run()
 
-    par_q = GenomicOverlapsQuantifier(
+    par_q = PyFeatCountQuantifier(
         bam_dict=bam_dict,
         annotation_file=str(gff_path),
         out_dir=str(tmp_path / "go_par"),
         overlap_mode=OverlapMode.UNION,
         filter_strategy="strict",
         min_mapping_quality=10,
-        count_multi_mapping=False,
+        multi_mapping_mode="none",
         cpu_threads=3,
     )
     par_q.parallel_samples = 3
@@ -214,13 +216,13 @@ def test_genomic_overlaps_parallel_matches_sequential(tmp_path):
     assert (int(row_g1["S1"]), int(row_g1["S2"]), int(row_g1["S3"])) == (3, 6, 9)
 
 
-def test_multimapped_groups_parallel_matches_sequential(tmp_path):
-    """Verify ProcessPoolExecutor MultimappedGroupsAnalyzer captures 0x100 secondary paralogs and matches sequential."""
+def test_pymmg_parallel_matches_sequential(tmp_path):
+    """Verify ProcessPoolExecutor PyMMGAnalyzer captures 0x100 secondary paralogs and matches sequential."""
     gff_path, bam_dict = _create_mini_gff_and_bams(tmp_path)
     genome_fa = tmp_path / "mini_genome.fa"
     genome_fa.write_text(">chr1\n" + ("ACGT" * 500) + "\n", encoding="utf-8")
 
-    seq_mmg = MultimappedGroupsAnalyzer(
+    seq_mmg = PyMMGAnalyzer(
         bam_files=bam_dict,
         gff_file=str(gff_path),
         reference_genome=str(genome_fa),
@@ -231,7 +233,7 @@ def test_multimapped_groups_parallel_matches_sequential(tmp_path):
     )
     res_seq = seq_mmg.run(save_results=True)
 
-    par_mmg = MultimappedGroupsAnalyzer(
+    par_mmg = PyMMGAnalyzer(
         bam_files=bam_dict,
         gff_file=str(gff_path),
         reference_genome=str(genome_fa),
@@ -259,7 +261,7 @@ def test_mmg_support_gated_inverted_index_collapse_and_hyphenated_genes(tmp_path
         "##gff-version 3\nchr1\t.\tgene\t1\t200\t.\t+\t.\tID=HLA-A\nchr2\t.\tgene\t1\t200\t.\t+\t.\tID=HLA-B\n",
         encoding="utf-8",
     )
-    analyzer = MultimappedGroupsAnalyzer(
+    analyzer = PyMMGAnalyzer(
         bam_files={"S1": "a.bam", "S2": "b.bam"},
         gff_file=str(gff_path),
         out_dir=str(tmp_path / "out"),
@@ -306,8 +308,6 @@ def test_mmg_support_gated_inverted_index_collapse_and_hyphenated_genes(tmp_path
 
 def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
     """Verify spliced member/representative/footprint FASTA generation, reverse-complementing, and DEG subsetting."""
-    from pyseqrna.modules.multimapped_groups.analyzer import _reverse_complement
-
     exon1_seq = "ATGGCCATTGTAATGGGCCGCTGAAAGGGTGCCCGATAG"  # 39 bp
     intron_seq = "GTAAGT" + ("T" * 30) + "TTGCAG"  # 42 bp
     exon2_seq = "CCGGTTAACCGGTTAACCGGTTAACCGGTTAA"  # 32 bp
@@ -319,9 +319,9 @@ def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
     # On '-' strand, genomic forward carries revcomp(exon2) + revcomp(intron) + revcomp(exon1_mut)
     chr2_seq = (
         ("N" * 30)
-        + _reverse_complement(exon2_seq)
-        + _reverse_complement(intron_seq)
-        + _reverse_complement(paralog_spliced[: len(exon1_seq)])
+        + reverse_complement(exon2_seq)
+        + reverse_complement(intron_seq)
+        + reverse_complement(paralog_spliced[: len(exon1_seq)])
         + ("N" * 30)
     )
 
@@ -357,7 +357,7 @@ def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
     )
 
     out_dir = tmp_path / "mmg_out"
-    analyzer = MultimappedGroupsAnalyzer(
+    analyzer = PyMMGAnalyzer(
         bam_files={"S1": str(tmp_path / "S1.bam"), "S2": str(tmp_path / "S2.bam")},
         gff_file=str(gff_path),
         reference_genome=str(genome_fa),
@@ -394,8 +394,6 @@ def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
 
 def test_mmg_4kb_sorted_bin_lookup_handles_boundary_and_spliced_reads(tmp_path):
     """Verify 4096 bp sorted genomic bins handle bin-boundary and multi-kb spliced reads accurately."""
-    from pyseqrna.modules.multimapped_groups.analyzer import _genes_overlapping_read_binned
-
     gff_path = tmp_path / "bins.gff3"
     gff_path.write_text(
         "\n".join(
@@ -412,7 +410,7 @@ def test_mmg_4kb_sorted_bin_lookup_handles_boundary_and_spliced_reads(tmp_path):
         + "\n",
         encoding="utf-8",
     )
-    analyzer = MultimappedGroupsAnalyzer(
+    analyzer = PyMMGAnalyzer(
         bam_files={"S1": "a.bam"},
         gff_file=str(gff_path),
         out_dir=str(tmp_path / "out"),
@@ -435,11 +433,11 @@ def test_mmg_4kb_sorted_bin_lookup_handles_boundary_and_spliced_reads(tmp_path):
             return self._blocks
 
     # Unspliced read crossing bin 0 -> bin 1 boundary (4090..4110)
-    ov_boundary = _genes_overlapping_read_binned(_FakeRead([(4090, 4110)]), bins, analyzer.bin_size, 1, 0.0)
+    ov_boundary = genes_overlapping_read_binned(_FakeRead([(4090, 4110)]), bins, analyzer.bin_size, 1, 0.0)
     assert ov_boundary == {"G_BOUNDARY": 20}
 
     # Spliced read jumping from 4085..4100 over G_INTRON_BYPASSED to 25010..25040
-    ov_spliced = _genes_overlapping_read_binned(
+    ov_spliced = genes_overlapping_read_binned(
         _FakeRead([(4085, 4100), (25010, 25040)]),
         bins,
         analyzer.bin_size,
@@ -449,7 +447,7 @@ def test_mmg_4kb_sorted_bin_lookup_handles_boundary_and_spliced_reads(tmp_path):
     assert ov_spliced == {"G_BOUNDARY": 15, "G_DISTAL": 30}
 
 
-def test_genomic_overlaps_spliced_intron_modes_and_ambiguity(tmp_path):
+def test_pyfeatcount_spliced_intron_modes_and_ambiguity(tmp_path):
     """Verify CIGAR N intron skips, Union/IntersectionStrict/IntersectionNotEmpty, and ambiguity handling."""
     pysam = pytest.importorskip("pysam")
 
@@ -509,7 +507,7 @@ def test_genomic_overlaps_spliced_intron_modes_and_ambiguity(tmp_path):
 
     counts_by_mode = {}
     for mode in (OverlapMode.UNION, OverlapMode.INTERSECTION_STRICT, OverlapMode.INTERSECTION_NOT_EMPTY):
-        q = GenomicOverlapsQuantifier(
+        q = PyFeatCountQuantifier(
             bam_dict={"S1": str(bam_path)},
             annotation_file=str(gtf_path),
             out_dir=str(tmp_path / f"out_{mode.value}"),
@@ -538,7 +536,7 @@ def test_genomic_overlaps_spliced_intron_modes_and_ambiguity(tmp_path):
     assert counts_by_mode[OverlapMode.INTERSECTION_NOT_EMPTY]["GENE_OV1"] == 1
 
 
-def test_genomic_overlaps_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
+def test_pyfeatcount_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
     """Verify paired-end dUTP fragment counting, auto-strand inference, .gtf.gz StringTie IDs, and EM rescue."""
     import gzip
 
@@ -619,7 +617,7 @@ def test_genomic_overlaps_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
 
     # 1) Auto-stranded unique counting
     out_auto = tmp_path / "auto_unique"
-    q_auto = GenomicOverlapsQuantifier(
+    q_auto = PyFeatCountQuantifier(
         bam_dict={"S1": str(bam_path)},
         annotation_file=str(gtf_gz),
         out_dir=str(out_auto),
@@ -633,7 +631,7 @@ def test_genomic_overlaps_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
     assert (out_auto / "Quantification_Summary.tsv").is_file()
 
     # 2) Fractional (50/50 -> +10 each) vs 2-stage EM (90/10 -> +18 / +2)
-    q_frac = GenomicOverlapsQuantifier(
+    q_frac = PyFeatCountQuantifier(
         bam_dict={"S1": str(bam_path)},
         annotation_file=str(gtf_gz),
         out_dir=str(tmp_path / "frac"),
@@ -643,7 +641,7 @@ def test_genomic_overlaps_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
     df_frac = q_frac.run().set_index("Gene")["S1"].to_dict()
     assert (df_frac["PARA_HIGH"], df_frac["PARA_LOW"]) == (28, 12)
 
-    q_em = GenomicOverlapsQuantifier(
+    q_em = PyFeatCountQuantifier(
         bam_dict={"S1": str(bam_path)},
         annotation_file=str(gtf_gz),
         out_dir=str(tmp_path / "em"),
@@ -654,7 +652,7 @@ def test_genomic_overlaps_paired_dutp_auto_strand_stringtie_gz_and_em(tmp_path):
     assert (df_em["PARA_HIGH"], df_em["PARA_LOW"]) == (36, 4)
 
 
-def test_genomic_overlaps_exact_parity_against_htseq_count(tmp_path):
+def test_pyfeatcount_exact_parity_against_htseq_count(tmp_path):
     """Head-to-head parity test against external htseq-count across modes and strandedness."""
     import shutil
     import subprocess
@@ -755,7 +753,7 @@ def test_genomic_overlaps_exact_parity_against_htseq_count(tmp_path):
                     gid, cnt = line.split("\t")
                     ht_counts[gid] = int(cnt)
 
-            go_q = GenomicOverlapsQuantifier(
+            go_q = PyFeatCountQuantifier(
                 bam_dict={"S1": str(bam_path)},
                 annotation_file=str(gtf_path),
                 out_dir=str(tmp_path / f"go_{go_mode.value}_{strand_opt}"),

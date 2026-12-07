@@ -578,9 +578,9 @@ class DryRunManager:
                 report_lines.append("")
                 continue
 
-            if op_type == "genomic_overlaps_internal":
-                # Special handling for GenomicOverlaps internal operations
-                report_lines.append("GENOMIC OVERLAPS INTERNAL OPERATIONS:")
+            if op_type == "pyfeatcount_internal":
+                # Special handling for PyFeatCount internal operations
+                report_lines.append("PYFEATCOUNT INTERNAL OPERATIONS:")
                 report_lines.append("-" * 30)
 
                 # Group by operation type
@@ -732,3 +732,5 @@ class DryRunManager:
             self.logger.info("Dry-run session completed successfully")
         elif self.enabled:
             self.logger.warning("Dry-run session completed with errors")
+
+__author__ = "Naveen Duhan"

@@ -13,8 +13,8 @@ unused engines:
 - annotation: Ensembl FTP xref, GFF/GTF, Gene Ontology, KEGG, Reactome, InterPro, and Anatomy modules
 - clustering: Sample similarity clustering modules
 - coexpression: Gene co-expression analysis modules
-- diffexp: Differential expression analysis modules (DESeq2, edgeR, PyDiffExpress)
-- multimapped_groups: Multimapped read groups analysis modules
+- diffexp: Differential expression analysis modules (PyDiffExp, DESeq2, edgeR)
+- pymmg: Multimapped gene group quantification and sequence rescue modules
 - normalization: Count normalization modules (RPKM, FPKM, TPM, CPM)
 - quality: Quality control and assessment modules
 - quantification: Feature counting and quantification modules
@@ -24,7 +24,7 @@ unused engines:
 - visualization: Data visualization and plotting modules
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: November 19, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -42,7 +42,7 @@ __all__ = [
     "clustering",
     "coexpression",
     "diffexp",
-    "multimapped_groups",
+    "pymmg",
     "normalization",
     "quality",
     "quantification",
@@ -54,6 +54,7 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
+    """Lazily import and cache submodules listed in ``__all__`` on first attribute access."""
     if name in __all__:
         module = import_module(f".{name}", __name__)
         globals()[name] = module
@@ -62,4 +63,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
+    """Return sorted module attributes including lazily exposed subpackages."""
     return sorted(set(globals().keys()) | set(__all__))

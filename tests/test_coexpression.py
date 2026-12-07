@@ -9,8 +9,8 @@ Verifies matrix loading, replicate collapsing, Silhouette-based optimal K select
 ``float * NoneType`` crashes), user ``param_dir`` override precedence, duplicate gene
 ID resilience, and ``DownstreamRunner.run_coexpression_analysis`` end-to-end execution.
 
-:Created: May 21, 2026
-:Updated: December 6, 2026
+:Created: February 14, 2025
+:Updated: November 6, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

@@ -10,7 +10,7 @@ directory layouts), cached ``trimming_statistics.csv`` reuse, and per-sample
 multi-process ``ProcessPoolExecutor`` BAM fallback.
 
 :Created: January 20, 2025
-:Updated: December 6, 2026
+:Updated: October 9, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

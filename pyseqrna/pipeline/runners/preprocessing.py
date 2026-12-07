@@ -26,7 +26,7 @@ Classes / Functions / Exceptions:
     - PreProcessingRunner: Coordinates preprocessing steps including raw quality control, trimming, and post-trimming quality control.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: August 27, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

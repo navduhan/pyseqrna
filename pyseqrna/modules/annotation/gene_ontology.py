@@ -36,7 +36,7 @@ Exceptions:
     GeneOntologyError - Custom exception for Gene Ontology-related errors.
 
 :Created: January 5, 2022
-:Updated: December 5, 2026
+:Updated: October 28, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -315,6 +315,7 @@ class GeneOntology:
         )
 
     def _validate_inputs(self) -> None:
+        """Verify required annotation inputs and configuration options before enrichment."""
         if self.key_type in {"gaf", "gmt"}:
             custom_path = self.gaf_file if self.key_type == "gaf" else self.gmt_file
             if not custom_path or not Path(custom_path).exists():
@@ -335,9 +336,11 @@ class GeneOntology:
 
     @staticmethod
     def _is_mocked(method: Any) -> bool:
+        """Check whether a method or callable has been replaced by unittest.mock."""
         return hasattr(method, "assert_called") or type(method).__module__.startswith("unittest.mock")
 
     def _load_gff_lengths_and_symbols(self) -> None:
+        """Extract effective gene lengths and symbols from GFF3/GTF annotations."""
         if not self.gff or not Path(self.gff).exists():
             return
         try:
@@ -353,6 +356,7 @@ class GeneOntology:
             self.logger.debug(f"Could not extract exon lengths from GFF {self.gff}: {exc}")
 
     def _load_go_annotations(self) -> None:
+        """Load Gene Ontology term mappings from Ensembl FTP xrefs, GAF/GMT, or NCBI."""
         try:
             obo_terms = None
             obo_ancestors = None
@@ -457,6 +461,7 @@ class GeneOntology:
             raise GeneOntologyError(f"Failed to load GO annotations: {str(e)}") from e
 
     def _get_request(self, url: str, **params):
+        """Perform an HTTP GET request using the configured retry-capable session."""
         try:
             if params:
                 response = self._session.get(url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
@@ -469,6 +474,7 @@ class GeneOntology:
 
     @staticmethod
     def _add_attribute_node(root: ElementTree.Element, attr: str) -> None:
+        """Append an Attribute XML element to a BioMart Query Dataset node."""
         attr_el = ElementTree.SubElement(root, "Attribute")
         attr_el.set("name", attr)
 
@@ -513,6 +519,7 @@ class GeneOntology:
             raise GeneOntologyError(f"BioMart query failed: {str(e)}") from e
 
     def _preprocess_biomart(self, data: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+        """Download and parse legacy Ensembl BioMart Gene Ontology annotations."""
         if data is None or data.empty:
             return pd.DataFrame(columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), 0
 
@@ -548,6 +555,7 @@ class GeneOntology:
         return pd.DataFrame(final_rows, columns=["ID", "Term", "Ontology", "Gene", "Gene_length"]), bg_count
 
     def _parse_go_ncbi(self, taxid: str) -> Tuple[pd.DataFrame, int]:
+        """Download and parse NCBI gene2go annotations for the target taxonomy ID."""
         urls = [
             f"https://bioinfo.usu.edu/pyseqrnautils/api/go/?taxid={taxid}",
             f"http://bioinfo.usu.edu/pyseqrnautils/api/go/?taxid={taxid}",
@@ -610,6 +618,7 @@ class GeneOntology:
             raise GeneOntologyError(f"Failed to parse NCBI GO data: {str(e)}") from e
 
     def _parse_gff(self, gff_file: str) -> pd.DataFrame:
+        """Parse GFF3/GTF feature attributes to map transcript/CDS IDs to canonical genes."""
         try:
             self.logger.info(f"Parsing GFF/GTF gene mappings from: {gff_file}")
             return parse_gff_id_mapping(gff_file)
@@ -621,9 +630,11 @@ class GeneOntology:
         return adjust_pvalues(pvalues, method=method).tolist()
 
     def _read_gene_list(self, file: Union[str, Path, Iterable[str], pd.DataFrame]) -> pd.DataFrame:
+        """Load query gene identifiers from a text, CSV, TSV, or Excel input file."""
         return read_gene_list_input(file, error_cls=GeneOntologyError)
 
     def _prepare_query_and_display_maps(self, user_df: pd.DataFrame) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
+        """Harmonize query gene identifiers against the background annotation universe."""
         raw_genes = user_df["Gene"].astype(str).tolist()
         id_to_display: Dict[str, str] = {}
         symbol_map: Dict[str, str] = dict(self.xref_symbols)
@@ -660,6 +671,7 @@ class GeneOntology:
         return raw_genes, id_to_display, symbol_map
 
     def _annotate_gene_symbols(self, results_df: pd.DataFrame, gff_symbols: Dict[str, str]) -> pd.DataFrame:
+        """Attach human-readable gene symbols to enriched term gene lists."""
         if results_df is None or results_df.empty or not self.add_gene_names:
             return results_df
 
@@ -702,6 +714,7 @@ class GeneOntology:
         return results_df
 
     def _build_term_gene_sets(self) -> Dict[str, FrozenSet[str]]:
+        """Group annotated background genes into ontology or pathway term sets."""
         if self.df is None or self.df.empty:
             return {}
         out: Dict[str, FrozenSet[str]] = {}

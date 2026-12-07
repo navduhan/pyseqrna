@@ -20,7 +20,7 @@ Functions:
     get_default_annotation_service - Get the default annotation service name.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: November 3, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

@@ -1,12 +1,15 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 PySeqRNA CLI Differential Expression Command
 
 This module implements the standalone differential expression subcommand for the PySeqRNA CLI.
-It conducts statistical tests to identify differentially expressed genes (DEGs) using DESeq2, edgeR, or PyDiffExpress.
+It conducts statistical tests to identify differentially expressed genes (DEGs) using PyDiffExp, DESeq2, or edgeR.
 
 Features:
     - Standalone command-line runner for differential expression analysis
-    - Interfaces with DESeq2, edgeR, and PyDiffExpress statistical backends
+    - Interfaces with PyDiffExp, DESeq2, and edgeR statistical backends
     - Automatically parses or infers sample combinations and target comparisons
     - Supports user-defined FDR, fold-change, and P-value threshold filtering
     - Outputs summary metrics regarding total assessed genes and significant up/down DEGs
@@ -80,13 +83,13 @@ def run_diffexp_subcommand(args, pyseqrna_logger) -> int:
 
     pyseqrna_logger.info("Running standalone differential expression analysis")
     pyseqrna_logger.info(f"Differential expression tool: {args.diffexp_tool}")
-    if args.diffexp_tool == "pydiffexpress":
+    if args.diffexp_tool == "pydiffexp":
         pyseqrna_logger.info(
-            "PyDiffExpress components: normalization=%s, abundance=%s, dispersion=%s, test=%s",
+            "PyDiffExp components: normalization=%s, dispersion=%s, test=%s, shrinkage=%s",
             args.diffexp_normalization,
-            args.diffexp_abundance,
             args.diffexp_dispersion,
             args.diffexp_test,
+            getattr(args, "diffexp_shrinkage", "none"),
         )
     pyseqrna_logger.info(f"Comparisons: {comparisons}")
     pyseqrna_logger.info(f"Count matrix: {args.counts}")
@@ -119,6 +122,8 @@ def run_diffexp_subcommand(args, pyseqrna_logger) -> int:
         diffexp_abundance=args.diffexp_abundance,
         diffexp_dispersion=args.diffexp_dispersion,
         diffexp_test=args.diffexp_test,
+        diffexp_shrinkage=getattr(args, "diffexp_shrinkage", "none"),
+        diffexp_filter_by_expr=getattr(args, "diffexp_filter_by_expr", False),
         feature_file=getattr(args, "feature_file", None),
         source=getattr(args, "source", "ENSEMBL"),
         ensembl_assembly=getattr(args, "ensembl_assembly", None),
@@ -136,3 +141,6 @@ def run_diffexp_subcommand(args, pyseqrna_logger) -> int:
     pyseqrna_logger.info(f"  - Genes with significant results: {stats.get('genes_with_significant_results', 0)}")
 
     return 0
+
+
+__author__ = "Naveen Duhan"

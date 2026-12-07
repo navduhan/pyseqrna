@@ -14,7 +14,7 @@ Classes / Exceptions:
     - CoexpressionError: Custom exception raised on co-expression input or execution errors.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: October 19, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

@@ -12,7 +12,8 @@ Functions:
     get_available_transcript_assemblers: Return supported assembler names.
     create_transcript_assembler: Factory for assembler implementations.
 
-:Created: June 17, 2026
+:Created: June 12, 2025
+:Updated: June 17, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -99,3 +100,5 @@ __all__ = [
     "create_transcript_assembler",
     "get_available_transcript_assemblers",
 ]
+
+__author__ = "Naveen Duhan"

@@ -26,7 +26,7 @@ Classes / Functions / Exceptions:
     - run_annotation_subcommand: Entry point for executing standalone functional annotation.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: October 27, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

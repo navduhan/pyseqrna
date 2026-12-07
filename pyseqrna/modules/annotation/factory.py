@@ -33,7 +33,7 @@ Classes / Functions / Exceptions:
     - create_xref_enricher: Create a Reactome, InterPro domain, or Anatomy ontology analyzer.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: October 26, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

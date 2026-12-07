@@ -37,7 +37,7 @@ Exceptions:
     PathwayError - Custom exception for pathway-related errors.
 
 :Created: January 10, 2022
-:Updated: December 5, 2026
+:Updated: October 28, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -221,9 +221,11 @@ class Pathway:
 
     @staticmethod
     def _is_mocked(method: Any) -> bool:
+        """Check whether a method or callable has been replaced by unittest.mock."""
         return hasattr(method, "assert_called") or type(method).__module__.startswith("unittest.mock")
 
     def _initialize_pathway_data(self) -> None:
+        """Fetch and cache KEGG organism pathway links and pathway descriptions."""
         if self.keyType == "gmt":
             if not self.gmt_file or not Path(self.gmt_file).exists():
                 raise PathwayError(f"Custom pathway GMT file not found: {self.gmt_file}")
@@ -322,6 +324,7 @@ class Pathway:
             raise PathwayError(f"Unsupported keyType '{self.keyType}'. Use 'ensembl', 'ncbi', 'kegg_rest', or 'gmt'.")
 
     def _q_text(self, op: str, arg1: str, arg2: Optional[str] = None) -> str:
+        """Fetch plain-text tabular output from a KEGG REST endpoint."""
         url = f"https://rest.kegg.jp/{op}/{arg1}"
         if arg2:
             url += f"/{arg2}"
@@ -496,6 +499,7 @@ class Pathway:
             raise PathwayError(f"Failed to fetch pathways: {str(e)}") from e
 
     def _parse_gff(self, gff_file: str) -> pd.DataFrame:
+        """Parse GFF3/GTF feature attributes to map transcript/CDS IDs to canonical genes."""
         try:
             self.logger.info(f"Parsing GFF/GTF gene mappings from: {gff_file}")
             return parse_gff_id_mapping(gff_file)
@@ -509,9 +513,11 @@ class Pathway:
         return pd.Series(adjust_pvalues(x, method=method))
 
     def _read_gene_list(self, file: Union[str, Path, Iterable[str], pd.DataFrame]) -> pd.DataFrame:
+        """Load query gene identifiers from a text, CSV, TSV, or Excel input file."""
         return read_gene_list_input(file, error_cls=PathwayError)
 
     def _prepare_query_and_display_maps(self, user_df: pd.DataFrame) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
+        """Harmonize query gene identifiers against the background annotation universe."""
         raw_genes = user_df["Gene"].astype(str).tolist()
         id_to_display: Dict[str, str] = {}
         symbol_map: Dict[str, str] = dict(self.xref_symbols)
@@ -553,6 +559,7 @@ class Pathway:
         gff_symbols: Dict[str, str],
         gene_directions: Optional[Dict[str, str]] = None,
     ) -> pd.DataFrame:
+        """Attach gene symbols and interactive KEGG pathway highlight URLs to results."""
         if results_df is None or results_df.empty:
             return results_df
 

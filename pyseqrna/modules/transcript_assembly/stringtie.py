@@ -11,7 +11,8 @@ sample assemblies into a combined annotation.
 Classes:
     StringTieAssembler: StringTie implementation for transcript assembly.
 
-:Created: June 17, 2026
+:Created: June 15, 2025
+:Updated: June 17, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -167,3 +168,5 @@ class StringTieAssembler(BaseTranscriptAssembler):
 
         self.logger.info("StringTie transcript assembly completed successfully")
         return results
+
+__author__ = "Naveen Duhan"

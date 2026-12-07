@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
 Trimming Module Package
 
@@ -11,6 +14,11 @@ Available Tools:
 
 Usage:
     from pyseqrna.modules.trimming import create_trimmer, get_available_trimmers
+
+:Created: May 20, 2021
+:Updated: January 15, 2026
+:Author: Naveen Duhan
+:Version: 1.0.0
 """
 
 from typing import Dict, List, Optional
@@ -123,3 +131,5 @@ __all__ = [
     "get_default_trimmer",
     "AVAILABLE_TRIMMERS",
 ]
+
+__author__ = "Naveen Duhan"

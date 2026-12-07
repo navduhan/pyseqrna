@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
     - TrimmingStatsError: Custom exception class raised for trimming statistics failures.
 
 :Created: January 20, 2025
-:Updated: December 6, 2026
+:Updated: September 9, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

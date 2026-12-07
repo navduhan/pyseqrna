@@ -28,8 +28,8 @@ Classes / Functions / Exceptions:
     - CoexpressionError: Custom exception for co-expression-related errors.
     - BaseCoexpression: Shared base class for co-expression analysis implementations.
 
-:Created: May 21, 2026
-:Updated: December 6, 2026
+:Created: October 14, 2024
+:Updated: October 19, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """

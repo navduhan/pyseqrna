@@ -213,8 +213,8 @@ class BaseQuantifier(ABC):
             config_files_to_try.append("featureCount.ini")
         elif self.tool_name == "htseq":
             config_files_to_try.append("htseq.ini")
-        elif self.tool_name == "genomicoverlaps":
-            config_files_to_try.append("genomic_overlaps.ini")
+        elif self.tool_name == "pyfeatcount":
+            config_files_to_try.append("pyfeatcount.ini")
         else:
             config_files_to_try.append(f"{self.tool_name}.ini")
 
@@ -232,8 +232,8 @@ class BaseQuantifier(ABC):
                     possible_sections = ["featureCount", "featurecounts"]
                 elif self.tool_name == "htseq":
                     possible_sections = ["htseq-count", "htseq", "HTSeq"]
-                elif self.tool_name == "genomicoverlaps":
-                    possible_sections = ["genomic_overlaps"]
+                elif self.tool_name == "pyfeatcount":
+                    possible_sections = ["pyfeatcount"]
                 else:
                     possible_sections = [self.tool_name]
 
@@ -410,9 +410,9 @@ class BaseQuantifier(ABC):
         self.out_dir.mkdir(parents=True, exist_ok=True)
         cached_gtf = self.out_dir / ".pyseqrna_gene_exons.gtf"
         if not cached_gtf.is_file() or cached_gtf.stat().st_size == 0:
-            from .genomic_overlaps import GenomicOverlapsQuantifier
+            from .pyfeatcount import PyFeatCountQuantifier
 
-            helper = GenomicOverlapsQuantifier(
+            helper = PyFeatCountQuantifier(
                 bam_dict=self.bam_dict,
                 annotation_file=self.annotation_file,
                 out_dir=str(self.out_dir),

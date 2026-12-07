@@ -5,11 +5,11 @@
 PySeqRNA CLI Gene Expression Quantification Command
 
 This module implements the standalone gene expression quantification subcommand for the PySeqRNA CLI.
-It resolves aligned BAM files and runs FeatureCounts, HTSeq, or Genomic Overlaps, with optional multimapped groups analysis.
+It resolves aligned BAM files and runs PyFeatCount, FeatureCounts, or HTSeq, with optional PyMMG multimapped groups analysis.
 
 Features:
     - Standalone command-line runner for gene/transcript expression quantification
-    - Interfaces with FeatureCounts, HTSeq, and Genomic Overlaps quantification backends
+    - Interfaces with PyFeatCount, FeatureCounts, and HTSeq quantification backends
     - Optional multimapped groups (MMG) expression modeling and filtering
     - Resolves and verifies coordinate-sorted BAM files dynamically from directories
     - Sets parallel CPU threads, memory allocations, and SLURM configurations
@@ -20,13 +20,13 @@ Configuration:
 
 Dependencies:
     - Python packages: pathlib
-    - Internal modules: pyseqrna.cli.utils, pyseqrna.modules.quantification, pyseqrna.modules.multimapped_groups, pyseqrna.utils
+    - Internal modules: pyseqrna.cli.utils, pyseqrna.modules.quantification, pyseqrna.modules.pymmg, pyseqrna.utils
 
 Classes / Functions / Exceptions:
     - run_quantification_subcommand: Standard entry point function for running standalone gene quantification and optional MMG analysis.
 
 :Created: May 20, 2021
-:Updated: December 6, 2026
+:Updated: November 15, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -40,7 +40,7 @@ from ..utils import (
 
 def run_quantification_subcommand(args, pyseqrna_logger) -> int:
     """Run standalone gene quantification and optional multimapped groups analysis."""
-    from ...modules.multimapped_groups import create_multimapped_groups_analyzer
+    from ...modules.pymmg import create_pymmg_analyzer
     from ...modules.quantification import create_quantifier, get_available_quantifiers
     from ...utils import InputProcessor
     from ...utils.dry_run_manager import DryRunManager
@@ -122,7 +122,7 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
 
     if not args.skip_unique_counts:
         extra_quant_kwargs = {}
-        if quant_method == "genomic_overlaps":
+        if quant_method == "pyfeatcount":
             if getattr(args, "quant_overlap_mode", None) is not None:
                 extra_quant_kwargs["overlap_mode"] = args.quant_overlap_mode
             if getattr(args, "quant_stranded", None) is not None:
@@ -165,7 +165,7 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
         else:
             mmg_dir.mkdir(parents=True, exist_ok=True)
 
-        mmg_analyzer = create_multimapped_groups_analyzer(
+        mmg_analyzer = create_pymmg_analyzer(
             bam_files=bam_files,
             gff_file=str(feature_path),
             reference_genome=getattr(args, "reference_genome", None),

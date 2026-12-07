@@ -16,7 +16,7 @@ Features:
     - Lazy PEP 562 attribute loading for fast CLI startup
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: November 28, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -57,13 +57,14 @@ _LAZY_ATTRS = {
 
 
 def __getattr__(name: str) -> Any:
+    """Lazily resolve top-level PySeqRNA classes and subpackages on attribute access."""
     if name in _LAZY_ATTRS:
         mod_path, attr = _LAZY_ATTRS[name]
         module = import_module(mod_path, __name__)
         value = module if attr is None else getattr(module, attr)
         globals()[name] = value
         return value
-    if name in {"cli", "modules", "pipeline", "utils"}:
+    if name in {"cli", "modules", "pipeline", "utils", "pydiffexp", "pyfeatcount", "pymmg"}:
         module = import_module(f".{name}", __name__)
         globals()[name] = module
         return module
@@ -71,4 +72,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
+    """Return sorted module attributes including lazily loaded symbols."""
     return sorted(set(globals().keys()) | set(__all__))

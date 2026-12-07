@@ -4,10 +4,10 @@
 """
 Differential Expression Module for PySeqRNA
 
-This module provides various differential expression analysis methods for RNA-seq data:
-- DESeq2: Popular R-based differential expression analysis
-- edgeR: Another R-based differential expression analysis
-- limma: Linear modeling approach for differential expression
+This module provides differential expression analysis methods for RNA-seq data:
+- PyDiffExp: Built-in pure-Python negative binomial & quasi-likelihood GLM engine
+- DESeq2: R-based differential expression analysis
+- edgeR: R-based differential expression analysis
 
 Functions:
     - create_diffexp_analyzer: Factory function to create differential expression analyzer instances
@@ -26,17 +26,16 @@ from .base import BaseDiffExp, DifferentialExpressionError
 from .deseq2 import DESeq2DiffExp
 from .edger import EdgeRDiffExp
 from .deg_filter import DEGFilter
-from .pydiffexpress_wrapper import PyDiffExpressWrapper
+from .pydiffexp_wrapper import PyDiffExpWrapper
 
-# Available differential expression tools mapping
 AVAILABLE_TOOLS = {
+    "pydiffexp": PyDiffExpWrapper,
     "deseq2": DESeq2DiffExp,
     "edger": EdgeRDiffExp,
-    "pydiffexpress": PyDiffExpressWrapper,
 }
 
 # Default tool
-DEFAULT_TOOL = "pydiffexpress"
+DEFAULT_TOOL = "pydiffexp"
 
 
 def create_diffexp_analyzer(
@@ -62,7 +61,7 @@ def create_diffexp_analyzer(
     Factory function to create differential expression analyzer instances.
 
     Args:
-        tool_name: Name of the tool to create ('deseq2', 'edger', 'expression_analyzer')
+        tool_name: Name of the tool to create ('pydiffexp', 'deseq2', 'edger')
         count_matrix_file: Path to count matrix file (Excel/CSV)
         sample_info_file: Path to sample information file
         comparisons: List of comparisons to perform (e.g., ['Treatment-Control'])
@@ -167,7 +166,7 @@ __all__ = [
     "DifferentialExpressionError",
     "DESeq2DiffExp",
     "EdgeRDiffExp",
-    "PyDiffExpressWrapper",
+    "PyDiffExpWrapper",
     "DEGFilter",
     "create_diffexp_analyzer",
     "create_deg_filter",

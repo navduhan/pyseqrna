@@ -31,7 +31,7 @@ Classes / Functions / Exceptions:
     - GeneAnnotator: Utility class for annotating DEG and functional enrichment DataFrames.
 
 :Created: May 20, 2021
-:Updated: December 5, 2026
+:Updated: October 21, 2026
 :Author: Naveen Duhan
 :Version: 1.0.0
 """
@@ -133,9 +133,11 @@ class GeneDescriptionService:
 
     @staticmethod
     def _is_mocked(method: Any) -> bool:
+        """Check whether a method or callable has been replaced by unittest.mock."""
         return hasattr(method, "assert_called") or type(method).__module__.startswith("unittest.mock")
 
     def _get_request(self, url: str, **params):
+        """Perform an HTTP GET request using the configured retry-capable session."""
         if params:
             response = self._session.get(url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
         else:
@@ -145,10 +147,12 @@ class GeneDescriptionService:
 
     @staticmethod
     def _add_attr_node(root: ElementTree.Element, attr: str) -> None:
+        """Append an Attribute XML element to a BioMart Query Dataset node."""
         attr_el = ElementTree.SubElement(root, "Attribute")
         attr_el.set("name", attr)
 
     def _build_biomart_query(self) -> bytes:
+        """Build an XML BioMart query string for the requested dataset and attributes."""
         root = ElementTree.Element("Query")
         root.set("virtualSchemaName", self.species_info.biomart_schema)
         root.set("formatter", "TSV")
@@ -166,6 +170,7 @@ class GeneDescriptionService:
         return ElementTree.tostring(root)
 
     def _fetch_from_biomart_legacy(self) -> pd.DataFrame:
+        """Query legacy Ensembl BioMart XML endpoint when FTP xrefs are unavailable."""
         cache_key = f"{self.species_info.division}_{self.species_info.ensembl_code}"
         cached = self._cache.load("biomart_gene_desc", cache_key)
         if cached is not None and not cached[0].empty:
@@ -311,6 +316,7 @@ class GeneAnnotator:
         self.logger = logging.getLogger(__name__)
 
     def _lookup_entry(self, gene_id: object, mapping: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        """Resolve a gene identifier against raw and normalized master annotation keys."""
         raw = str(gene_id).strip()
         if raw in mapping:
             return mapping[raw]
