@@ -95,6 +95,10 @@ class QuantificationConfig:
     quant_method: str = "genomic_overlaps"
     quantification_annotation: str = "reference"
     downstream_count_source: str = "reference"
+    quant_overlap_mode: Optional[str] = None
+    quant_stranded: Optional[str] = None
+    quant_min_mapq: Optional[int] = None
+    quant_multimap_mode: Optional[str] = None
     run_multimapped_groups: bool = False
     mmg_min_count: int = 100
     mmg_percent_sample: float = 0.5
@@ -297,6 +301,10 @@ class PipelineConfig:
                 quant_method=getattr(args, "quant_method", "genomic_overlaps"),
                 quantification_annotation=getattr(args, "quantification_annotation", "reference"),
                 downstream_count_source=getattr(args, "downstream_count_source", "reference"),
+                quant_overlap_mode=getattr(args, "quant_overlap_mode", None),
+                quant_stranded=getattr(args, "quant_stranded", None),
+                quant_min_mapq=getattr(args, "quant_min_mapq", None),
+                quant_multimap_mode=getattr(args, "quant_multimap_mode", None),
                 run_multimapped_groups=getattr(args, "run_multimapped_groups", False),
                 mmg_min_count=getattr(args, "mmg_min_count", 100),
                 mmg_percent_sample=getattr(args, "mmg_percent_sample", 0.5),

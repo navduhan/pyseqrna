@@ -120,12 +120,11 @@ class HTSeqQuantifier(BaseQuantifier):
         for key, value in htseq_config.items():
             if value and value != "NA":
                 params[key] = value
-        # Adjust attribute based on annotation file format
-        annotation_format = self._detect_annotation_format()
-        if annotation_format == "GTF":
-            params["attribute"] = "-i gene_id"
-        else:
-            params["attribute"] = "-i ID"
+        # Adjust attribute and feature across GTF, RefSeq GFF3, and Ensembl GFF3
+        resolved_ann, resolved_feat, resolved_attr = self._resolve_external_annotation_spec()
+        self._resolved_annotation_file = resolved_ann
+        params["attribute"] = f"-i {resolved_attr}"
+        params["feature"] = f"-t {resolved_feat}"
         # Ensure other parameters are formatted correctly
         for param_key, flag in [
             ("format", "-f"),
@@ -168,11 +167,12 @@ class HTSeqQuantifier(BaseQuantifier):
         param_parts.extend(split_option(config_params.get("additional")))
 
         # Build command components
+        ann_to_use = getattr(self, "_resolved_annotation_file", self.annotation_file)
         cmd_parts = [
             self.executable_path,
             *param_parts,
             bam_file,
-            self.annotation_file,
+            ann_to_use,
             ">",
             str(output_file),
         ]
@@ -376,3 +376,6 @@ class HTSeqQuantifier(BaseQuantifier):
             self.logger.error(f"Error reading summary from {output_file}: {str(e)}")
 
         return summary
+
+
+__author__ = "Naveen Duhan"

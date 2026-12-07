@@ -123,22 +123,23 @@ class FeatureCountsQuantifier(BaseQuantifier):
         # override the run-level --threads value.
         params["threads"] = f"-T {self.cpu_threads}"
 
-        # Adjust format and attribute based on annotation file
+        # Adjust format, feature, and attribute across GTF, RefSeq GFF3, and Ensembl GFF3
+        resolved_ann, resolved_feat, resolved_attr = self._resolve_external_annotation_spec()
+        self._resolved_annotation_file = resolved_ann
         annotation_format = self._detect_annotation_format()
-        if annotation_format == "GTF":
+        if annotation_format == "GTF" or resolved_ann.endswith(".gtf"):
             if "attribute" not in params:
-                params["attribute"] = "-g gene_id"  # GTF uses gene_id
+                params["attribute"] = f"-g {resolved_attr}"
             elif not params["attribute"].startswith("-g"):
                 params["attribute"] = f"-g {params['attribute']}"
-            # GTF files have no GFF3-style "ID" attribute; the packaged default targets GFF3.
             if split_option(params["attribute"])[-1:] == ["ID"]:
                 self.logger.info("GTF annotation detected; counting by gene_id instead of ID")
                 params["attribute"] = "-g gene_id"
+            if "feature" not in params or split_option(params["feature"])[-1:] == ["gene"]:
+                params["feature"] = f"-t {resolved_feat}"
         else:
-            if "attribute" not in params:
-                params["attribute"] = "-g ID"  # GFF uses ID
-            elif not params["attribute"].startswith("-g"):
-                params["attribute"] = f"-g {params['attribute']}"
+            params["attribute"] = f"-g {resolved_attr}"
+            params["feature"] = f"-t {resolved_feat}"
 
         # Ensure feature parameter is formatted correctly
         if "feature" in params and not params["feature"].startswith("-t"):
@@ -177,10 +178,11 @@ class FeatureCountsQuantifier(BaseQuantifier):
             param_parts.append("-p")
 
         # Build command components
+        ann_to_use = getattr(self, "_resolved_annotation_file", self.annotation_file)
         cmd_parts = [
             self.executable_path,
             "-a",
-            self.annotation_file,
+            ann_to_use,
             "-o",
             str(output_file),
             *param_parts,
@@ -261,6 +263,7 @@ class FeatureCountsQuantifier(BaseQuantifier):
             return pd.DataFrame()
 
     def run(self) -> pd.DataFrame:
+        """Run featureCounts quantification in batch mode across all sample BAMs."""
         self.logger.info("Starting featureCounts quantification (batch mode)")
         try:
             if not self.check_tool_availability():
@@ -281,10 +284,11 @@ class FeatureCountsQuantifier(BaseQuantifier):
             if self.paired:
                 param_parts.append("-p")
             output_file = self.out_dir / "Counts.txt"
+            ann_to_use = getattr(self, "_resolved_annotation_file", self.annotation_file)
             cmd_parts = [
                 self.executable_path,
                 "-a",
-                self.annotation_file,
+                ann_to_use,
                 "-o",
                 str(output_file),
                 *param_parts,
@@ -370,3 +374,6 @@ class FeatureCountsQuantifier(BaseQuantifier):
         except Exception as e:
             self.logger.error(f"Parameter validation failed: {str(e)}")
             return False
+
+
+__author__ = "Naveen Duhan"

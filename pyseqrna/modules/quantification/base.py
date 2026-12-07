@@ -213,6 +213,8 @@ class BaseQuantifier(ABC):
             config_files_to_try.append("featureCount.ini")
         elif self.tool_name == "htseq":
             config_files_to_try.append("htseq.ini")
+        elif self.tool_name == "genomicoverlaps":
+            config_files_to_try.append("genomic_overlaps.ini")
         else:
             config_files_to_try.append(f"{self.tool_name}.ini")
 
@@ -230,6 +232,8 @@ class BaseQuantifier(ABC):
                     possible_sections = ["featureCount", "featurecounts"]
                 elif self.tool_name == "htseq":
                     possible_sections = ["htseq-count", "htseq", "HTSeq"]
+                elif self.tool_name == "genomicoverlaps":
+                    possible_sections = ["genomic_overlaps"]
                 else:
                     possible_sections = [self.tool_name]
 
@@ -337,13 +341,92 @@ class BaseQuantifier(ABC):
 
     def _detect_annotation_format(self) -> str:
         """
-        Detect if the annotation file is GTF or GFF based on extension.
+        Detect if the annotation file is GTF or GFF based on extension (handling ``.gz``).
         Returns 'GTF' or 'GFF'.
         """
-        ext = os.path.splitext(self.annotation_file)[1].lower()
-        if ext in [".gtf"]:
+        name = os.path.basename(str(self.annotation_file)).lower()
+        if name.endswith(".gz"):
+            name = name[:-3]
+        ext = os.path.splitext(name)[1].lower()
+        if ext == ".gtf":
             return "GTF"
         return "GFF"
+
+    def _resolve_external_annotation_spec(self) -> Tuple[str, str, str]:
+        """
+        Resolve ``(annotation_path, feature_type, gene_attr)`` for external CLI quantifiers
+        (``featureCounts`` and ``htseq-count``) across GTF, RefSeq GFF3, and Ensembl GFF3.
+
+        For hierarchical Ensembl GFF3 files where ``exon`` rows only carry ``Parent=transcript:...``
+        without ``gene_id``, materializes a cached ``.pyseqrna_gene_exons.gtf`` in ``out_dir`` so
+        external tools count exonic unions rather than intronic ``gene`` spans.
+        """
+        fmt = self._detect_annotation_format()
+        if fmt == "GTF":
+            return self.annotation_file, "exon", "gene_id"
+
+        ann_path = Path(self.annotation_file)
+        if self.dryrun or not ann_path.is_file():
+            return self.annotation_file, "gene", "ID"
+
+        import gzip
+
+        opener = (
+            (lambda p: gzip.open(p, "rt", encoding="utf-8", errors="replace"))
+            if ann_path.suffix.lower() == ".gz"
+            else (lambda p: open(p, "r", encoding="utf-8", errors="replace"))
+        )
+
+        saw_exon = False
+        has_gene_id = False
+        has_gene_attr = False
+        with opener(ann_path) as handle:
+            checked = 0
+            for line in handle:
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 9 or parts[2].lower() != "exon":
+                    continue
+                saw_exon = True
+                attrs = parts[8]
+                if "gene_id=" in attrs or 'gene_id "' in attrs:
+                    has_gene_id = True
+                    break
+                if "gene=" in attrs:
+                    has_gene_attr = True
+                checked += 1
+                if checked >= 300:
+                    break
+
+        if not saw_exon:
+            return self.annotation_file, "gene", "ID"
+        if has_gene_id:
+            return self.annotation_file, "exon", "gene_id"
+        if has_gene_attr:
+            return self.annotation_file, "exon", "gene"
+
+        # Hierarchical Ensembl GFF3: write cached exon GTF with explicit gene_id
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        cached_gtf = self.out_dir / ".pyseqrna_gene_exons.gtf"
+        if not cached_gtf.is_file() or cached_gtf.stat().st_size == 0:
+            from .genomic_overlaps import GenomicOverlapsQuantifier
+
+            helper = GenomicOverlapsQuantifier(
+                bam_dict=self.bam_dict,
+                annotation_file=self.annotation_file,
+                out_dir=str(self.out_dir),
+                dryrun=True,
+                logger=self.logger,
+            )
+            with open(cached_gtf, "w", encoding="utf-8") as out_h:
+                for clean_gid in sorted(helper.gene_exons_0based):
+                    for idx, (chrom, s0, e0, strand) in enumerate(helper.gene_exons_0based[clean_gid], 1):
+                        out_h.write(
+                            f"{chrom}\tpyseqrna\texon\t{s0 + 1}\t{e0}\t.\t{strand}\t.\t"
+                            f'gene_id "{clean_gid}"; transcript_id "{clean_gid}.u"; exon_number "{idx}";\n'
+                        )
+        return str(cached_gtf), "exon", "gene_id"
 
     @staticmethod
     def _clean_gene_column(df: pd.DataFrame, gene_col: str = "Gene") -> pd.DataFrame:
@@ -552,3 +635,6 @@ class BaseQuantifier(ABC):
         }
 
         return stats
+
+
+__author__ = "Naveen Duhan"

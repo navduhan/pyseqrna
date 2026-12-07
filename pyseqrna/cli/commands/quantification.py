@@ -121,6 +121,17 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
     pyseqrna_logger.info(f"Resolved BAM files for {len(bam_files)} samples")
 
     if not args.skip_unique_counts:
+        extra_quant_kwargs = {}
+        if quant_method == "genomic_overlaps":
+            if getattr(args, "quant_overlap_mode", None) is not None:
+                extra_quant_kwargs["overlap_mode"] = args.quant_overlap_mode
+            if getattr(args, "quant_stranded", None) is not None:
+                extra_quant_kwargs["stranded"] = args.quant_stranded
+            if getattr(args, "quant_min_mapq", None) is not None:
+                extra_quant_kwargs["min_mapping_quality"] = args.quant_min_mapq
+            if getattr(args, "quant_multimap_mode", None) is not None:
+                extra_quant_kwargs["multi_mapping_mode"] = args.quant_multimap_mode
+
         quantifier = create_quantifier(
             quantifier_name=quant_method,
             bam_dict=bam_files,
@@ -135,6 +146,7 @@ def run_quantification_subcommand(args, pyseqrna_logger) -> int:
             logger=pyseqrna_logger.logger,
             dry_run_manager=dry_run_manager,
             slurm_config=slurm_config,
+            **extra_quant_kwargs,
         )
         count_matrix = quantifier.run()
         stats = quantifier.get_summary_stats(count_matrix)

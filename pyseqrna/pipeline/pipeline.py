@@ -205,6 +205,10 @@ class Pipeline:
         force_single_end: bool = False,
         quant_method: str = "genomic_overlaps",
         skip_quantification: bool = False,
+        quant_overlap_mode: Optional[str] = None,
+        quant_stranded: Optional[str] = None,
+        quant_min_mapq: Optional[int] = None,
+        quant_multimap_mode: Optional[str] = None,
         run_multimapped_groups: bool = False,
         mmg_min_count: int = 100,
         mmg_percent_sample: float = 0.5,
@@ -454,6 +458,10 @@ class Pipeline:
         # Quantification and multimapped groups settings
         self.quant_method = quant_method
         self.skip_quantification = skip_quantification
+        self.quant_overlap_mode = quant_overlap_mode
+        self.quant_stranded = quant_stranded
+        self.quant_min_mapq = quant_min_mapq
+        self.quant_multimap_mode = quant_multimap_mode
         self.enable_multimapped_groups = run_multimapped_groups
         self.mmg_min_count = mmg_min_count
         self.mmg_percent_sample = mmg_percent_sample

@@ -348,6 +348,30 @@ class ArgumentManager:
                 "counts do not support GO/KEGG enrichment [default: %(default)s]"
             ),
         )
+        quant.add_argument(
+            "--quant-overlap-mode",
+            choices=["Union", "IntersectionStrict", "IntersectionNotEmpty"],
+            default=None,
+            help="Overlap mode for GenomicOverlaps: Union, IntersectionStrict, or IntersectionNotEmpty [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-stranded",
+            choices=["no", "yes", "reverse", "auto"],
+            default=None,
+            help="Library strandedness for GenomicOverlaps ('no', 'yes', 'reverse', or 'auto' inference) [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-min-mapq",
+            type=int,
+            default=None,
+            help="Minimum MAPQ score for GenomicOverlaps strict filtering [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-multimap-mode",
+            choices=["none", "all", "fractional", "em"],
+            default=None,
+            help="Multi-mapping read handling for GenomicOverlaps ('none', 'all', 'fractional', or 'em') [default: genomic_overlaps.ini]",
+        )
 
         # Add multimapped groups arguments
         quant.add_argument(
@@ -1526,6 +1550,30 @@ class ArgumentManager:
             action="store_true",
             default=False,
             help="Skip normal gene count quantification [default: %(default)s]",
+        )
+        quant.add_argument(
+            "--quant-overlap-mode",
+            choices=["Union", "IntersectionStrict", "IntersectionNotEmpty"],
+            default=None,
+            help="Overlap mode for GenomicOverlaps [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-stranded",
+            choices=["no", "yes", "reverse", "auto"],
+            default=None,
+            help="Library strandedness for GenomicOverlaps ('no', 'yes', 'reverse', or 'auto') [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-min-mapq",
+            type=int,
+            default=None,
+            help="Minimum MAPQ score for GenomicOverlaps [default: genomic_overlaps.ini]",
+        )
+        quant.add_argument(
+            "--quant-multimap-mode",
+            choices=["none", "all", "fractional", "em"],
+            default=None,
+            help="Multi-mapping mode for GenomicOverlaps ('none', 'all', 'fractional', or 'em') [default: genomic_overlaps.ini]",
         )
         quant.add_argument(
             "--run-multimapped-groups",

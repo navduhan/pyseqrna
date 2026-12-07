@@ -254,9 +254,21 @@ class QuantificationRunner:
             return False
 
         try:
-            # Create quantification directory structure
+            # Create quantification directory while preserving any completed multimapped_groups outputs
             quantification_dir = Path(self.ctx.output_dir) / "3.Quantification"
-            self.ctx._clean_and_create_directory(quantification_dir, "quantification")
+            if quantification_dir.exists() and not self.ctx.dryrun:
+                preserved = {"multimapped_groups", "Raw_MMGcounts.tsv", "Raw_MMGcounts.xlsx"}
+                for entry in list(quantification_dir.iterdir()):
+                    if entry.name in preserved:
+                        continue
+                    if entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+            elif not self.ctx.dryrun:
+                quantification_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                self.ctx.logger.info(f"Would create quantification directory: {quantification_dir}")
 
             # Validate quantification method
             available_quantifiers = get_available_quantifiers()
@@ -279,6 +291,17 @@ class QuantificationRunner:
                 source_dir.mkdir(parents=True, exist_ok=True)
                 self.ctx.logger.info("Quantifying reads with the %s annotation: %s", source_name, annotation_file)
 
+                extra_quant_kwargs = {}
+                if self.ctx.quant_method.lower() == "genomic_overlaps":
+                    if getattr(self.ctx, "quant_overlap_mode", None) is not None:
+                        extra_quant_kwargs["overlap_mode"] = self.ctx.quant_overlap_mode
+                    if getattr(self.ctx, "quant_stranded", None) is not None:
+                        extra_quant_kwargs["stranded"] = self.ctx.quant_stranded
+                    if getattr(self.ctx, "quant_min_mapq", None) is not None:
+                        extra_quant_kwargs["min_mapping_quality"] = self.ctx.quant_min_mapq
+                    if getattr(self.ctx, "quant_multimap_mode", None) is not None:
+                        extra_quant_kwargs["multi_mapping_mode"] = self.ctx.quant_multimap_mode
+
                 quantification_module = create_quantifier(
                     quantifier_name=self.ctx.quant_method,
                     bam_dict=self.ctx.alignment_results,
@@ -295,6 +318,7 @@ class QuantificationRunner:
                     dry_run_manager=self.ctx.dry_run_manager,
                     slurm_config=self.ctx._get_slurm_config(),
                     local_jobs=self.ctx.local_jobs,
+                    **extra_quant_kwargs,
                 )
                 count_matrix = quantification_module.run()
                 source_output = source_dir / "Raw_Counts.xlsx"
