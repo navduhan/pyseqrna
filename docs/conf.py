@@ -5,8 +5,8 @@ import sys
 
 sys.path.insert(0, os.path.abspath(".."))
 
-project = "pySeqRNA"
-copyright = "2025, Naveen Duhan"
+project = "PySeqRNA"
+copyright = "2026, Naveen Duhan, KAABiL, Utah State University"
 author = "Naveen Duhan"
 release = "1.0.0"
 
@@ -32,11 +32,13 @@ _OPTIONAL_DOC_DEPS = (
     "adjustText",
     "anndata",
     "docx",
+    "matplotlib",
     "openpyxl",
     "patsy",
     "psutil",
     "pyfastx",
     "pysam",
+    "requests",
     "rpy2",
     "scipy",
     "seaborn",

@@ -1,4 +1,4 @@
-# PySeqRNA
+# PySeqRNA: Python-native gene and gene-group quantification, differential expression, and assembly-aware annotation for bulk RNA-seq
 
 [![PySeqRNA](https://img.shields.io/badge/PySeqRNA-1.0.0-2f6f73.svg)](https://github.com/navduhan/pyseqrna)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
@@ -246,7 +246,7 @@ Duhan N and Kaundal R. pySeqRNA: an automated Python package for RNA sequencing 
 
 ## Authors
 
-Naveen Duhan, Kaundal Bioinformatics Lab, Utah State University.
+Naveen Duhan, Kaundal Artificial Intelligence & Advanced Bioinformatics Lab (KAABiL), Utah State University.
 
 ## License
 

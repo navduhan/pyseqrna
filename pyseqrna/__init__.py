@@ -2,11 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-PySeqRNA Package
-
-A Python-based RNA-seq data analysis package with comprehensive
-quality control, trimming, alignment, quantification, differential expression,
-and functional annotation tools.
+PySeqRNA: Python-native gene and gene-group quantification, differential expression,
+and assembly-aware annotation for bulk RNA-seq.
 
 Features:
     - Pipeline orchestration and stage-resumable execution

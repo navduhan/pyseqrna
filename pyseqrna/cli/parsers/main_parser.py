@@ -50,7 +50,8 @@ class MainParserMixin:
         parser = argparse.ArgumentParser(
             prog="pyseqrna",
             description=(
-                f"PySeqRNA v{__version__} — Modular Pure-Python End-to-End RNA-Seq Analysis Suite\n"
+                f"PySeqRNA v{__version__} — Python-native gene and gene-group quantification, "
+                "differential expression, and assembly-aware annotation for bulk RNA-seq\n"
                 "Quality Control • Alignment • PyFeatCount • PyMMG • PyDiffExp • PyCoexpression • Enrichment • Report"
             ),
             usage=(
@@ -76,7 +77,7 @@ class MainParserMixin:
                   visualization   Generate analysis plots standalone
 
                 Written by Naveen Duhan (naveen.duhan@usu.edu),
-                Kaundal Bioinformatics Lab, Utah State University,
+                Kaundal Artificial Intelligence & Advanced Bioinformatics Lab (KAABiL), Utah State University,
                 Released under the terms of GNU General Public License v3
             """),
             formatter_class=CleanHelpFormatter,

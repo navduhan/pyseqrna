@@ -1,16 +1,13 @@
-.. pySeqRNA documentation master file, created by
-   sphinx-quickstart on Wed Nov 19 09:00:00 2025.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+PySeqRNA Documentation
+======================
 
-Welcome to pySeqRNA's documentation!
-====================================
+**PySeqRNA: Python-native gene and gene-group quantification, differential expression, and assembly-aware annotation for bulk RNA-seq.**
 
-pySeqRNA is a comprehensive RNA-seq data analysis package with quality control, trimming, alignment, quantification, and analysis tools.
+PySeqRNA unifies raw read preprocessing, spliced alignment, Python-native single-pass feature and paralog gene-group quantification (``PyFeatCount`` and ``PyMMG``), Negative Binomial and Quasi-Likelihood generalized linear model differential expression (``PyDiffExp``), co-expression clustering (``PyCoexpression``), and assembly-aware multi-ontology functional annotation.
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: Package API Reference:
 
    modules
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pyseqrna"
 dynamic = ["version"]
-description = "A Python-based RNA-seq data analysis package"
+description = "PySeqRNA: Python-native gene and gene-group quantification, differential expression, and assembly-aware annotation for bulk RNA-seq"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.10"
