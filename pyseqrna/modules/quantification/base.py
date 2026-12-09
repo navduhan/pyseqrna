@@ -414,6 +414,8 @@ class BaseQuantifier(ABC):
             return self.annotation_file, "exon", "gene"
 
         # Hierarchical Ensembl GFF3: write cached exon GTF with explicit gene_id
+        if self.dryrun:
+            return str(self.out_dir / ".pyseqrna_gene_exons.gtf"), "exon", "gene_id"
         self.out_dir.mkdir(parents=True, exist_ok=True)
         cached_gtf = self.out_dir / ".pyseqrna_gene_exons.gtf"
         if not cached_gtf.is_file() or cached_gtf.stat().st_size == 0:
@@ -521,13 +523,20 @@ class BaseQuantifier(ABC):
 
             # Normal execution
             if self.slurm:
+                wait_cfg = str((self.slurm_config or {}).get("wait_for_completion", "true")).strip().lower()
+                if wait_cfg in {"0", "false", "no", "off"}:
+                    raise QuantificationError(
+                        f"Non-blocking SLURM execution (wait_for_completion=false) is not supported for {tool_name} "
+                        "because downstream count matrices require completed quantification outputs."
+                    )
+                blocking_cfg = {**(self.slurm_config or {}), "wait_for_completion": "true"}
                 return self.command_executor.execute_slurm(
                     commands=commands,
                     tool_name=tool_name,
                     job_name=tool_name,
                     outdir=output_dir,
                     dependency=self.job_id or "",
-                    slurm_config=self.slurm_config,
+                    slurm_config=blocking_cfg,
                 )
             else:
                 local_results = self.command_executor.execute_local(
@@ -539,9 +548,7 @@ class BaseQuantifier(ABC):
                 if isinstance(local_results, dict):
                     failed = [sample for sample, ok in local_results.items() if not ok]
                     if failed:
-                        raise QuantificationError(
-                            f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}"
-                        )
+                        raise QuantificationError(f"{tool_name} failed for {len(failed)} sample(s): {', '.join(failed)}")
                 return {}
         except QuantificationError:
             raise

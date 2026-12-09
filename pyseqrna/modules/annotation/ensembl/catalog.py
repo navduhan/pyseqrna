@@ -172,9 +172,7 @@ class EnsemblFTPResolver:
                     pass
             if isinstance(exc, EnsemblFTPError):
                 raise
-            raise EnsemblFTPError(
-                f"Failed to download Ensembl species index from {ENSEMBL_SPECIES_JSON_URL}: {exc}"
-            ) from exc
+            raise EnsemblFTPError(f"Failed to download Ensembl species index from {ENSEMBL_SPECIES_JSON_URL}: {exc}") from exc
 
     def list_releases_for_species(
         self,
@@ -398,9 +396,7 @@ class EnsemblFTPResolver:
             ]
             if not ver_matches:
                 avail_v = ", ".join(f"{r.assembly_name}:{r.provider}/{r.version}" for r in candidates[:8])
-                raise EnsemblFTPError(
-                    f"Ensembl version '{ver_req}' not found for '{species}'. Available versions: {avail_v}"
-                )
+                raise EnsemblFTPError(f"Ensembl version '{ver_req}' not found for '{species}'. Available versions: {avail_v}")
             chosen = ver_matches[0]
             chosen.selection_reason = "explicit_version"
             return chosen
@@ -411,8 +407,7 @@ class EnsemblFTPResolver:
             for idx, r in enumerate(candidates, start=1):
                 tag = " [Recommended Default]" if idx == 1 else ""
                 print(
-                    f"  [{idx}] {r.assembly_name} ({r.assembly_accession}) | "
-                    f"provider={r.provider} | version={r.version}{tag}"
+                    f"  [{idx}] {r.assembly_name} ({r.assembly_accession}) | provider={r.provider} | version={r.version}{tag}"
                 )
             try:
                 ans = input_fn(f"Select release [1-{len(candidates)}] (press Enter for 1): ").strip()

@@ -50,6 +50,7 @@ class ReportContext:
     sample_table: Optional[pd.DataFrame] = None
     inventory: List[Dict[str, Any]] = field(default_factory=list)
     previews: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    quantitative_tables: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 if TYPE_CHECKING:
@@ -76,9 +77,7 @@ if TYPE_CHECKING:
             """Evaluate completion status and health across pipeline stages."""
             ...
 
-        def _dashboard_metrics(
-            self, context: ReportContext, stage_summary: List[Dict[str, Any]]
-        ) -> List[List[str]]:
+        def _dashboard_metrics(self, context: ReportContext, stage_summary: List[Dict[str, Any]]) -> List[List[str]]:
             """Build top-level run KPI rows."""
             ...
 
@@ -102,6 +101,28 @@ if TYPE_CHECKING:
             """Convert arbitrary values to truncated single-line strings."""
             ...
 
+        def _build_quantitative_tables(self, inventory: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+            """Extract quantitative summary tables per stage from run outputs."""
+            ...
+
+        def _stage_deliverable_rollup(
+            self,
+            context: ReportContext,
+            stage_summary: Sequence[Dict[str, Any]],
+        ) -> List[List[str]]:
+            """Summarize output counts and sizes per stage without raw path spam."""
+            ...
+
+        @staticmethod
+        def _dataframe_to_html(df: pd.DataFrame) -> str:
+            """Render a DataFrame as an escaped HTML table with validated database links."""
+            ...
+
+        @staticmethod
+        def _dataframe_to_markdown(df: pd.DataFrame) -> str:
+            """Render a DataFrame as a GitHub-flavored Markdown table."""
+            ...
+
 else:
     _ReportMixinBase = object
 
@@ -123,9 +144,16 @@ STAGE_NARRATIVES: Dict[str, str] = {
         "read quality."
     ),
     "alignment": (
-        "Alignment maps reads to the reference genome and stores coordinate "
-        "sorted or unsorted BAM files depending on the selected aligner and "
-        "tool parameters."
+        "Alignment maps cleaned sequencing reads to the reference genome and "
+        "produces coordinate-sorted or unsorted BAM alignments."
+    ),
+    "bam_preparation": (
+        "BAM preparation verifies coordinate sorting and builds BAI index files "
+        "required for rapid random-access quantification and visualization."
+    ),
+    "alignment_stats": (
+        "Alignment statistics summarize total, uniquely mapped, multi-mapped, "
+        "and unmapped read proportions across all samples."
     ),
     "transcript_assembly": (
         "Transcript assembly reconstructs sample-level transcript models from "
@@ -188,9 +216,22 @@ STAGE_COMPLETION_EVIDENCE: Dict[str, tuple[str, ...]] = {
     "alignment": (
         "hisat2_results",
         "star_results",
+        "bowtie2_results",
+        "bwa_results",
+        "minimap2_results",
+        "_aligned.bam",
+        "Aligned.sortedByCoord",
+    ),
+    "bam_preparation": (
+        ".bai",
+        "_sorted.bam",
+        "_aligned.bam",
+        "Aligned.sortedByCoord.out.bam",
+    ),
+    "alignment_stats": (
         "alignment_statistics",
         "alignment_stats",
-        "_aligned.bam",
+        "alignment_rate_by_sample",
     ),
     "transcript_assembly": ("transcript_assembly", "stringtie_results", "stringtie_merged", ".gtf"),
     "multimapped_groups": ("multimapped", "pymmg", "MMG", "mmg", "Raw_MMG"),
@@ -218,8 +259,8 @@ STAGE_COMPLETION_EVIDENCE: Dict[str, tuple[str, ...]] = {
         "PCA",
         "t-SNE",
     ),
-    "gene_ontology": ("Gene_Ontology", "_GO_", "GO_all", "GO_BP", "GO_MF", "GO_CC"),
-    "pathway_enrichment": ("KEGG_Pathway", "_KEGG", "kegg"),
+    "gene_ontology": ("Gene_Ontology", "_GO_", "GO_all", "GO_BP", "GO_MF", "GO_CC", "Anatomy_Ontology", "InterPro_Domains"),
+    "pathway_enrichment": ("KEGG_Pathway", "_KEGG", "kegg", "Reactome_Pathways", "reactome"),
 }
 
 IMAGE_EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg"}
@@ -250,6 +291,13 @@ METHOD_EXPLANATIONS: Dict[str, str] = {
     "deseq2": "DESeq2 performs negative-binomial differential expression analysis through R/Bioconductor.",
     "edger": "edgeR performs negative-binomial differential expression analysis through R/Bioconductor.",
     "pydiffexp": "PyDiffExp performs unified pure-Python negative-binomial and quasi-likelihood differential expression analysis.",
+    "samtools": "Samtools coordinate-sorts aligned BAM files and builds BAI random-access indices.",
+    "alignment_stats": "PySeqRNA AlignmentStats summarizes total, uniquely mapped, multi-mapped, and unmapped read rates across samples.",
+    "hierarchical": "Agglomerative hierarchical clustering groups samples by expression distance and renders dendrogram and similarity heatmaps.",
+    "matplotlib / seaborn": "PySeqRNA Visualization Suite renders publication-grade PCA, t-SNE, RLE, clustered heatmap, Volcano, MA, Venn, and UpSet figures.",
+    "ora + preranked gsea": "Over-representation analysis (Fisher/hypergeometric ORA with BH-FDR) and Preranked GSEA test functional ontologies and protein domains.",
+    "kegg / reactome ora + gsea": "Pathway ORA and Preranked GSEA evaluate KEGG and Reactome / Plant Reactome pathways with interactive pathway viewer links.",
+    "built-in": "Built-in PySeqRNA stage module processes and validates intermediate pipeline artifacts.",
 }
 
 COLUMN_GLOSSARY: Dict[str, str] = {

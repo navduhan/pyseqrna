@@ -42,6 +42,7 @@ from pyseqrna.utils.dry_run_manager import DryRunManager
 from pyseqrna.utils.file_manager import FileManager
 from pyseqrna.utils.log_manager import LogManager
 from pyseqrna.utils.resource_manager import ResourceManager
+from pyseqrna.utils.slurm_worker import run_python_slurm_tasks
 
 from .bam_worker import (
     _analyze_bam_file_standalone,
@@ -87,6 +88,8 @@ class AlignmentStats:
         trimming_stats: Optional[Any] = None,
         source: str = "auto",
         alignment_tool: Optional[str] = None,
+        slurm: bool = False,
+        slurm_config: Optional[Dict[str, str]] = None,
     ) -> None:
         """
         Initialize the AlignmentStats calculator.
@@ -115,6 +118,8 @@ class AlignmentStats:
         self.dryrun = dryrun
         self.dry_run_manager = dry_run_manager
         self.trimming_stats = trimming_stats
+        self.slurm = bool(slurm)
+        self.slurm_config: Dict[str, str] = dict(slurm_config or {})
         self.source = str(source or "auto").lower()
         if self.source not in {"auto", "logs", "bam"}:
             self.logger.warning("Unknown alignment statistics source '%s'; using auto", self.source)
@@ -250,6 +255,72 @@ class AlignmentStats:
             )
         return stats
 
+    def _calculate_bam_stats_on_slurm(self, samples_needing_bam: List[str]) -> Dict[str, SampleStats]:
+        """Dispatch per-sample BAM fallback alignment statistics across SLURM compute nodes."""
+        tasks = {}
+        for sample_id in samples_needing_bam:
+            if sample_id not in self.bam_dict:
+                self.logger.warning(f"No BAM file found for sample {sample_id}")
+                continue
+            bam_file = self._get_bam_file(sample_id)
+            if not bam_file:
+                self.logger.error(f"Invalid BAM data format for {sample_id}: {self.bam_dict.get(sample_id)}")
+                continue
+            sample_info = self.sample_dict.get(sample_id, [])
+            raw_files, trimmed_files = self._extract_sample_fastq_lists(sample_id, sample_info)
+            known_raw, known_trim = self._known_read_counts.get(sample_id, (None, None))
+            tasks[sample_id] = (
+                _calculate_bam_sample_stats_worker,
+                (
+                    sample_id,
+                    bam_file,
+                    self.paired,
+                    raw_files,
+                    trimmed_files,
+                    known_raw,
+                    known_trim,
+                ),
+                {},
+            )
+
+        if not tasks:
+            return {}
+
+        self.logger.info(
+            "Submitting AlignmentStats BAM analysis across SLURM (%d sample task(s))",
+            len(tasks),
+        )
+        worker_outputs = run_python_slurm_tasks(
+            tasks=tasks,
+            outdir=self.out_dir,
+            tool_name="alignment_stats",
+            slurm_config=self.slurm_config,
+            command_executor=self.command_executor,
+            logger=self.logger,
+            dry_run_manager=self.dry_run_manager,
+            job_name="alignment_stats",
+        )
+        bam_results: Dict[str, SampleStats] = {}
+        for sample_id in samples_needing_bam:
+            if sample_id not in worker_outputs:
+                continue
+            _sid, stats, messages = worker_outputs[sample_id]
+            for msg in messages:
+                self.logger.error(msg)
+            if stats is not None:
+                safe_sid = str(sample_id).replace("\n", "_").replace("\r", "_")
+                self.logger.info(
+                    "Sample %s: %d/%d aligned (%.1f%%; %d unique, %d multi)",
+                    safe_sid,
+                    stats.aligned_reads,
+                    stats.trimmed_reads or stats.total_reads,
+                    stats.alignment_rate,
+                    stats.unique_mapped,
+                    stats.multi_mapped,
+                )
+                bam_results[sample_id] = stats
+        return bam_results
+
     def _simulate_dryrun_statistics(self) -> Dict[str, SampleStats]:
         """Populate simulated per-sample ``SampleStats`` records in ``dryrun`` mode."""
         self.logger.info(f"DRYRUN: Would create main output directory: {self.out_dir}")
@@ -260,9 +331,7 @@ class AlignmentStats:
                 stats.total_reads = known_raw
                 stats.trimmed_reads = known_trim or known_raw
             elif len(sample_info) >= 3:
-                cand_files = (
-                    [sample_info[2], sample_info[3]] if (self.paired and len(sample_info) >= 4) else [sample_info[2]]
-                )
+                cand_files = [sample_info[2], sample_info[3]] if (self.paired and len(sample_info) >= 4) else [sample_info[2]]
                 if all(os.path.exists(p) and os.path.getsize(p) <= 1_048_576 for p in cand_files):
                     fastq_arg: Union[str, List[str]] = cand_files if len(cand_files) > 1 else cand_files[0]
                     stats.total_reads = self._count_fastq_reads(fastq_arg)
@@ -318,13 +387,17 @@ class AlignmentStats:
             )
 
         bam_workers = max(1, min(len(samples_needing_bam), self.max_workers))
-        use_multiprocess = (
-            bam_workers > 1
-            and not _is_mocked_callable(self._calculate_sample_statistics)
-            and not _is_mocked_callable(self._analyze_bam_file)
+        not_mocked = not _is_mocked_callable(self._calculate_sample_statistics) and not _is_mocked_callable(
+            self._analyze_bam_file
         )
+        use_multiprocess = bam_workers > 1 and not_mocked
 
-        if use_multiprocess:
+        if self.slurm and samples_needing_bam and not_mocked:
+            bam_results = self._calculate_bam_stats_on_slurm(samples_needing_bam)
+            for sample_id, stats in bam_results.items():
+                completed_stats[sample_id] = stats
+                self.sample_sources[sample_id] = "bam"
+        elif use_multiprocess:
             bam_results = execute_bam_worker_pool(
                 samples_needing_bam=samples_needing_bam,
                 sample_dict=self.sample_dict,

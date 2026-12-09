@@ -101,9 +101,10 @@ class AssemblyPlotsMixin(_MixinBase):
             colors = ["#E69F00" if label == "Merged" else "#0072B2" for label in labels]
             ax.bar(np.arange(len(labels)), values, color=colors, edgecolor="white")
             ax.set_xticks(np.arange(len(labels)))
-            ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
-            ax.set_ylabel("Transcript records")
-            ax.set_title("StringTie assembly summary", pad=10)
+            ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8.5)
+            ax.set_xlabel("Sample / assembly", fontsize=11, fontweight="bold")
+            ax.set_ylabel("Transcript records", fontsize=11, fontweight="bold")
+            ax.set_title("StringTie assembly summary", fontsize=12.5, fontweight="bold", pad=12)
             ax.grid(axis="y", alpha=0.3)
             self._style_axis(ax)
             self._save_figure(fig, output_file)

@@ -184,9 +184,7 @@ class MAPDispersionEstimator(BaseDispersionEstimator):
         scale_nz = normalization.scale_matrix[:, nz_idx]
         bmean_nz = normalization.base_mean[nz_idx]
 
-        alpha_gw = self._initial_rough_dispersions(
-            y_nz, norm_nz, scale_nz, design.matrix, self.min_disp, max_disp
-        )
+        alpha_gw = self._initial_rough_dispersions(y_nz, norm_nz, scale_nz, design.matrix, self.min_disp, max_disp)
 
         # Step 1: Alternating NB-GLM mean fit + Cox-Reid APL gene-wise optimization
         mu_nz = np.maximum(norm_nz * scale_nz, self.min_mu)

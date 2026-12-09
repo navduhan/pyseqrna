@@ -54,6 +54,16 @@ from ...modules.annotation import (
     create_pathway,
     create_xref_enricher,
 )
+from ...utils.slurm_worker import run_python_slurm_tasks
+from ..helpers.annotation_slurm_workers import (
+    align_shards,
+    chunk_items,
+    is_mock_object,
+    run_go_contrast_shard_worker,
+    run_kegg_contrast_shard_worker,
+    run_xref_contrast_shard_worker,
+    write_analyzer_snapshot,
+)
 
 if TYPE_CHECKING:
     from ..pipeline import Pipeline
@@ -124,12 +134,16 @@ class AnnotationRunner:
         if stage_name in ckpt.stages:
             ckpt.mark_stage_complete(stage_name, metadata=clean_metadata, dry_run=dry_run)
         else:
-            ckpt.stage_metadata[stage_name] = {
-                "completion_time": datetime.now().isoformat(),
-                "dry_run": dry_run,
-                **clean_metadata,
-            }
-            ckpt.save_checkpoint()
+            existing = ckpt.stage_metadata.get(stage_name)
+            has_real_entry = isinstance(existing, dict) and not bool(existing.get("dry_run", False))
+            if not dry_run or not has_real_entry:
+                ckpt.stage_metadata[stage_name] = {
+                    "completion_time": datetime.now().isoformat(),
+                    "dry_run": dry_run,
+                    **clean_metadata,
+                }
+            if not dry_run:
+                ckpt.save_checkpoint()
             self.ctx.logger.info(f"Saved annotation substage '{stage_name}' metadata to checkpoint (dry_run={dry_run})")
 
     def _has_annotation_source(self) -> bool:
@@ -153,7 +167,7 @@ class AnnotationRunner:
         df: Optional[pd.DataFrame] = None
         try:
             if tsv_path.exists():
-                df = pd.read_csv(tsv_path, sep="\t")
+                df = pd.read_csv(tsv_path, sep="\t", low_memory=False)
             elif xlsx_path.exists():
                 df = pd.read_excel(xlsx_path)
         except Exception as exc:
@@ -193,9 +207,7 @@ class AnnotationRunner:
             )
 
             lfc_arr: Optional[np.ndarray] = (
-                np.asarray(pd.to_numeric(df[lfc_col], errors="coerce"), dtype=float)
-                if lfc_col in df.columns
-                else None
+                np.asarray(pd.to_numeric(df[lfc_col], errors="coerce"), dtype=float) if lfc_col in df.columns else None
             )
             if lfc_arr is not None:
                 dir_map: Dict[str, str] = {}
@@ -269,6 +281,15 @@ class AnnotationRunner:
         if not diff_genes_dir.exists():
             return []
         return sorted(p for p in diff_genes_dir.glob("*_mmg.txt") if p.is_file() and p.stat().st_size > 0)
+
+    def _resolve_annotation_shard_count(self, primary_count: int, secondary_count: int = 0) -> int:
+        """Choose the number of SLURM array shards for multi-contrast enrichment."""
+        max_units = max(int(primary_count), int(secondary_count))
+        if max_units <= 1:
+            return 1
+        max_parallel = max(1, int(getattr(self.ctx, "slurm_array_max_parallel", 10) or 10))
+        shard_cap = max(2, min(20, max_parallel * 2))
+        return min(max_units, shard_cap)
 
     def run_annotation(self) -> bool:
         """
@@ -424,15 +445,174 @@ class AnnotationRunner:
 
             success_count = 0
             summary_frames: Dict[str, pd.DataFrame] = {}
-            plotter = GeneOntologyPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
+            coexp_files = self._collect_coexpression_files()
+            mmg_files = self._collect_mmg_files(diffexp_dir)
+            gsea_list = list(ranks_by_comp.items()) if (run_gsea and ranks_by_comp) else []
+            shard_count = self._resolve_annotation_shard_count(
+                len(deg_files), max(len(gsea_list), len(coexp_files), len(mmg_files))
+            )
+            use_slurm_shards = (
+                bool(self.ctx.slurm)
+                and shard_count > 1
+                and not is_mock_object(go_analyzer)
+                and not is_mock_object(getattr(go_analyzer, "enrichGO", None))
+            )
 
-            for deg_file in deg_files:
-                comp_stem = deg_file.stem
-                comp_had_hit = False
+            if use_slurm_shards:
+                for sub in ("GSEA", "coexpression", "mmg"):
+                    (go_dir / sub).mkdir(parents=True, exist_ok=True)
+                _, slurm_cfg = self.ctx._get_sample_parallel_resources("gene_ontology", shard_count)
+                deg_shards = align_shards(chunk_items([str(p) for p in deg_files], shard_count), shard_count)
+                gsea_shards = align_shards(chunk_items(gsea_list, shard_count), shard_count)
+                coexp_shards = align_shards(chunk_items([str(p) for p in coexp_files], shard_count), shard_count)
+                mmg_shards = align_shards(chunk_items([str(p) for p in mmg_files], shard_count), shard_count)
+                snapshot = write_analyzer_snapshot(go_analyzer, go_dir, "go")
                 try:
-                    if direction_mode in {"all", "both"}:
-                        res_all = go_analyzer.enrichGO(
-                            file=str(deg_file),
+                    tasks = {
+                        f"go_shard_{idx}": (
+                            run_go_contrast_shard_worker,
+                            (
+                                str(snapshot),
+                                str(go_dir),
+                                deg_shards[idx],
+                                gsea_shards[idx],
+                                coexp_shards[idx],
+                                mmg_shards[idx],
+                                universe,
+                                direction_mode,
+                                self.ctx.go_pvalue_threshold,
+                                fdr_cutoff,
+                                min_gs,
+                                max_gs,
+                                simplify_cutoff,
+                                go_test_method,
+                            ),
+                            {},
+                        )
+                        for idx in range(shard_count)
+                    }
+                    shard_outputs = run_python_slurm_tasks(
+                        tasks=tasks,
+                        outdir=go_dir,
+                        tool_name="gene_ontology",
+                        slurm_config=slurm_cfg,
+                        command_executor=self.ctx.command_executor,
+                        logger=self.ctx.logger,
+                        dry_run_manager=self.ctx.dry_run_manager,
+                        job_name="gene_ontology",
+                    )
+                    for idx in range(shard_count):
+                        s_cnt, s_frames = shard_outputs.get(f"go_shard_{idx}", (0, {}))
+                        success_count += int(s_cnt)
+                        summary_frames.update(s_frames)
+                finally:
+                    snapshot.unlink(missing_ok=True)
+            else:
+                plotter = GeneOntologyPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
+
+                for deg_file in deg_files:
+                    comp_stem = deg_file.stem
+                    comp_had_hit = False
+                    try:
+                        if direction_mode in {"all", "both"}:
+                            res_all = go_analyzer.enrichGO(
+                                file=str(deg_file),
+                                pvalueCutoff=self.ctx.go_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                simplify_cutoff=simplify_cutoff,
+                                test_method=go_test_method,
+                                plot=True,
+                                plotType="all",
+                                nrows=20,
+                                outdir=str(go_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_all and not res_all.empty:
+                                summary_frames[comp_stem] = res_all.df
+                                comp_had_hit = True
+
+                        if direction_mode in {"up_down", "both"}:
+                            up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                            down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                            up_df = None
+                            down_df = None
+                            if up_file.exists() and up_file.stat().st_size > 0:
+                                res_up = go_analyzer.enrichGO(
+                                    file=str(up_file),
+                                    pvalueCutoff=self.ctx.go_pvalue_threshold,
+                                    fdrCutoff=fdr_cutoff,
+                                    background_genes=universe,
+                                    minGSSize=min_gs,
+                                    maxGSSize=max_gs,
+                                    simplify_cutoff=simplify_cutoff,
+                                    test_method=go_test_method,
+                                    plot=True,
+                                    plotType="dotplot",
+                                    nrows=15,
+                                    outdir=str(go_dir),
+                                    colorBy="logFDR",
+                                )
+                                if res_up and not res_up.empty:
+                                    up_df = res_up.df
+                                    summary_frames[f"{comp_stem}_up"] = up_df
+                                    comp_had_hit = True
+                            if down_file.exists() and down_file.stat().st_size > 0:
+                                res_down = go_analyzer.enrichGO(
+                                    file=str(down_file),
+                                    pvalueCutoff=self.ctx.go_pvalue_threshold,
+                                    fdrCutoff=fdr_cutoff,
+                                    background_genes=universe,
+                                    minGSSize=min_gs,
+                                    maxGSSize=max_gs,
+                                    simplify_cutoff=simplify_cutoff,
+                                    test_method=go_test_method,
+                                    plot=True,
+                                    plotType="dotplot",
+                                    nrows=15,
+                                    outdir=str(go_dir),
+                                    colorBy="logFDR",
+                                )
+                                if res_down and not res_down.empty:
+                                    down_df = res_down.df
+                                    summary_frames[f"{comp_stem}_down"] = down_df
+                                    comp_had_hit = True
+                            if up_df is not None or down_df is not None:
+                                plotter.render_directional_dotplot(
+                                    up_df=up_df,
+                                    down_df=down_df,
+                                    term_col="GO Term",
+                                    output_png=str(go_dir / f"{comp_stem}_GO_directional_dotplot.png"),
+                                    title=f"GO Directional Enrichment ({comp_stem})",
+                                )
+
+                        if comp_had_hit:
+                            success_count += 1
+                    except Exception as exc:
+                        self.ctx.logger.error(f"Error processing GO for {deg_file.name}: {exc}")
+
+                if run_gsea and ranks_by_comp:
+                    gsea_dir = go_dir / "GSEA"
+                    for comp_name, rank_series in ranks_by_comp.items():
+                        try:
+                            res_gsea = go_analyzer.run_gsea(
+                                ranked_input=rank_series,
+                                outdir=str(gsea_dir),
+                                prefix=f"{comp_name}_GO",
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                            )
+                            if res_gsea and not res_gsea.empty:
+                                summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                        except Exception as exc:
+                            self.ctx.logger.warning(f"GO GSEA skipped for {comp_name}: {exc}")
+
+                for cluster_file in coexp_files:
+                    try:
+                        res_cl = go_analyzer.enrichGO(
+                            file=str(cluster_file),
                             pvalueCutoff=self.ctx.go_pvalue_threshold,
                             fdrCutoff=fdr_cutoff,
                             background_genes=universe,
@@ -440,126 +620,30 @@ class AnnotationRunner:
                             maxGSSize=max_gs,
                             simplify_cutoff=simplify_cutoff,
                             test_method=go_test_method,
-                            plot=True,
-                            plotType="all",
-                            nrows=20,
-                            outdir=str(go_dir),
-                            colorBy="logFDR",
+                            outdir=str(go_dir / "coexpression"),
                         )
-                        if res_all and not res_all.empty:
-                            summary_frames[comp_stem] = res_all.df
-                            comp_had_hit = True
+                        if res_cl and not res_cl.empty:
+                            summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
+                    except Exception as exc:
+                        self.ctx.logger.warning(f"Co-expression GO enrichment failed for {cluster_file.name}: {exc}")
 
-                    if direction_mode in {"up_down", "both"}:
-                        up_file = deg_file.with_name(f"{comp_stem}_up.txt")
-                        down_file = deg_file.with_name(f"{comp_stem}_down.txt")
-                        up_df = None
-                        down_df = None
-                        if up_file.exists() and up_file.stat().st_size > 0:
-                            res_up = go_analyzer.enrichGO(
-                                file=str(up_file),
-                                pvalueCutoff=self.ctx.go_pvalue_threshold,
-                                fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
-                                minGSSize=min_gs,
-                                maxGSSize=max_gs,
-                                simplify_cutoff=simplify_cutoff,
-                                test_method=go_test_method,
-                                plot=True,
-                                plotType="dotplot",
-                                nrows=15,
-                                outdir=str(go_dir),
-                                colorBy="logFDR",
-                            )
-                            if res_up and not res_up.empty:
-                                up_df = res_up.df
-                                summary_frames[f"{comp_stem}_up"] = up_df
-                                comp_had_hit = True
-                        if down_file.exists() and down_file.stat().st_size > 0:
-                            res_down = go_analyzer.enrichGO(
-                                file=str(down_file),
-                                pvalueCutoff=self.ctx.go_pvalue_threshold,
-                                fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
-                                minGSSize=min_gs,
-                                maxGSSize=max_gs,
-                                simplify_cutoff=simplify_cutoff,
-                                test_method=go_test_method,
-                                plot=True,
-                                plotType="dotplot",
-                                nrows=15,
-                                outdir=str(go_dir),
-                                colorBy="logFDR",
-                            )
-                            if res_down and not res_down.empty:
-                                down_df = res_down.df
-                                summary_frames[f"{comp_stem}_down"] = down_df
-                                comp_had_hit = True
-                        if up_df is not None or down_df is not None:
-                            plotter.render_directional_dotplot(
-                                up_df=up_df,
-                                down_df=down_df,
-                                term_col="GO Term",
-                                output_png=str(go_dir / f"{comp_stem}_GO_directional_dotplot.png"),
-                                title=f"GO Directional Enrichment ({comp_stem})",
-                            )
-
-                    if comp_had_hit:
-                        success_count += 1
-                except Exception as exc:
-                    self.ctx.logger.error(f"Error processing GO for {deg_file.name}: {exc}")
-
-            if run_gsea and ranks_by_comp:
-                gsea_dir = go_dir / "GSEA"
-                for comp_name, rank_series in ranks_by_comp.items():
+                for mmg_file in mmg_files:
                     try:
-                        res_gsea = go_analyzer.run_gsea(
-                            ranked_input=rank_series,
-                            outdir=str(gsea_dir),
-                            prefix=f"{comp_name}_GO",
+                        res_mmg = go_analyzer.enrichGO(
+                            file=str(mmg_file),
+                            pvalueCutoff=self.ctx.go_pvalue_threshold,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
+                            simplify_cutoff=simplify_cutoff,
+                            test_method=go_test_method,
+                            outdir=str(go_dir / "mmg"),
                         )
-                        if res_gsea and not res_gsea.empty:
-                            summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                        if res_mmg and not res_mmg.empty:
+                            summary_frames[mmg_file.stem] = res_mmg.df
                     except Exception as exc:
-                        self.ctx.logger.warning(f"GO GSEA skipped for {comp_name}: {exc}")
-
-            for cluster_file in self._collect_coexpression_files():
-                try:
-                    res_cl = go_analyzer.enrichGO(
-                        file=str(cluster_file),
-                        pvalueCutoff=self.ctx.go_pvalue_threshold,
-                        fdrCutoff=fdr_cutoff,
-                        background_genes=universe,
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                        simplify_cutoff=simplify_cutoff,
-                        test_method=go_test_method,
-                        outdir=str(go_dir / "coexpression"),
-                    )
-                    if res_cl and not res_cl.empty:
-                        summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
-                except Exception as exc:
-                    self.ctx.logger.warning(f"Co-expression GO enrichment failed for {cluster_file.name}: {exc}")
-
-            for mmg_file in self._collect_mmg_files(diffexp_dir):
-                try:
-                    res_mmg = go_analyzer.enrichGO(
-                        file=str(mmg_file),
-                        pvalueCutoff=self.ctx.go_pvalue_threshold,
-                        fdrCutoff=fdr_cutoff,
-                        background_genes=universe,
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                        simplify_cutoff=simplify_cutoff,
-                        test_method=go_test_method,
-                        outdir=str(go_dir / "mmg"),
-                    )
-                    if res_mmg and not res_mmg.empty:
-                        summary_frames[mmg_file.stem] = res_mmg.df
-                except Exception as exc:
-                    self.ctx.logger.warning(f"MMG GO enrichment failed for {mmg_file.name}: {exc}")
+                        self.ctx.logger.warning(f"MMG GO enrichment failed for {mmg_file.name}: {exc}")
 
             summary_files = self._write_summary_tables(summary_frames, go_dir, "GO")
 
@@ -665,136 +749,202 @@ class AnnotationRunner:
 
             success_count = 0
             summary_frames: Dict[str, pd.DataFrame] = {}
-            plotter = PathwayPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
+            coexp_files = self._collect_coexpression_files()
+            mmg_files = self._collect_mmg_files(diffexp_dir)
+            gsea_list = list(ranks_by_comp.items()) if (run_gsea and ranks_by_comp) else []
+            shard_count = self._resolve_annotation_shard_count(
+                len(deg_files), max(len(gsea_list), len(coexp_files), len(mmg_files))
+            )
+            use_slurm_shards = (
+                bool(self.ctx.slurm)
+                and shard_count > 1
+                and not is_mock_object(pathway_analyzer)
+                and not is_mock_object(getattr(pathway_analyzer, "enrichKEGG", None))
+            )
 
-            for deg_file in deg_files:
-                comp_stem = deg_file.stem
-                comp_dirs = dirs_by_comp.get(comp_stem)
-                comp_had_hit = False
+            if use_slurm_shards:
+                for sub in ("GSEA", "coexpression", "mmg"):
+                    (pathway_dir / sub).mkdir(parents=True, exist_ok=True)
+                _, slurm_cfg = self.ctx._get_sample_parallel_resources("pathway_enrichment", shard_count)
+                deg_shards = align_shards(chunk_items([str(p) for p in deg_files], shard_count), shard_count)
+                gsea_shards = align_shards(chunk_items(gsea_list, shard_count), shard_count)
+                coexp_shards = align_shards(chunk_items([str(p) for p in coexp_files], shard_count), shard_count)
+                mmg_shards = align_shards(chunk_items([str(p) for p in mmg_files], shard_count), shard_count)
+                snapshot = write_analyzer_snapshot(pathway_analyzer, pathway_dir, "kegg")
                 try:
-                    if direction_mode in {"all", "both"}:
-                        res_all = pathway_analyzer.enrichKEGG(
-                            file=str(deg_file),
+                    tasks = {
+                        f"kegg_shard_{idx}": (
+                            run_kegg_contrast_shard_worker,
+                            (
+                                str(snapshot),
+                                str(pathway_dir),
+                                deg_shards[idx],
+                                gsea_shards[idx],
+                                coexp_shards[idx],
+                                mmg_shards[idx],
+                                {
+                                    Path(p).stem: dirs_by_comp[Path(p).stem]
+                                    for p in deg_shards[idx]
+                                    if Path(p).stem in dirs_by_comp
+                                },
+                                universe,
+                                direction_mode,
+                                self.ctx.kegg_pvalue_threshold,
+                                fdr_cutoff,
+                                min_gs,
+                                max_gs,
+                            ),
+                            {},
+                        )
+                        for idx in range(shard_count)
+                    }
+                    shard_outputs = run_python_slurm_tasks(
+                        tasks=tasks,
+                        outdir=pathway_dir,
+                        tool_name="pathway_enrichment",
+                        slurm_config=slurm_cfg,
+                        command_executor=self.ctx.command_executor,
+                        logger=self.ctx.logger,
+                        dry_run_manager=self.ctx.dry_run_manager,
+                        job_name="pathway_enrichment",
+                    )
+                    for idx in range(shard_count):
+                        s_cnt, s_frames = shard_outputs.get(f"kegg_shard_{idx}", (0, {}))
+                        success_count += int(s_cnt)
+                        summary_frames.update(s_frames)
+                finally:
+                    snapshot.unlink(missing_ok=True)
+            else:
+                plotter = PathwayPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
+
+                for deg_file in deg_files:
+                    comp_stem = deg_file.stem
+                    comp_dirs = dirs_by_comp.get(comp_stem)
+                    comp_had_hit = False
+                    try:
+                        if direction_mode in {"all", "both"}:
+                            res_all = pathway_analyzer.enrichKEGG(
+                                file=str(deg_file),
+                                pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                gene_directions=comp_dirs,
+                                plot=True,
+                                plotType="all",
+                                nrows=20,
+                                outdir=str(pathway_dir),
+                                colorBy="logFDR",
+                            )
+                            if res_all and not res_all.empty:
+                                summary_frames[comp_stem] = res_all.df
+                                comp_had_hit = True
+
+                        if direction_mode in {"up_down", "both"}:
+                            up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                            down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                            up_df = None
+                            down_df = None
+                            if up_file.exists() and up_file.stat().st_size > 0:
+                                res_up = pathway_analyzer.enrichKEGG(
+                                    file=str(up_file),
+                                    pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                                    fdrCutoff=fdr_cutoff,
+                                    background_genes=universe,
+                                    minGSSize=min_gs,
+                                    maxGSSize=max_gs,
+                                    gene_directions=comp_dirs,
+                                    plot=True,
+                                    plotType="dotplot",
+                                    nrows=15,
+                                    outdir=str(pathway_dir),
+                                    colorBy="logFDR",
+                                )
+                                if res_up and not res_up.empty:
+                                    up_df = res_up.df
+                                    summary_frames[f"{comp_stem}_up"] = up_df
+                                    comp_had_hit = True
+                            if down_file.exists() and down_file.stat().st_size > 0:
+                                res_down = pathway_analyzer.enrichKEGG(
+                                    file=str(down_file),
+                                    pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                                    fdrCutoff=fdr_cutoff,
+                                    background_genes=universe,
+                                    minGSSize=min_gs,
+                                    maxGSSize=max_gs,
+                                    gene_directions=comp_dirs,
+                                    plot=True,
+                                    plotType="dotplot",
+                                    nrows=15,
+                                    outdir=str(pathway_dir),
+                                    colorBy="logFDR",
+                                )
+                                if res_down and not res_down.empty:
+                                    down_df = res_down.df
+                                    summary_frames[f"{comp_stem}_down"] = down_df
+                                    comp_had_hit = True
+                            if up_df is not None or down_df is not None:
+                                plotter.render_directional_dotplot(
+                                    up_df=up_df,
+                                    down_df=down_df,
+                                    term_col="Description",
+                                    output_png=str(pathway_dir / f"{comp_stem}_KEGG_directional_dotplot.png"),
+                                    title=f"KEGG Directional Enrichment ({comp_stem})",
+                                )
+
+                        if comp_had_hit:
+                            success_count += 1
+                    except Exception as exc:
+                        self.ctx.logger.error(f"Error processing KEGG for {deg_file.name}: {exc}")
+
+                if run_gsea and ranks_by_comp:
+                    gsea_dir = pathway_dir / "GSEA"
+                    for comp_name, rank_series in ranks_by_comp.items():
+                        try:
+                            res_gsea = pathway_analyzer.run_gsea(
+                                ranked_input=rank_series,
+                                outdir=str(gsea_dir),
+                                prefix=f"{comp_name}_KEGG",
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                            )
+                            if res_gsea and not res_gsea.empty:
+                                summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                        except Exception as exc:
+                            self.ctx.logger.warning(f"KEGG GSEA skipped for {comp_name}: {exc}")
+
+                for cluster_file in coexp_files:
+                    try:
+                        res_cl = pathway_analyzer.enrichKEGG(
+                            file=str(cluster_file),
                             pvalueCutoff=self.ctx.kegg_pvalue_threshold,
                             fdrCutoff=fdr_cutoff,
                             background_genes=universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
-                            gene_directions=comp_dirs,
-                            plot=True,
-                            plotType="all",
-                            nrows=20,
-                            outdir=str(pathway_dir),
-                            colorBy="logFDR",
+                            outdir=str(pathway_dir / "coexpression"),
                         )
-                        if res_all and not res_all.empty:
-                            summary_frames[comp_stem] = res_all.df
-                            comp_had_hit = True
+                        if res_cl and not res_cl.empty:
+                            summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
+                    except Exception as exc:
+                        self.ctx.logger.warning(f"Co-expression KEGG enrichment failed for {cluster_file.name}: {exc}")
 
-                    if direction_mode in {"up_down", "both"}:
-                        up_file = deg_file.with_name(f"{comp_stem}_up.txt")
-                        down_file = deg_file.with_name(f"{comp_stem}_down.txt")
-                        up_df = None
-                        down_df = None
-                        if up_file.exists() and up_file.stat().st_size > 0:
-                            res_up = pathway_analyzer.enrichKEGG(
-                                file=str(up_file),
-                                pvalueCutoff=self.ctx.kegg_pvalue_threshold,
-                                fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
-                                minGSSize=min_gs,
-                                maxGSSize=max_gs,
-                                gene_directions=comp_dirs,
-                                plot=True,
-                                plotType="dotplot",
-                                nrows=15,
-                                outdir=str(pathway_dir),
-                                colorBy="logFDR",
-                            )
-                            if res_up and not res_up.empty:
-                                up_df = res_up.df
-                                summary_frames[f"{comp_stem}_up"] = up_df
-                                comp_had_hit = True
-                        if down_file.exists() and down_file.stat().st_size > 0:
-                            res_down = pathway_analyzer.enrichKEGG(
-                                file=str(down_file),
-                                pvalueCutoff=self.ctx.kegg_pvalue_threshold,
-                                fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
-                                minGSSize=min_gs,
-                                maxGSSize=max_gs,
-                                gene_directions=comp_dirs,
-                                plot=True,
-                                plotType="dotplot",
-                                nrows=15,
-                                outdir=str(pathway_dir),
-                                colorBy="logFDR",
-                            )
-                            if res_down and not res_down.empty:
-                                down_df = res_down.df
-                                summary_frames[f"{comp_stem}_down"] = down_df
-                                comp_had_hit = True
-                        if up_df is not None or down_df is not None:
-                            plotter.render_directional_dotplot(
-                                up_df=up_df,
-                                down_df=down_df,
-                                term_col="Description",
-                                output_png=str(pathway_dir / f"{comp_stem}_KEGG_directional_dotplot.png"),
-                                title=f"KEGG Directional Enrichment ({comp_stem})",
-                            )
-
-                    if comp_had_hit:
-                        success_count += 1
-                except Exception as exc:
-                    self.ctx.logger.error(f"Error processing KEGG for {deg_file.name}: {exc}")
-
-            if run_gsea and ranks_by_comp:
-                gsea_dir = pathway_dir / "GSEA"
-                for comp_name, rank_series in ranks_by_comp.items():
+                for mmg_file in mmg_files:
                     try:
-                        res_gsea = pathway_analyzer.run_gsea(
-                            ranked_input=rank_series,
-                            outdir=str(gsea_dir),
-                            prefix=f"{comp_name}_KEGG",
+                        res_mmg = pathway_analyzer.enrichKEGG(
+                            file=str(mmg_file),
+                            pvalueCutoff=self.ctx.kegg_pvalue_threshold,
+                            fdrCutoff=fdr_cutoff,
+                            background_genes=universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
+                            outdir=str(pathway_dir / "mmg"),
                         )
-                        if res_gsea and not res_gsea.empty:
-                            summary_frames[f"{comp_name}_GSEA"] = res_gsea.df
+                        if res_mmg and not res_mmg.empty:
+                            summary_frames[mmg_file.stem] = res_mmg.df
                     except Exception as exc:
-                        self.ctx.logger.warning(f"KEGG GSEA skipped for {comp_name}: {exc}")
-
-            for cluster_file in self._collect_coexpression_files():
-                try:
-                    res_cl = pathway_analyzer.enrichKEGG(
-                        file=str(cluster_file),
-                        pvalueCutoff=self.ctx.kegg_pvalue_threshold,
-                        fdrCutoff=fdr_cutoff,
-                        background_genes=universe,
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                        outdir=str(pathway_dir / "coexpression"),
-                    )
-                    if res_cl and not res_cl.empty:
-                        summary_frames[f"Coexp_{cluster_file.stem}"] = res_cl.df
-                except Exception as exc:
-                    self.ctx.logger.warning(f"Co-expression KEGG enrichment failed for {cluster_file.name}: {exc}")
-
-            for mmg_file in self._collect_mmg_files(diffexp_dir):
-                try:
-                    res_mmg = pathway_analyzer.enrichKEGG(
-                        file=str(mmg_file),
-                        pvalueCutoff=self.ctx.kegg_pvalue_threshold,
-                        fdrCutoff=fdr_cutoff,
-                        background_genes=universe,
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                        outdir=str(pathway_dir / "mmg"),
-                    )
-                    if res_mmg and not res_mmg.empty:
-                        summary_frames[mmg_file.stem] = res_mmg.df
-                except Exception as exc:
-                    self.ctx.logger.warning(f"MMG KEGG enrichment failed for {mmg_file.name}: {exc}")
+                        self.ctx.logger.warning(f"MMG KEGG enrichment failed for {mmg_file.name}: {exc}")
 
             summary_files = self._write_summary_tables(summary_frames, pathway_dir, "KEGG")
 
@@ -875,87 +1025,141 @@ class AnnotationRunner:
                 return True
 
             summary_frames: Dict[str, pd.DataFrame] = {}
-            plotter = XrefEnrichmentPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
             success_count = 0
+            gsea_list = list(ranks_by_comp.items()) if (run_gsea and ranks_by_comp) else []
+            shard_count = self._resolve_annotation_shard_count(len(deg_files), len(gsea_list))
+            use_slurm_shards = (
+                bool(self.ctx.slurm)
+                and shard_count > 1
+                and not is_mock_object(enricher)
+                and not is_mock_object(getattr(enricher, "enrich", None))
+            )
 
-            for deg_file in deg_files:
-                comp_stem = deg_file.stem
-                hit = False
-                if direction_mode in {"all", "both"}:
-                    res = enricher.enrich(
-                        file=str(deg_file),
-                        pvalueCutoff=pval_cutoff,
-                        fdrCutoff=fdr_cutoff,
-                        background_genes=universe,
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                        outdir=str(out_dir),
-                        sample_name=comp_stem,
+            if use_slurm_shards:
+                if gsea_list:
+                    (out_dir / "GSEA").mkdir(parents=True, exist_ok=True)
+                _, slurm_cfg = self.ctx._get_sample_parallel_resources(stage_name, shard_count)
+                deg_shards = align_shards(chunk_items([str(p) for p in deg_files], shard_count), shard_count)
+                gsea_shards = align_shards(chunk_items(gsea_list, shard_count), shard_count)
+                snapshot = write_analyzer_snapshot(enricher, out_dir, category)
+                try:
+                    tasks = {
+                        f"{category}_shard_{idx}": (
+                            run_xref_contrast_shard_worker,
+                            (
+                                str(snapshot),
+                                category,
+                                str(out_dir),
+                                deg_shards[idx],
+                                gsea_shards[idx],
+                                universe,
+                                direction_mode,
+                                pval_cutoff,
+                                fdr_cutoff,
+                                min_gs,
+                                max_gs,
+                            ),
+                            {},
+                        )
+                        for idx in range(shard_count)
+                    }
+                    shard_outputs = run_python_slurm_tasks(
+                        tasks=tasks,
+                        outdir=out_dir,
+                        tool_name=stage_name,
+                        slurm_config=slurm_cfg,
+                        command_executor=self.ctx.command_executor,
+                        logger=self.ctx.logger,
+                        dry_run_manager=self.ctx.dry_run_manager,
+                        job_name=stage_name,
                     )
-                    if res and not res.empty:
-                        summary_frames[comp_stem] = res.df
-                        hit = True
+                    for idx in range(shard_count):
+                        s_cnt, s_frames = shard_outputs.get(f"{category}_shard_{idx}", (0, {}))
+                        success_count += int(s_cnt)
+                        summary_frames.update(s_frames)
+                finally:
+                    snapshot.unlink(missing_ok=True)
+            else:
+                plotter = XrefEnrichmentPlotter(logger=self.ctx.logger, dryrun=self.ctx.dryrun)
 
-                if direction_mode in {"up_down", "both"}:
-                    up_file = deg_file.with_name(f"{comp_stem}_up.txt")
-                    down_file = deg_file.with_name(f"{comp_stem}_down.txt")
-                    up_df = None
-                    down_df = None
-                    if up_file.exists() and up_file.stat().st_size > 0:
-                        r_up = enricher.enrich(
-                            file=str(up_file),
+                for deg_file in deg_files:
+                    comp_stem = deg_file.stem
+                    hit = False
+                    if direction_mode in {"all", "both"}:
+                        res = enricher.enrich(
+                            file=str(deg_file),
                             pvalueCutoff=pval_cutoff,
                             fdrCutoff=fdr_cutoff,
                             background_genes=universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
-                            plotType="dotplot",
                             outdir=str(out_dir),
-                            sample_name=f"{comp_stem}_up",
+                            sample_name=comp_stem,
                         )
-                        if r_up and not r_up.empty:
-                            up_df = r_up.df
-                            summary_frames[f"{comp_stem}_up"] = up_df
+                        if res and not res.empty:
+                            summary_frames[comp_stem] = res.df
                             hit = True
-                    if down_file.exists() and down_file.stat().st_size > 0:
-                        r_dn = enricher.enrich(
-                            file=str(down_file),
-                            pvalueCutoff=pval_cutoff,
-                            fdrCutoff=fdr_cutoff,
-                            background_genes=universe,
+
+                    if direction_mode in {"up_down", "both"}:
+                        up_file = deg_file.with_name(f"{comp_stem}_up.txt")
+                        down_file = deg_file.with_name(f"{comp_stem}_down.txt")
+                        up_df = None
+                        down_df = None
+                        if up_file.exists() and up_file.stat().st_size > 0:
+                            r_up = enricher.enrich(
+                                file=str(up_file),
+                                pvalueCutoff=pval_cutoff,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                plotType="dotplot",
+                                outdir=str(out_dir),
+                                sample_name=f"{comp_stem}_up",
+                            )
+                            if r_up and not r_up.empty:
+                                up_df = r_up.df
+                                summary_frames[f"{comp_stem}_up"] = up_df
+                                hit = True
+                        if down_file.exists() and down_file.stat().st_size > 0:
+                            r_dn = enricher.enrich(
+                                file=str(down_file),
+                                pvalueCutoff=pval_cutoff,
+                                fdrCutoff=fdr_cutoff,
+                                background_genes=universe,
+                                minGSSize=min_gs,
+                                maxGSSize=max_gs,
+                                plotType="dotplot",
+                                outdir=str(out_dir),
+                                sample_name=f"{comp_stem}_down",
+                            )
+                            if r_dn and not r_dn.empty:
+                                down_df = r_dn.df
+                                summary_frames[f"{comp_stem}_down"] = down_df
+                                hit = True
+                        if up_df is not None or down_df is not None:
+                            plotter.render_directional_dotplot(
+                                up_df=up_df,
+                                down_df=down_df,
+                                term_col=enricher.term_col,
+                                output_png=str(out_dir / f"{comp_stem}_{category.capitalize()}_directional_dotplot.png"),
+                                title=f"{enricher.title_label} Directional Enrichment ({comp_stem})",
+                            )
+                    if hit:
+                        success_count += 1
+
+                if run_gsea and ranks_by_comp:
+                    gsea_dir = out_dir / "GSEA"
+                    for comp_name, rank_series in ranks_by_comp.items():
+                        r_gsea = enricher.run_gsea(
+                            ranked_input=rank_series,
+                            outdir=str(gsea_dir),
+                            prefix=f"{comp_name}_{category.capitalize()}",
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
-                            plotType="dotplot",
-                            outdir=str(out_dir),
-                            sample_name=f"{comp_stem}_down",
                         )
-                        if r_dn and not r_dn.empty:
-                            down_df = r_dn.df
-                            summary_frames[f"{comp_stem}_down"] = down_df
-                            hit = True
-                    if up_df is not None or down_df is not None:
-                        plotter.render_directional_dotplot(
-                            up_df=up_df,
-                            down_df=down_df,
-                            term_col=enricher.term_col,
-                            output_png=str(out_dir / f"{comp_stem}_{category.capitalize()}_directional_dotplot.png"),
-                            title=f"{enricher.title_label} Directional Enrichment ({comp_stem})",
-                        )
-                if hit:
-                    success_count += 1
-
-            if run_gsea and ranks_by_comp:
-                gsea_dir = out_dir / "GSEA"
-                for comp_name, rank_series in ranks_by_comp.items():
-                    r_gsea = enricher.run_gsea(
-                        ranked_input=rank_series,
-                        outdir=str(gsea_dir),
-                        prefix=f"{comp_name}_{category.capitalize()}",
-                        minGSSize=min_gs,
-                        maxGSSize=max_gs,
-                    )
-                    if r_gsea and not r_gsea.empty:
-                        summary_frames[f"{comp_name}_GSEA"] = r_gsea.df
+                        if r_gsea and not r_gsea.empty:
+                            summary_frames[f"{comp_name}_GSEA"] = r_gsea.df
 
             summary_files = self._write_summary_tables(summary_frames, out_dir, category.capitalize())
             self._mark_annotation_substage_complete(

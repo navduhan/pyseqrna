@@ -35,7 +35,7 @@ Classes / Functions / Exceptions:
 import os
 import shutil
 import subprocess
-from typing import Any, List
+from typing import Any, Dict, List
 from pathlib import Path
 
 from .base import QualityControl, QualityControlError
@@ -50,6 +50,8 @@ class FastQCQualityControl(QualityControl):
     both single-end and paired-end reads with resource management and
     comprehensive logging.
     """
+
+    _HELP_CACHE: Dict[str, str] = {}
 
     def __init__(self, **kwargs: Any) -> None:
         """Initialize FastQC with tool-specific attributes."""
@@ -161,6 +163,33 @@ class FastQCQualityControl(QualityControl):
             self.logger.error(f"Failed to get FastQC version: {str(e)}")
             return "Unknown"
 
+    def _supports_noextract(self) -> bool:
+        """
+        Check whether the installed FastQC binary accepts ``--noextract``.
+
+        FastQC 0.13.0+ uses Python ``argparse`` and removed the legacy ``--noextract``
+        flag because keeping reports zipped without extracting is already the default.
+
+        Returns:
+            bool: True if ``fastqc --help`` advertises ``--noextract``, False otherwise.
+        """
+        exe = str(self.executable_path or "")
+        if not exe:
+            return False
+        if exe not in self._HELP_CACHE:
+            try:
+                result = subprocess.run(
+                    [exe, "--help"],
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self._HELP_CACHE[exe] = f"{result.stdout or ''}\n{result.stderr or ''}"
+            except Exception:
+                self._HELP_CACHE[exe] = ""
+        return "--noextract" in self._HELP_CACHE[exe]
+
     def prepare_command(self, sample_name: str, reads: List[str]) -> str:
         """
         Prepare FastQC command for the given sample.
@@ -197,9 +226,23 @@ class FastQCQualityControl(QualityControl):
         # Track if threads parameter is already included
         has_threads_param = False
 
+        # FastQC allocates 1 JVM thread per input FASTQ file; cap to len(reads) to avoid idle JVM heaps
+        effective_threads = max(1, min(int(self.cpu_threads or 1), max(1, len(reads))))
+
         # Process other arguments
         for key, value in fastqc_config.items():
-            arg_parts = split_option(value)
+            raw_val = "" if value is None else str(value).strip()
+            if raw_val.upper() == "NA":
+                continue
+            if str(key).startswith("-"):
+                if not raw_val:
+                    arg_parts = split_option(str(key))
+                elif raw_val.startswith("-"):
+                    arg_parts = split_option(raw_val)
+                else:
+                    arg_parts = split_option(f"{key} {raw_val}")
+            else:
+                arg_parts = split_option(raw_val)
             if not arg_parts:
                 continue
             arg_key = arg_parts[0]
@@ -208,24 +251,29 @@ class FastQCQualityControl(QualityControl):
             if arg_key in {"-o", "--outdir"}:
                 continue
 
-            # Threads are resolved from the run-level --threads setting
+            # FastQC 0.13.0+ dropped --noextract (zipped output without extraction is already default)
+            if arg_key == "--noextract" and not self._supports_noextract():
+                self.logger.debug("Skipping --noextract (unsupported by FastQC binary; zipped output is default)")
+                continue
+
+            # Threads are resolved from the per-sample budget capped to input file count
             if arg_key in {"-t", "--threads"}:
                 has_threads_param = True
-                fastqc_args.extend(["--threads", str(self.cpu_threads)])
+                fastqc_args.extend(["--threads", str(effective_threads)])
                 continue
 
             fastqc_args.extend(arg_parts)
 
         # Add threads parameter if not already included in config
         if not has_threads_param:
-            fastqc_args.extend(["--threads", str(self.cpu_threads)])
-            self.logger.debug(f"Adding threads parameter: --threads {self.cpu_threads}")
+            fastqc_args.extend(["--threads", str(effective_threads)])
+            self.logger.debug(f"Adding threads parameter: --threads {effective_threads}")
 
         # Build final command
         command_parts = [self.executable_path]
 
-        # Add output directory
-        command_parts.extend(["-o", str(output_dir)])
+        # Add output directory (--outdir is compatible across FastQC 0.11.x, 0.12.x, and 0.13.0+)
+        command_parts.extend(["--outdir", str(output_dir)])
 
         # Add other FastQC arguments
         command_parts.extend(fastqc_args)

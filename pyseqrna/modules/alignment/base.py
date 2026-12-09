@@ -330,9 +330,7 @@ class BaseAligner(ABC):
                 return [entries[2], entries[3]]
             if len(entries) == 2:
                 return [entries[0], entries[1]]
-            raise AlignmentError(
-                f"Paired-end alignment requires 2 read files for sample '{sample_id}', got {len(entries)}"
-            )
+            raise AlignmentError(f"Paired-end alignment requires 2 read files for sample '{sample_id}', got {len(entries)}")
 
         if len(entries) >= 3:
             return [entries[2]]

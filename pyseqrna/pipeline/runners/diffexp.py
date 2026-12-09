@@ -314,9 +314,9 @@ class DifferentialExpressionRunner:
                 "log2fc_threshold": self.ctx.log2fc_threshold,
                 "pvalue_threshold": self.ctx.pvalue_threshold,
                 "subset": self.ctx.subset,
-                "summary_stats": self.ctx._convert_numpy_for_json(results.get("summary", {}))
-                if isinstance(results, dict)
-                else {},
+                "summary_stats": (
+                    self.ctx._convert_numpy_for_json(results.get("summary", {})) if isinstance(results, dict) else {}
+                ),
                 "mmg_summary_stats": self.ctx._convert_numpy_for_json(mmg_results.get("summary", {})) if mmg_results else {},
             }
 

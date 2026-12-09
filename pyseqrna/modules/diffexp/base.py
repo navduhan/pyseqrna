@@ -164,9 +164,7 @@ class BaseDiffExp(ABC):
         self.ensembl_version = kwargs.get("ensembl_version", "default")
         self.xref_file = kwargs.get("xref_file")
         self.annotation_cache_dir = kwargs.get("annotation_cache_dir")
-        self.include_rich_metadata = bool(
-            kwargs.get("include_rich_metadata", bool(self.feature_file or self.xref_file))
-        )
+        self.include_rich_metadata = bool(kwargs.get("include_rich_metadata", bool(self.feature_file or self.xref_file)))
 
         # Initialize managers
         self.file_manager = FileManager(logger=self.logger)
@@ -219,8 +217,7 @@ class BaseDiffExp(ABC):
             self.logger.info("Using provided count matrix DataFrame")
             self.count_data = self.count_matrix_file.copy()
             if self.gene_column not in self.count_data.columns and (
-                self.count_data.index.name is not None
-                or not isinstance(self.count_data.index, pd.RangeIndex)
+                self.count_data.index.name is not None or not isinstance(self.count_data.index, pd.RangeIndex)
             ):
                 self.count_data = self.count_data.reset_index()
                 self.count_data.columns = [self.gene_column] + list(self.count_data.columns[1:])
@@ -331,9 +328,7 @@ class BaseDiffExp(ABC):
                     len(count_sample_columns),
                     len(sample_ids),
                 )
-                self.count_data = pd.DataFrame(
-                    self.count_data.loc[:, [self.gene_column] + sample_ids.tolist()]
-                ).copy()
+                self.count_data = pd.DataFrame(self.count_data.loc[:, [self.gene_column] + sample_ids.tolist()]).copy()
 
             self.sample_data = self.sample_data.copy()
             self.sample_data[sample_identifier_column] = sample_ids
@@ -502,7 +497,7 @@ class BaseDiffExp(ABC):
         pvalue_pattern = np.array([0.001, 0.004, 0.03, 0.08, 0.5, 0.02, 0.01, 0.2])
         lfcse_pattern = np.array([0.22, 0.28, 0.18, 0.25, 0.30, 0.24, 0.27, 0.20])
 
-        combined_results = pd.DataFrame({self.gene_column: gene_ids})
+        col_data: Dict[str, Any] = {self.gene_column: gene_ids}
 
         for index, comparison in enumerate(self.comparisons):
             shift = index % len(logfc_pattern)
@@ -522,20 +517,14 @@ class BaseDiffExp(ABC):
             )
             fdr = np.minimum(1.0, tiled_pvalues * 1.5)
 
-            comparison_df = pd.DataFrame(
-                {
-                    self.gene_column: gene_ids,
-                    "baseMean": tiled_basemean,
-                    "logFC": tiled_logfc,
-                    "lfcSE": tiled_lfcse,
-                    "stat": stat,
-                    "pvalue": tiled_pvalues,
-                    "FDR": fdr,
-                }
-            )
+            col_data[f"baseMean({comparison})"] = tiled_basemean
+            col_data[f"logFC({comparison})"] = tiled_logfc
+            col_data[f"lfcSE({comparison})"] = tiled_lfcse
+            col_data[f"stat({comparison})"] = stat
+            col_data[f"pvalue({comparison})"] = tiled_pvalues
+            col_data[f"FDR({comparison})"] = fdr
 
-            for column in ["baseMean", "logFC", "lfcSE", "stat", "pvalue", "FDR"]:
-                combined_results[f"{column}({comparison})"] = comparison_df[column].values
+        combined_results = pd.DataFrame(col_data)
 
         self.logger.info(
             "DRYRUN: Simulating %s differential expression results for %d comparison(s)",
@@ -885,11 +874,7 @@ class BaseDiffExp(ABC):
                     if comparison_cols:
                         selected_cols = [self.gene_column] + annotation_cols + comparison_cols
                         comparison_df = pd.DataFrame(wide_df.loc[:, selected_cols]).copy()
-                        new_cols = (
-                            [self.gene_column]
-                            + annotation_cols
-                            + [str(col)[: -len(suffix)] for col in comparison_cols]
-                        )
+                        new_cols = [self.gene_column] + annotation_cols + [str(col)[: -len(suffix)] for col in comparison_cols]
                         comparison_df.columns = new_cols
                         sheets[comparison] = comparison_df
                 return sheets
@@ -904,9 +889,7 @@ class BaseDiffExp(ABC):
                 self.results.update(individual_results)
 
             elif isinstance(analysis_results, dict):
-                if "combined_results" in analysis_results and isinstance(
-                    analysis_results["combined_results"], pd.DataFrame
-                ):
+                if "combined_results" in analysis_results and isinstance(analysis_results["combined_results"], pd.DataFrame):
                     comb_df = analysis_results["combined_results"]
                     combined_results = comb_df
                     individual_results = _extract_individual_sheets(comb_df)
@@ -914,9 +897,7 @@ class BaseDiffExp(ABC):
                     self.results.update(individual_results)
                 else:
                     # Traditional dict format
-                    self.results = {
-                        str(k): v for k, v in analysis_results.items() if isinstance(v, pd.DataFrame)
-                    }
+                    self.results = {str(k): v for k, v in analysis_results.items() if isinstance(v, pd.DataFrame)}
                     combined_results = None
                     individual_results = {}
             else:

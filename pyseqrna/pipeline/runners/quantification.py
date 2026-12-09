@@ -122,6 +122,8 @@ class QuantificationRunner:
 
             self.ctx.logger.info(f"Found {len(bam_files)} BAM files for multimapped groups analysis")
 
+            mmg_task_threads, mmg_slurm_config = self.ctx._get_sample_parallel_resources("pymmg", len(bam_files))
+
             # Create PyMMG analyzer
             mmg_analyzer = create_pymmg_analyzer(
                 bam_files=bam_files,
@@ -136,7 +138,9 @@ class QuantificationRunner:
                 logger=self.ctx.logger.logger,
                 dryrun=self.ctx.dryrun,
                 dry_run_manager=self.ctx.dry_run_manager,
-                cpu_threads=self.ctx.threads,
+                cpu_threads=mmg_task_threads if self.ctx.slurm else self.ctx.threads,
+                slurm=self.ctx.slurm,
+                slurm_config=mmg_slurm_config,
                 min_overlap=self.ctx.mmg_min_overlap,
                 fraction_overlap=self.ctx.mmg_fraction_overlap,
                 include_ambiguous_unique=self.ctx.mmg_include_ambiguous_unique,
@@ -314,14 +318,26 @@ class QuantificationRunner:
                         extra_quant_kwargs["multi_mapping_mode"] = self.ctx.quant_multimap_mode
 
                 quant_annotation_arg = (
-                    self.ctx.feature_file
-                    if (self.ctx.dryrun and not Path(annotation_file).exists())
-                    else annotation_file
+                    self.ctx.feature_file if (self.ctx.dryrun and not Path(annotation_file).exists()) else annotation_file
                 )
+
+                bam_map = self.ctx.alignment_results or {}
+                if quant_method_name in {"pyfeatcount", "htseq"}:
+                    sample_threads, quant_slurm_config = self.ctx._get_sample_parallel_resources(
+                        quant_method_name, len(bam_map)
+                    )
+                    quant_cpu_threads = sample_threads if self.ctx.slurm else self.ctx.threads
+                    quant_memory = int(quant_slurm_config.get("memory", self.ctx.memory or 8))
+                    quant_local_jobs = int(quant_slurm_config.get("local_jobs", self.ctx.local_jobs))
+                else:
+                    quant_slurm_config = self.ctx._get_slurm_config()
+                    quant_cpu_threads = self.ctx.threads
+                    quant_memory = self.ctx.memory
+                    quant_local_jobs = self.ctx.local_jobs
 
                 quantification_module = create_quantifier(
                     quantifier_name=quant_method_name,
-                    bam_dict=self.ctx.alignment_results or {},
+                    bam_dict=bam_map,
                     annotation_file=quant_annotation_arg,
                     out_dir=str(source_dir),
                     param_dir=self.ctx.param_dir,
@@ -329,12 +345,12 @@ class QuantificationRunner:
                     slurm=self.ctx.slurm,
                     dryrun=self.ctx.dryrun,
                     job_id=self.ctx._last_slurm_job_id,
-                    cpu_threads=self.ctx.threads,
-                    memory=self.ctx.memory,
+                    cpu_threads=quant_cpu_threads,
+                    memory=quant_memory,
                     logger=self.ctx.logger.logger,
                     dry_run_manager=self.ctx.dry_run_manager,
-                    slurm_config=self.ctx._get_slurm_config(),
-                    local_jobs=self.ctx.local_jobs,
+                    slurm_config=quant_slurm_config,
+                    local_jobs=quant_local_jobs,
                     **extra_quant_kwargs,
                 )
                 count_matrix = quantification_module.run()

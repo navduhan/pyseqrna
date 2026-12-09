@@ -294,9 +294,7 @@ class StarAligner(BaseAligner):
                 skip_flags={"--genomeDir", "--runThreadN", "--outFileNamePrefix", "--readFilesIn", "--readFilesCommand"},
             )
 
-            bam_suffix = (
-                "Aligned.sortedByCoord.out.bam" if "SortedByCoordinate" in extra_args else "Aligned.out.bam"
-            )
+            bam_suffix = "Aligned.sortedByCoord.out.bam" if "SortedByCoordinate" in extra_args else "Aligned.out.bam"
 
             commands = {}
             results = {}

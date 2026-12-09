@@ -37,6 +37,7 @@ Classes / Functions / Exceptions:
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -204,6 +205,8 @@ class Pipeline(
         slurm_cpus_per_task: int = 0,
         slurm_memory_per_task: int = 0,
         slurm_wait_timeout_hours: float = 72.0,
+        slurm_submit_controller: bool = True,
+        slurm_wait_controller: bool = False,
         config_file: Optional[str] = None,
         param_dir: Optional[str] = None,
         logger: Optional[Any] = None,
@@ -357,9 +360,7 @@ class Pipeline(
         self.downstream_count_source = str(downstream_count_source or "reference").lower()
         self.quantification_annotation_file = self.feature_file
         resolved_quant = (
-            quantification_tool
-            if quant_method == "pyfeatcount" and quantification_tool != "pyfeatcount"
-            else quant_method
+            quantification_tool if quant_method == "pyfeatcount" and quantification_tool != "pyfeatcount" else quant_method
         )
         self.quant_method = str(resolved_quant or "pyfeatcount").strip().lower()
         self.quantification_tool = self.quant_method
@@ -379,6 +380,8 @@ class Pipeline(
         self.slurm_cpus_per_task = slurm_cpus_per_task
         self.slurm_memory_per_task = slurm_memory_per_task
         self.slurm_wait_timeout_hours = slurm_wait_timeout_hours
+        self.slurm_submit_controller = bool(slurm_submit_controller)
+        self.slurm_wait_controller = bool(slurm_wait_controller)
         self.config_file = config_file
         self.param_dir = param_dir
 
@@ -456,9 +459,7 @@ class Pipeline(
         elif isinstance(logger, logging.Logger):
             self.logger = _RawLoggerAdapter(logger)
         else:
-            raise TypeError(
-                f"logger must be a LogManager-like object, logging.Logger, or None; got {type(logger).__name__}"
-            )
+            raise TypeError(f"logger must be a LogManager-like object, logging.Logger, or None; got {type(logger).__name__}")
 
         for key, value in pending_kwargs.items():
             if hasattr(self, key):
@@ -507,9 +508,7 @@ class Pipeline(
         )
         self.threads = int(resource_allocation["threads"])
         self.memory = (
-            max(1, int(resource_allocation["memory"]))
-            if requested_memory is None
-            else int(resource_allocation["memory"])
+            max(1, int(resource_allocation["memory"])) if requested_memory is None else int(resource_allocation["memory"])
         )
 
         self.logger.info(f"Pipeline configured with {self.threads} threads and {self.memory}GB memory")
@@ -531,6 +530,7 @@ class Pipeline(
         self.comparisons: List[str] = []
         self._paired_end_cache: Optional[bool] = None
         self._last_slurm_job_id: str = ""
+        self.preview_output_dir: str = str(self.output_dir)
 
         self.preprocessing = PreProcessingRunner(self)
         self.alignment = AlignmentRunner(self)
@@ -541,6 +541,12 @@ class Pipeline(
         self.annotation = AnnotationRunner(self)
         self.downstream = DownstreamRunner(self)
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Disable disk persistence automatically on any CheckpointManager attached during dry-run mode."""
+        if name == "checkpoint_manager" and value is not None and getattr(self, "dryrun", False) and hasattr(value, "persist"):
+            value.persist = False
+        super().__setattr__(name, value)
+
     @classmethod
     def from_config(cls, config: Any, logger: Optional[Any] = None) -> "Pipeline":
         """Instantiate ``Pipeline`` from a structured ``PipelineConfig`` object."""
@@ -548,6 +554,27 @@ class Pipeline(
         if logger is not None:
             kwargs["logger"] = logger
         return cls(**kwargs)
+
+    def _consume_controller_bootstrap_outdir(self, raw_output_dir: str) -> Optional[str]:
+        """Claim an output directory pre-created solely by ``submit_slurm_controller``."""
+        if self.dryrun:
+            return None
+        out_path = Path(raw_output_dir).resolve()
+        marker = out_path / "logs" / ".pyseqrna_controller_bootstrap"
+        if not marker.is_file():
+            return None
+
+        expected_env_token = os.environ.get("PYSEQRNA_CONTROLLER_BOOTSTRAP", "").strip()
+        try:
+            recorded_token = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            recorded_token = ""
+
+        if not expected_env_token or not recorded_token or expected_env_token != recorded_token:
+            return None
+
+        marker.unlink(missing_ok=True)
+        return str(out_path)
 
     def setup(self) -> bool:
         """
@@ -557,9 +584,10 @@ class Pipeline(
             bool: ``True`` if setup completed successfully, otherwise ``False``.
         """
         try:
+            target_preexisted = Path(self.output_dir).resolve().exists()
             if self.resume != "all":
                 self.output_dir = str(Path(self.output_dir).resolve())
-                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger)
+                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger, persist=not self.dryrun)
                 self.checkpoint_manager = ckpt
                 if ckpt.checkpoint_file.exists():
                     self.logger.info(f"📋 Loaded checkpoint from {ckpt.checkpoint_file}")
@@ -569,16 +597,23 @@ class Pipeline(
                     self.logger.error("One or more input files not found")
                     return False
 
-                self.output_dir = self.file_manager.create_main_output_directory(
-                    self.output_dir,
-                    dry_run=self.dryrun,
-                    force_overwrite=self.force,
-                    dry_run_manager=self.dry_run_manager,
-                    allow_prompt=self._can_prompt_user(),
-                )
-                self.output_dir = str(Path(self.output_dir).resolve())
-                self.logger.info(f"Created output directory: {self.output_dir}")
-                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger)
+                bootstrapped_outdir = self._consume_controller_bootstrap_outdir(self.output_dir)
+                if bootstrapped_outdir is not None:
+                    self.output_dir = bootstrapped_outdir
+                else:
+                    self.output_dir = self.file_manager.create_main_output_directory(
+                        self.output_dir,
+                        dry_run=self.dryrun,
+                        force_overwrite=self.force,
+                        dry_run_manager=self.dry_run_manager,
+                        allow_prompt=self._can_prompt_user(),
+                    )
+                    self.output_dir = str(Path(self.output_dir).resolve())
+                if not self.dryrun:
+                    self.logger.info(f"Created output directory: {self.output_dir}")
+                else:
+                    self.logger.info(f"Planned target output directory: {self.output_dir}")
+                ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger, persist=not self.dryrun)
                 self.checkpoint_manager = ckpt
 
                 quality_trim_dir = Path(self.output_dir) / "1.Quality_and_trimming"
@@ -588,12 +623,21 @@ class Pipeline(
                 else:
                     self.logger.info(f"Would create quality and trimming directory: {quality_trim_dir}")
 
-            self.logger.update_log_directory(str(self.output_dir))
+            out_path_obj = Path(self.output_dir)
+            if (
+                self.dryrun
+                and not target_preexisted
+                and not out_path_obj.name.lower().endswith(("dryrun", "dry_run", "preview"))
+            ):
+                self.preview_output_dir = f"{self.output_dir}_dryrun"
+            else:
+                self.preview_output_dir = str(self.output_dir)
+
+            self.logger.update_log_directory(self.preview_output_dir)
 
             if self.dryrun:
                 ckpt.dry_run_completed = True
-                ckpt.save_checkpoint()
-                self.logger.info("Set dry_run_completed flag to True for dry-run mode")
+                self.logger.info("Set dry_run_completed flag to True in memory for dry-run mode (checkpoint file untouched)")
 
             self.logger.info("Checkpoint manager initialized")
 
@@ -683,9 +727,14 @@ class Pipeline(
         """Load coordinate-sorted prepared BAM outputs from checkpoint into pipeline state."""
         return self.alignment._load_prepared_bams_from_checkpoint()
 
-    def _prepared_bam_is_current(self, bam_file: Path, bai_file: Path) -> bool:
-        """Return ``True`` when a prepared BAM and its ``.bai`` index both exist and are current."""
-        return self.alignment._prepared_bam_is_current(bam_file, bai_file)
+    def _prepared_bam_is_current(
+        self,
+        bam_file: Path,
+        bai_file: Path,
+        source_bam: Optional[Path] = None,
+    ) -> bool:
+        """Return ``True`` when a prepared BAM and its ``.bai`` index exist and are current relative to ``source_bam``."""
+        return self.alignment._prepared_bam_is_current(bam_file, bai_file, source_bam=source_bam)
 
     def _build_bam_preparation_command(
         self,
@@ -810,9 +859,11 @@ class Pipeline(
                     return False
 
             if self.dryrun:
-                report_path = Path(self.output_dir) / "dry_run_report.txt"
+                preview_dir = Path(getattr(self, "preview_output_dir", self.output_dir))
+                preview_dir.mkdir(parents=True, exist_ok=True)
+                report_path = preview_dir / "dry_run_report.txt"
                 self.dry_run_manager.generate_dry_run_report(str(report_path))
-                self.logger.info("Dry-run report generated")
+                self.logger.info(f"Dry-run report generated at {report_path}")
             else:
                 self.logger.info(
                     "Skipping legacy execution_report.txt; run status is recorded in checkpoint and final reports"

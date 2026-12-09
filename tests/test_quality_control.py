@@ -54,17 +54,17 @@ def test_prepare_command(mock_getcwd, mock_verify, mock_load_config, mock_which,
     mock_verify.return_value = True
     mock_getcwd.return_value = os.path.dirname(temp_outdir)
 
-    # Added cpu_threads=4 to match expected output
+    # FastQC caps --threads to len(reads) (2 JVM threads for R1 + R2)
     qc = FastQCQualityControl(sample_dict={"sample1": ["/path/to/read1.fq"]}, out_dir=temp_outdir, logger=None, cpu_threads=4)
 
     reads = ["sample_R1.fastq.gz", "sample_R2.fastq.gz"]
     cmd = qc.prepare_command("sample1", reads)
 
     assert "fastqc" in cmd
-    assert "-o" in cmd
+    assert "--outdir" in cmd
     assert "sample_R1.fastq.gz" in cmd
     assert "sample_R2.fastq.gz" in cmd
-    assert "--threads 4" in cmd
+    assert "--threads 2" in cmd
 
 
 @patch("shutil.which")

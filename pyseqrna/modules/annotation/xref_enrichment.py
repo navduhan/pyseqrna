@@ -90,7 +90,9 @@ def build_xref_external_url(category: str, term_id: str, organism_division: str 
         return ""
     cat = category.lower()
     if cat == "reactome":
-        if organism_division == "plants" and not tid.startswith(("R-HSA-", "R-MMU-", "R-RNO-", "R-DRE-", "R-DME-", "R-CEL-", "R-SCE-")):
+        if organism_division == "plants" and not tid.startswith(
+            ("R-HSA-", "R-MMU-", "R-RNO-", "R-DRE-", "R-DME-", "R-CEL-", "R-SCE-")
+        ):
             return f"https://plantreactome.gramene.org/PathwayBrowser/#/{tid}"
         return f"https://reactome.org/PathwayBrowser/#/{tid}"
     if cat == "interpro":
@@ -284,12 +286,7 @@ class XrefGeneSetEnricher:
                         self.symbol_map[str(r["Gene"]).strip()] = nm
 
             all_g = (
-                {
-                    g
-                    for genes in self.df["Gene"]
-                    if isinstance(genes, (list, tuple, set, frozenset))
-                    for g in genes
-                }
+                {g for genes in self.df["Gene"] if isinstance(genes, (list, tuple, set, frozenset)) for g in genes}
                 if (not self.df.empty and "Gene" in self.df.columns)
                 else set()
             )
@@ -306,12 +303,7 @@ class XrefGeneSetEnricher:
 
     def _hydrate_interpro_descriptions(self, results_df: pd.DataFrame) -> pd.DataFrame:
         """Look up human-readable InterPro entry names for enriched IPR accessions when needed."""
-        if (
-            self.category != "interpro"
-            or not self.resolve_interpro_names
-            or results_df is None
-            or results_df.empty
-        ):
+        if self.category != "interpro" or not self.resolve_interpro_names or results_df is None or results_df.empty:
             return results_df
 
         out = results_df.copy()
@@ -353,8 +345,7 @@ class XrefGeneSetEnricher:
 
         if cached_names:
             out[self.term_col] = [
-                cached_names.get(str(did), str(desc))
-                for did, desc in zip(out[self.id_col], out[self.term_col])
+                cached_names.get(str(did), str(desc)) for did, desc in zip(out[self.id_col], out[self.term_col])
             ]
         return out
 
@@ -369,8 +360,7 @@ class XrefGeneSetEnricher:
                 for gs in out["Genes"]
             ]
         out[self.url_col] = [
-            build_xref_external_url(self.category, str(tid), organism_division=self.organism_type)
-            for tid in out[self.id_col]
+            build_xref_external_url(self.category, str(tid), organism_division=self.organism_type) for tid in out[self.id_col]
         ]
         return out
 

@@ -6,16 +6,17 @@ Text and Document Report Renderers Mixin for PySeqRNA
 =====================================================
 
 Implements structured JSON, Markdown, Microsoft Word (DOCX), and multi-page
-PDF report writers along with shared serialization, truncation, and tabular
-formatting helpers.
+PDF executive report writers featuring quantitative stage summary tables,
+embedded diagnostic figures, and directory-level deliverable rollups without
+raw file-path spam.
 
 Classes:
     ReportTextRenderersMixin - Mixin providing JSON, Markdown, DOCX, and PDF exporters.
 
 :Created: January 29, 2025
-:Updated: October 31, 2026
+:Updated: December 8, 2026
 :Author: Naveen Duhan
-:Version: 1.0.0
+:Version: 2.0.0
 """
 
 from __future__ import annotations
@@ -31,15 +32,15 @@ import numpy as np
 import pandas as pd
 
 from ...__version__ import __version__
-from .constants import ReportContext, ReportGenerationError, _ReportMixinBase
+from .constants import IMAGE_EXTENSIONS, ReportContext, ReportGenerationError, _ReportMixinBase
 
 
 class ReportTextRenderersMixin(_ReportMixinBase):
-    """Mixin rendering JSON, Markdown, DOCX, and PDF run reports."""
+    """Mixin rendering JSON, Markdown, DOCX, and PDF executive run reports."""
 
     def _write_json(self, context: ReportContext) -> str:
         """
-        Serialize run metadata, stage summaries, inventory, and previews to ``pyseqrna_report.json``.
+        Serialize run metadata, stage summaries, quantitative tables, and deliverable rollups to JSON.
 
         Args:
             context: Populated ``ReportContext`` for the run.
@@ -49,6 +50,21 @@ class ReportTextRenderersMixin(_ReportMixinBase):
         """
         path = context.report_dir / "pyseqrna_report.json"
         stage_summary = self._stage_summary(context)
+        deliverable_rollup = self._stage_deliverable_rollup(context, stage_summary)
+        quant_payload = {
+            key: {
+                "stage": val.get("stage"),
+                "title": val.get("title"),
+                "total_rows": val.get("total_rows", val.get("rows", 0)),
+                "displayed_rows": val.get("displayed_rows", val.get("rows", 0)),
+                "rows": val.get("total_rows", val.get("rows", 0)),
+                "count_note": val.get("count_note", ""),
+                "records": (
+                    val["dataframe"].to_dict(orient="records") if isinstance(val.get("dataframe"), pd.DataFrame) else []
+                ),
+            }
+            for key, val in context.quantitative_tables.items()
+        }
         payload = {
             "title": context.title,
             "generated_at": datetime.now().isoformat(),
@@ -56,15 +72,21 @@ class ReportTextRenderersMixin(_ReportMixinBase):
             "system": self._system_info(),
             "inputs": self._input_summary(context),
             "config": self._json_safe(context.config),
-            "checkpoint": self._json_safe(context.checkpoint),
-            "stage_summary": self._json_safe(stage_summary),
+            "stage_summary": self._json_safe([{k: v for k, v in s.items() if k != "metadata"} for s in stage_summary]),
             "dashboard_metrics": self._json_safe(self._dashboard_metrics(context, stage_summary)),
-            "output_inventory": self._json_safe(context.inventory),
-            "table_previews": self._json_safe(
-                {
-                    key: {k: v for k, v in value.items() if k not in {"html", "markdown"}}
-                    for key, value in context.previews.items()
-                }
+            "quantitative_summaries": self._json_safe(quant_payload),
+            "stage_deliverables": self._json_safe(
+                [
+                    {
+                        "stage": row[0],
+                        "directory": row[1],
+                        "tables": row[2],
+                        "figures": row[3],
+                        "other_artifacts": row[4],
+                        "footprint": row[5],
+                    }
+                    for row in deliverable_rollup
+                ]
             ),
         }
         path.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
@@ -72,7 +94,7 @@ class ReportTextRenderersMixin(_ReportMixinBase):
 
     def _write_markdown(self, context: ReportContext) -> str:
         """
-        Render and write the full Markdown report to ``pyseqrna_report.md``.
+        Render and write the executive Markdown report to ``pyseqrna_report.md``.
 
         Args:
             context: Populated ``ReportContext`` for the run.
@@ -85,83 +107,114 @@ class ReportTextRenderersMixin(_ReportMixinBase):
         lines = [
             f"# {context.title}",
             "",
-            f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-            f"PySeqRNA version: {__version__}",
+            f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · PySeqRNA v{__version__}",
             "",
-            "## Run Dashboard",
+            "## Executive Summary",
             "",
             self._markdown_table(self._dashboard_metrics(context, stage_summary), ["Metric", "Value", "Notes"]),
             "",
-            "## Analysis Inputs",
+            "## Study Design & Configuration",
             "",
-            self._markdown_table(self._input_rows(context), ["Item", "Value"]),
+            self._markdown_table(self._input_rows(context), ["Parameter", "Setting"]),
             "",
-            "## Stage Summary",
+            "## Pipeline Stage Health",
             "",
             self._markdown_table(
                 [
-                    [s["label"], s["status"], s["health"], s["tool"], self._short_value(s["output"])]
+                    [s["label"], s["status"].title(), s["health"].upper(), s["tool"], self._short_value(s["output"], 110)]
                     for s in stage_summary
                 ],
-                ["Stage", "Status", "Health", "Tool/Method", "Main Output"],
+                ["Stage", "Status", "Health", "Engine / Method", "Deliverables"],
             ),
             "",
-            "## Stage Details",
+            "## Stage Results & Quality Notes",
             "",
         ]
         for stage in stage_summary:
-            lines.extend([f"### {stage['label']}", "", stage["narrative"], ""])
-            if stage["summary_stats"]:
-                lines.extend(["Summary statistics:", "", self._dict_as_markdown(stage["summary_stats"]), ""])
-            lines.append(f"Method note: {stage['method_explanation']}")
-            lines.append(f"Health: {stage['health']} - {stage['health_reason']}")
-            lines.append("")
-            lines.extend(["Suggested checks:", ""])
-            lines.extend([f"- {item}" for item in stage["action_items"]])
-            lines.append("")
-            files = [item for item in context.inventory if item["stage"] == stage["stage"]]
-            if files:
-                lines.extend(
-                    [
-                        "Key output files:",
-                        "",
-                        self._markdown_table(
-                            [[f["relative_path"], f["description"], f"{f['size_kb']} KB"] for f in files[:20]],
-                            ["File", "Description", "Size"],
-                        ),
-                        "",
-                    ]
-                )
-
-        lines.extend(["## Output Inventory", ""])
-        lines.append(
-            self._markdown_table(
+            if stage["status"] != "complete":
+                continue
+            lines.extend(
                 [
-                    [item["stage"], item["relative_path"], item["description"], f"{item['size_kb']} KB"]
-                    for item in context.inventory
-                ],
-                ["Stage", "File", "Description", "Size"],
+                    f"### {stage['label']}",
+                    "",
+                    stage["narrative"],
+                    "",
+                    f"- **Method:** {stage['method_explanation']}",
+                    f"- **Assessment:** {stage['health'].upper()} — {stage['health_reason']}",
+                    f"- **Deliverables:** {stage['output']}",
+                    "",
+                ]
             )
-        )
-        lines.append("")
+            if stage["summary_stats"]:
+                lines.extend(["**Summary Metrics**", "", self._dict_as_markdown(stage["summary_stats"]), ""])
+            for entry in context.quantitative_tables.values():
+                if entry.get("stage") == stage["stage"] and entry.get("markdown"):
+                    note = str(entry.get("count_note", "")).strip()
+                    heading = f"**{entry['title']}** _({note})_" if note else f"**{entry['title']}**"
+                    lines.extend([heading, "", str(entry["markdown"]), ""])
 
-        lines.extend(["## Output File Column Guide", ""])
-        for rel, preview in context.previews.items():
-            lines.extend([f"### {rel}", ""])
-            lines.append(
+        lines.extend(
+            [
+                "## Deliverable Footprint",
+                "",
                 self._markdown_table(
-                    [[col, desc] for col, desc in preview.get("column_descriptions", {}).items()],
-                    ["Column", "Description"],
-                )
-            )
-            lines.extend(["", "Preview:", "", preview.get("markdown", ""), ""])
+                    self._stage_deliverable_rollup(context, stage_summary),
+                    ["Pipeline Stage", "Directory", "Tables", "Figures", "Other Artifacts", "Footprint"],
+                ),
+                "",
+            ]
+        )
 
         path.write_text("\n".join(lines), encoding="utf-8")
         return str(path)
 
+    def _select_representative_pngs(self, context: ReportContext, stage_id: str, limit: int = 3) -> List[Dict[str, Any]]:
+        """Select up to ``limit`` high-value PNG figures for DOCX/PDF embedding."""
+        files = [
+            item
+            for item in context.inventory
+            if item["stage"] == stage_id and item.get("extension") in {".png", ".jpg", ".jpeg"}
+        ]
+        if not files:
+            return []
+        priority = (
+            "overview",
+            "sample_qc",
+            "pca_plot",
+            "heatmap_clustered",
+            "upset",
+            "filtered_deg",
+            "filtered_mmg",
+            "biotype",
+            "before_after",
+            "retention",
+            "comparison_boxplot",
+            "dendrogram",
+            "combined",
+            "directional",
+            "gsea_nes",
+            "_volcano",
+        )
+        ranked = sorted(
+            files,
+            key=lambda f: (
+                0 if any(tok in f["name"].lower() for tok in priority) else 1,
+                f["relative_path"],
+            ),
+        )
+        if stage_id == "visualization":
+            picked: List[Dict[str, Any]] = []
+            for tok in ("pca_plot", "sample_qc", "all_top_", "upset_intersections", "_volcano", "_ma"):
+                for item in ranked:
+                    if tok in item["name"].lower() and item not in picked:
+                        picked.append(item)
+                        break
+            return picked[: max(limit, 5)]
+        return ranked[:limit]
+
     def _write_docx(self, context: ReportContext) -> str:
         """
-        Render and write a formatted Word document report to ``pyseqrna_report.docx``.
+        Render and write a formatted executive Word document report to ``pyseqrna_report.docx``.
 
         Args:
             context: Populated ``ReportContext`` for the run.
@@ -174,81 +227,109 @@ class ReportTextRenderersMixin(_ReportMixinBase):
             docx_shared = importlib.import_module("docx.shared")
             document_cls = docx_mod.Document
             inches_cls = docx_shared.Inches
+            pt_cls = docx_shared.Pt
         except Exception as exc:
             raise ReportGenerationError("DOCX report requires python-docx. Install with: pip install python-docx") from exc
 
         path = context.report_dir / "pyseqrna_report.docx"
         stage_summary = self._stage_summary(context)
         doc = document_cls()
-        doc.add_heading(context.title, 0)
-        doc.add_paragraph(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} with PySeqRNA {__version__}.")
 
-        doc.add_heading("Run Dashboard", level=1)
+        # Standardize US Letter page setup and clean Arial typography
+        for section in doc.sections:
+            section.page_width = inches_cls(8.5)
+            section.page_height = inches_cls(11.0)
+            section.top_margin = inches_cls(0.75)
+            section.bottom_margin = inches_cls(0.75)
+            section.left_margin = inches_cls(0.75)
+            section.right_margin = inches_cls(0.75)
+
+        normal_style = doc.styles["Normal"]
+        normal_style.font.name = "Arial"
+        normal_style.font.size = pt_cls(10)
+
+        doc.add_heading(context.title, 0)
+        doc.add_paragraph(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} with PySeqRNA v{__version__}.")
+
+        doc.add_heading("Executive Summary", level=1)
         self._docx_table(doc, self._dashboard_metrics(context, stage_summary), ["Metric", "Value", "Notes"])
 
-        doc.add_heading("Analysis Inputs", level=1)
-        self._docx_table(doc, self._input_rows(context), ["Item", "Value"])
-        if context.sample_table is not None:
-            doc.add_heading("Sample Information", level=2)
-            self._docx_dataframe(doc, context.sample_table.head(self.max_preview_rows))
+        doc.add_heading("Study Design & Configuration", level=1)
+        self._docx_table(doc, self._input_rows(context), ["Parameter", "Setting"])
+        if context.sample_table is not None and not context.sample_table.empty:
+            doc.add_heading(f"Sample Design ({len(context.sample_table)} samples)", level=2)
+            clean_samples = context.sample_table.head(self.max_preview_rows).copy()
+            for col in ("File1", "File2", "File"):
+                if col in clean_samples.columns:
+                    clean_samples[col] = [Path(str(v)).name if pd.notna(v) else "" for v in clean_samples[col].tolist()]
+            self._docx_dataframe(doc, clean_samples)
 
-        doc.add_heading("Stage Summary", level=1)
+        doc.add_heading("Pipeline Stage Health", level=1)
         self._docx_table(
             doc,
             [
-                [s["label"], s["status"], s["health"], s["tool"], self._short_value(s["output"])]
+                [s["label"], s["status"].title(), s["health"].upper(), s["tool"], self._short_value(s["output"], 100)]
                 for s in stage_summary
             ],
-            ["Stage", "Status", "Health", "Tool/Method", "Main Output"],
+            ["Stage", "Status", "Health", "Engine / Method", "Deliverables"],
         )
 
         for stage in stage_summary:
+            if stage["status"] != "complete":
+                continue
             doc.add_heading(stage["label"], level=1)
             doc.add_paragraph(stage["narrative"])
-            doc.add_paragraph(f"Method note: {stage['method_explanation']}")
-            doc.add_paragraph(f"Health: {stage['health']} - {stage['health_reason']}")
-            doc.add_paragraph(f"Status: {stage['status']}")
-            doc.add_paragraph(f"Tool/method: {stage['tool']}")
-            doc.add_heading("Suggested Checks", level=2)
-            for item in stage["action_items"]:
-                doc.add_paragraph(item, style="List Bullet")
+            doc.add_paragraph(
+                f"Engine: {stage['tool']}  |  Health: {stage['health'].upper()} ({stage['health_reason']})  |  "
+                f"Deliverables: {stage['output']}"
+            )
             if stage["summary_stats"]:
-                doc.add_heading("Summary Statistics", level=2)
+                doc.add_heading("Summary Metrics", level=2)
                 self._docx_table(
                     doc,
                     [[k, self._short_value(v)] for k, v in stage["summary_stats"].items()],
                     ["Metric", "Value"],
                 )
-            files = [item for item in context.inventory if item["stage"] == stage["stage"]]
-            if files:
-                doc.add_heading("Output Files", level=2)
-                self._docx_table(
-                    doc,
-                    [[f["relative_path"], f["description"], f"{f['size_kb']} KB"] for f in files[:15]],
-                    ["File", "Description", "Size"],
-                )
+            for entry in context.quantitative_tables.values():
+                if entry.get("stage") == stage["stage"] and isinstance(entry.get("dataframe"), pd.DataFrame):
+                    doc.add_heading(str(entry["title"]), level=2)
+                    total_r = int(entry.get("total_rows", len(entry["dataframe"])))
+                    qdf = entry["dataframe"].drop(
+                        columns=[c for c in entry["dataframe"].columns if str(c).endswith("_URL")],
+                        errors="ignore",
+                    )
+                    shown_docx = qdf.head(25)
+                    doc.add_paragraph(
+                        f"Showing top {len(shown_docx):,} of {total_r:,} entries."
+                        if len(shown_docx) < total_r
+                        else f"Total entries: {total_r:,}."
+                    )
+                    self._docx_dataframe(doc, shown_docx)
 
-        doc.add_heading("Output File Column Guide", level=1)
-        for rel, preview in list(context.previews.items())[:12]:
-            doc.add_heading(rel, level=2)
-            self._docx_table(
-                doc,
-                [[col, desc] for col, desc in preview.get("column_descriptions", {}).items()],
-                ["Column", "Description"],
-            )
+            selected_plots = self._select_representative_pngs(context, stage["stage"], limit=3)
+            for plot in selected_plots:
+                p_path = Path(plot["path"])
+                if p_path.is_file():
+                    try:
+                        doc.add_picture(str(p_path), width=inches_cls(6.4))
+                        cap_para = doc.add_paragraph(p_path.stem.replace("_", " "))
+                        cap_para.runs[0].italic = True
+                    except Exception:
+                        continue
 
-        for section in doc.sections:
-            section.top_margin = inches_cls(0.7)
-            section.bottom_margin = inches_cls(0.7)
-            section.left_margin = inches_cls(0.7)
-            section.right_margin = inches_cls(0.7)
+        doc.add_heading("Deliverable Footprint", level=1)
+        self._docx_table(
+            doc,
+            self._stage_deliverable_rollup(context, stage_summary),
+            ["Pipeline Stage", "Directory", "Tables", "Figures", "Other Artifacts", "Footprint"],
+        )
 
         doc.save(path)
         return str(path)
 
     def _write_pdf(self, context: ReportContext) -> str:
         """
-        Render a multi-page text and plot compilation PDF report to ``pyseqrna_report.pdf``.
+        Render a multi-page executive text and figure compilation PDF report to ``pyseqrna_report.pdf``.
 
         Args:
             context: Populated ``ReportContext`` for the run.
@@ -270,12 +351,12 @@ class ReportTextRenderersMixin(_ReportMixinBase):
                 fig = plt.figure(figsize=(8.5, 11))
                 try:
                     fig.patch.set_facecolor("white")
-                    fig.text(0.08, 0.95, title, fontsize=16, weight="bold", va="top")
-                    fig.text(0.08, 0.90, body, fontsize=9, va="top", family="monospace", wrap=True)
+                    fig.text(0.07, 0.95, title, fontsize=15, weight="bold", va="top", family="sans-serif")
+                    fig.text(0.07, 0.90, body, fontsize=8.8, va="top", family="monospace", wrap=True)
                     pdf.savefig(fig, bbox_inches="tight")
                 finally:
                     plt.close(fig)
-            for plot in self._pdf_plot_pages(context, limit=30):
+            for plot in self._pdf_plot_pages(context, limit=24):
                 try:
                     image = mpimg.imread(plot["path"])
                 except Exception:
@@ -285,26 +366,26 @@ class ReportTextRenderersMixin(_ReportMixinBase):
                     fig.patch.set_facecolor("white")
                     ax.imshow(image)
                     ax.set_axis_off()
-                    fig.text(0.08, 0.96, plot["relative_path"], fontsize=11, weight="bold", va="top")
+                    clean_cap = Path(str(plot["name"])).stem.replace("_", " ")
+                    fig.text(0.07, 0.96, clean_cap, fontsize=12, weight="bold", va="top", family="sans-serif")
                     pdf.savefig(fig, bbox_inches="tight")
                 finally:
                     plt.close(fig)
         return str(path)
 
-    def _pdf_plot_pages(self, context: ReportContext, limit: int = 30) -> List[Dict[str, Any]]:
-        """Select up to ``limit`` representative raster plots across pipeline stages for PDF embedding."""
+    def _pdf_plot_pages(self, context: ReportContext, limit: int = 24) -> List[Dict[str, Any]]:
+        """Select up to ``limit`` curated raster plots across pipeline stages for PDF embedding."""
         selected: List[Dict[str, Any]] = []
         for stage in self._stage_summary(context):
-            files = [item for item in context.inventory if item["stage"] == stage["stage"]]
-            for plot in self._stage_plots(files)[:3]:
-                if Path(plot["path"]).suffix.lower() in {".png", ".jpg", ".jpeg"}:
+            for plot in self._select_representative_pngs(context, stage["stage"], limit=3):
+                if Path(plot["path"]).suffix.lower() in IMAGE_EXTENSIONS - {".svg"}:
                     selected.append(plot)
                 if len(selected) >= limit:
                     return selected
         return selected
 
     def _pdf_pages(self, context: ReportContext) -> List[tuple[str, str]]:
-        """Assemble `(title, body)` text pages for the PDF report."""
+        """Assemble concise executive `(title, body)` text pages for the PDF report."""
         stage_summary = self._stage_summary(context)
         pages = [
             (
@@ -314,41 +395,36 @@ class ReportTextRenderersMixin(_ReportMixinBase):
                         f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                         f"PySeqRNA version: {__version__}",
                         "",
-                        "Analysis Inputs:",
+                        "Executive Summary:",
+                        *[
+                            f"- {label}: {value} ({note})"
+                            for label, value, note in self._dashboard_metrics(context, stage_summary)
+                        ],
+                        "",
+                        "Study Configuration:",
                         *[f"- {k}: {v}" for k, v in self._input_rows(context)],
                     ]
                 ),
             ),
-            (
-                "Run Dashboard",
-                "\n".join(
-                    f"{label}: {value} - {note}" for label, value, note in self._dashboard_metrics(context, stage_summary)
-                ),
-            ),
         ]
         stage_lines = [
-            f"{s['label']}: {s['status']} | health={s['health']} | tool={s['tool']} | output={self._short_value(s['output'], 90)}"
+            f"{s['label']}: {s['status']} | {s['health'].upper()} | {s['tool']} | {self._short_value(s['output'], 72)}"
             for s in stage_summary
         ]
-        pages.append(("Stage Summary", "\n".join(stage_lines)))
+        pages.append(("Pipeline Stage Health", "\n".join(stage_lines)))
         for stage in stage_summary:
-            files = [item for item in context.inventory if item["stage"] == stage["stage"]]
+            if stage["status"] != "complete":
+                continue
             body = [
                 stage["narrative"],
                 "",
-                f"Status: {stage['status']}",
-                f"Health: {stage['health']} - {stage['health_reason']}",
-                f"Tool/method: {stage['tool']}",
-                "",
-                "Suggested checks:",
-                *[f"- {item}" for item in stage["action_items"]],
+                f"Engine / Method: {stage['tool']}",
+                f"Health: {stage['health'].upper()} - {stage['health_reason']}",
+                f"Deliverables: {stage['output']}",
             ]
             if stage["summary_stats"]:
-                body.extend(["", "Summary statistics:"])
-                body.extend([f"- {k}: {self._short_value(v, 100)}" for k, v in stage["summary_stats"].items()])
-            if files:
-                body.extend(["", "Output files:"])
-                body.extend([f"- {f['relative_path']} ({f['size_kb']} KB): {f['description']}" for f in files[:20]])
+                body.extend(["", "Summary Metrics:"])
+                body.extend([f"- {k}: {self._short_value(v, 95)}" for k, v in stage["summary_stats"].items()])
             pages.append((stage["label"], "\n".join(body)))
         return pages
 
@@ -362,8 +438,7 @@ class ReportTextRenderersMixin(_ReportMixinBase):
             return ""
         clean_headers = [str(h).replace("\r", " ").replace("\n", " ").replace("|", "\\|") for h in headers]
         clean_rows = [
-            [self._short_value(cell).replace("\r", " ").replace("\n", " ").replace("|", "\\|") for cell in row]
-            for row in rows
+            [self._short_value(cell).replace("\r", " ").replace("\n", " ").replace("|", "\\|") for cell in row] for row in rows
         ]
         header = "| " + " | ".join(clean_headers) + " |"
         sep = "| " + " | ".join(["---"] * len(clean_headers)) + " |"
@@ -371,17 +446,20 @@ class ReportTextRenderersMixin(_ReportMixinBase):
         return "\n".join([header, sep, *body])
 
     def _docx_table(self, doc: Any, rows: List[List[Any]], headers: List[str]) -> None:
-        """Append a bordered grid table populated with ``headers`` and ``rows`` to a DOCX document."""
+        """Append a styled grid table populated with bold ``headers`` and ``rows`` to a DOCX document."""
         if not headers:
             return
         table = doc.add_table(rows=1, cols=len(headers))
         table.style = "Table Grid"
         for idx, header in enumerate(headers):
-            table.rows[0].cells[idx].text = str(header)
+            cell = table.rows[0].cells[idx]
+            cell.text = ""
+            run = cell.paragraphs[0].add_run(str(header))
+            run.bold = True
         for row in rows:
             cells = table.add_row().cells
             for idx, value in enumerate(row[: len(headers)]):
-                cells[idx].text = self._short_value(value, 300)
+                cells[idx].text = self._short_value(value, 240)
 
     def _docx_dataframe(self, doc: Any, df: pd.DataFrame) -> None:
         """Render a pandas DataFrame into a DOCX grid table."""

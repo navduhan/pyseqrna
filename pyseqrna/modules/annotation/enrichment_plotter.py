@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
@@ -50,6 +51,8 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
+from ...utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
+
 ONTOLOGY_PALETTE: Dict[str, str] = {
     "BP": "#0072B2",  # Okabe-Ito blue
     "MF": "#009E73",  # Okabe-Ito bluish green
@@ -57,12 +60,7 @@ ONTOLOGY_PALETTE: Dict[str, str] = {
 }
 
 PUBLICATION_RC: Dict[Any, Any] = {
-    "font.family": "sans-serif",
-    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-    "axes.spines.top": False,
-    "axes.spines.right": False,
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
+    **SCIENTIFIC_PUBLICATION_RC,
 }
 
 
@@ -100,6 +98,7 @@ class EnrichmentPlotterBase:
     @staticmethod
     def _parse_ratio_series(series: pd.Series) -> pd.Series:
         """Convert string or numeric gene-ratio entries into floating-point proportions."""
+
         def _to_float(val: Any) -> float:
             """Parse a single ratio token (e.g. '12/150') or scalar into a float."""
             if val is None:
@@ -213,20 +212,45 @@ class EnrichmentPlotterBase:
         return pd.DataFrame(top_df.iloc[::-1]).reset_index(drop=True)
 
     @staticmethod
+    def _clean_plot_title(title: Optional[str]) -> Optional[str]:
+        """Strip redundant category underscore suffixes inside parenthesized comparison labels."""
+        if not title:
+            return title
+        cleaned = re.sub(r"\(([^()]+?)_(?:Anatomy|Reactome|InterPro|KEGG|GO(?:_[A-Z]+)?)\)", r"(\1)", str(title))
+        return cleaned
+
+    @staticmethod
+    def _format_colorbar(cbar: Any, label: str) -> None:
+        """Disable scientific offset strings (e.g. ``1e-6+2.58``) and apply bold colorbar labeling."""
+        cbar.set_label(label, fontsize=10, fontweight="bold")
+        if hasattr(cbar.formatter, "set_useOffset"):
+            cbar.formatter.set_useOffset(False)
+            cbar.update_ticks()
+
+    @staticmethod
     def _resolve_colormap_and_norm(values: np.ndarray, color_by: str):
-        """Construct a continuous colormap and normalization range for significance shading."""
+        """Construct a continuous colormap and readable non-degenerate normalization range."""
         cmap_name = "viridis_r" if color_by in {"FDR", "Pvalues"} else "viridis"
         vmin = float(np.nanmin(values)) if values.size else 0.0
         vmax = float(np.nanmax(values)) if values.size else 1.0
         if not np.isfinite(vmin):
             vmin = 0.0
-        if not np.isfinite(vmax) or abs(vmax - vmin) < 1e-12:
-            vmax = vmin + 1e-6
+        if not np.isfinite(vmax) or abs(vmax - vmin) < 1e-3:
+            if color_by in {"FDR", "Pvalues"}:
+                pad = max(0.005, abs(vmin) * 0.25)
+                vmin = max(0.0, vmin - pad)
+                vmax = min(1.0, vmin + 2.0 * pad)
+                if vmax <= vmin:
+                    vmax = vmin + 0.01
+            else:
+                pad = max(0.5, abs(vmin) * 0.15)
+                vmin = max(0.0, vmin - pad)
+                vmax = vmax + pad
         norm = Normalize(vmin=vmin, vmax=vmax)
         cmap = plt.get_cmap(cmap_name)
         label_map = {
-            "logFDR": "-log10(FDR)",
-            "logPvalues": "-log10(p-value)",
+            "logFDR": "−log10(FDR)",
+            "logPvalues": "−log10(p-value)",
             "FDR": "FDR",
             "Pvalues": "p-value",
         }
@@ -309,27 +333,30 @@ class EnrichmentPlotterBase:
         bar_colors = cmap(norm(cvals))
         labels = self._truncate_labels(pd.Series(sub_df[term_col]))
         n_items = len(sub_df)
-        fig_h = max(4.5, min(20.0, n_items * 0.42 + 1.8))
+        fig_h = 3.5 if n_items <= 2 else max(4.5, min(20.0, n_items * 0.42 + 1.8))
+        bar_height = 0.44 if n_items <= 2 else 0.68
 
         with plt.rc_context(PUBLICATION_RC):
             fig, ax = plt.subplots(figsize=(10.5, fig_h), dpi=300)
             y_pos = np.arange(n_items)
-            ax.barh(y_pos, counts, height=0.68, color=bar_colors, edgecolor="#333333", linewidth=0.4)
+            ax.barh(y_pos, counts, height=bar_height, color=bar_colors, edgecolor="#333333", linewidth=0.4)
             ax.xaxis.set_major_locator(MaxNLocator(integer=True))
             ax.grid(axis="x", linestyle="--", alpha=0.45, color="#CCCCCC")
             ax.set_axisbelow(True)
             ax.set_yticks(y_pos)
             ax.set_yticklabels(labels, fontsize=10)
-            ax.set_ylim(-0.6, n_items - 0.4)
-            ax.set_xlabel("Gene Count", fontsize=11, fontweight="bold")
+            ax.set_ylim(-0.9, max(n_items - 0.1, 0.9)) if n_items <= 2 else ax.set_ylim(-0.6, n_items - 0.4)
+            ax.set_xlabel("Gene count", fontsize=11, fontweight="bold")
             ax.set_ylabel(ylabel, fontsize=11, fontweight="bold")
-            if title:
-                ax.set_title(title, fontsize=12, fontweight="bold", pad=12)
+            clean_title = self._clean_plot_title(title)
+            if clean_title:
+                ax.set_title(clean_title, fontsize=12, fontweight="bold", pad=12)
 
             sm = ScalarMappable(cmap=cmap, norm=norm)
             sm.set_array([])
-            cbar = fig.colorbar(sm, ax=ax, shrink=0.55, pad=0.03, aspect=18)
-            cbar.set_label(cbar_label, fontsize=10, fontweight="bold")
+            cbar = fig.colorbar(sm, ax=ax, shrink=0.62 if n_items <= 2 else 0.55, pad=0.03, aspect=16)
+            self._format_colorbar(cbar, cbar_label)
+            apply_scientific_axis_style(ax)
 
             fig.tight_layout()
             self._save_dual(fig, output_png)
@@ -406,14 +433,16 @@ class EnrichmentPlotterBase:
             ax.set_ylim(-0.7, n_items - 0.3)
             ax.set_xlabel(x_label, fontsize=11, fontweight="bold")
             ax.set_ylabel(ylabel, fontsize=11, fontweight="bold")
-            if title:
-                ax.set_title(title, fontsize=12, fontweight="bold", pad=12)
+            clean_title = self._clean_plot_title(title)
+            if clean_title:
+                ax.set_title(clean_title, fontsize=12, fontweight="bold", pad=12)
 
             self._add_bubble_size_legend(ax, size_vals, title=size_by)
             sm = ScalarMappable(cmap=cmap, norm=norm)
             sm.set_array([])
-            cbar = fig.colorbar(sm, ax=ax, shrink=0.48, pad=0.14, aspect=16)
-            cbar.set_label(cbar_label, fontsize=10, fontweight="bold")
+            cbar = fig.colorbar(sm, ax=ax, shrink=0.52, pad=0.14, aspect=16)
+            self._format_colorbar(cbar, cbar_label)
+            apply_scientific_axis_style(ax)
 
             fig.tight_layout()
             self._save_dual(fig, output_png)
@@ -466,8 +495,7 @@ class EnrichmentPlotterBase:
                 ax.set_xlabel("Gene Count", fontsize=11, fontweight="bold")
             else:
                 use_ratio = bool(
-                    "GeneRatio" in combined_df.columns
-                    and bool(pd.Series(combined_df["GeneRatioNumeric"]).notna().all())
+                    "GeneRatio" in combined_df.columns and bool(pd.Series(combined_df["GeneRatioNumeric"]).notna().all())
                 )
                 vals = (
                     pd.Series(combined_df["GeneRatioNumeric"]).to_numpy(dtype=float)
@@ -525,6 +553,7 @@ class EnrichmentPlotterBase:
                 fontsize=9,
                 title_fontsize=9,
             )
+            apply_scientific_axis_style(ax)
 
             fig.tight_layout()
             self._save_dual(fig, output_png)
@@ -593,13 +622,15 @@ class EnrichmentPlotterBase:
             ax.set_yticks(np.arange(len(terms_ordered)))
             ax.set_yticklabels(self._truncate_labels(pd.Series(terms_ordered)), fontsize=10)
             ax.set_ylim(-0.7, len(terms_ordered) - 0.3)
-            ax.set_title(title, fontsize=12, fontweight="bold", pad=12)
+            clean_title = self._clean_plot_title(title) or title
+            ax.set_title(clean_title, fontsize=12, fontweight="bold", pad=12)
 
             self._add_bubble_size_legend(ax, merged["Counts"].to_numpy(dtype=float), title="Counts")
             sm = ScalarMappable(cmap=cmap, norm=norm)
             sm.set_array([])
             cbar = fig.colorbar(sm, ax=ax, shrink=0.5, pad=0.16, aspect=16)
-            cbar.set_label(cbar_label, fontsize=10, fontweight="bold")
+            self._format_colorbar(cbar, cbar_label)
+            apply_scientific_axis_style(ax)
 
             fig.tight_layout()
             self._save_dual(fig, output_png)
@@ -627,9 +658,7 @@ class EnrichmentPlotterBase:
         if "FDR" in sub.columns:
             sub["FDR"] = pd.Series(pd.to_numeric(pd.Series(sub["FDR"]), errors="coerce"), index=sub.index).fillna(1.0)
         elif "Pvalues" in sub.columns:
-            sub["FDR"] = pd.Series(pd.to_numeric(pd.Series(sub["Pvalues"]), errors="coerce"), index=sub.index).fillna(
-                1.0
-            )
+            sub["FDR"] = pd.Series(pd.to_numeric(pd.Series(sub["Pvalues"]), errors="coerce"), index=sub.index).fillna(1.0)
         else:
             sub["FDR"] = 1.0
         sub = sub.dropna(subset=["NES", term_col])
@@ -655,14 +684,23 @@ class EnrichmentPlotterBase:
             ax.set_yticks(y_pos)
             ax.set_yticklabels(labels, fontsize=10)
             ax.set_ylim(-0.6, n_items - 0.4)
-            ax.set_xlabel("Normalized Enrichment Score (NES)", fontsize=11, fontweight="bold")
-            ax.set_title(title, fontsize=12, fontweight="bold", pad=12)
+            ax.set_xlabel("Normalized enrichment score (NES)", fontsize=11, fontweight="bold")
+            clean_title = self._clean_plot_title(title) or title
+            ax.set_title(clean_title, fontsize=12, fontweight="bold", pad=26)
 
             handles = [
                 Line2D([], [], marker="s", linestyle="None", markersize=8, color="#009988", label="Activated (NES > 0)"),
                 Line2D([], [], marker="s", linestyle="None", markersize=8, color="#CC3311", label="Suppressed (NES < 0)"),
             ]
-            ax.legend(handles=handles, loc="best", frameon=False, fontsize=9)
+            ax.legend(
+                handles=handles,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.01),
+                ncol=2,
+                frameon=False,
+                fontsize=9.5,
+            )
+            apply_scientific_axis_style(ax)
             fig.tight_layout()
             self._save_dual(fig, output_png)
 

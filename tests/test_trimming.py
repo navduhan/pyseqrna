@@ -57,8 +57,14 @@ def test_prepare_command(mock_verify, mock_load_config, mock_which, mock_trim_co
     mock_load_config.return_value = mock_trim_config
     mock_verify.return_value = True
 
-    # Added paired=True
-    trimmer = TrimGalore(sample_dict={"sample1": ["/path/to/read1.fq"]}, out_dir=temp_outdir, logger=None, paired=True)
+    # Added paired=True and cpu_threads=24 -> --cores 7 (~24 actual OS threads)
+    trimmer = TrimGalore(
+        sample_dict={"sample1": ["/path/to/read1.fq"]},
+        out_dir=temp_outdir,
+        logger=None,
+        paired=True,
+        cpu_threads=24,
+    )
 
     reads = ["sample_R1.fastq.gz", "sample_R2.fastq.gz"]
     cmd = trimmer.prepare_command("sample1", reads)
@@ -69,6 +75,7 @@ def test_prepare_command(mock_verify, mock_load_config, mock_which, mock_trim_co
     assert "sample_R2.fastq.gz" in cmd
     assert "--paired" in cmd
     assert "--basename sample1" in cmd
+    assert "--cores 7" in cmd
 
 
 @patch("shutil.which")

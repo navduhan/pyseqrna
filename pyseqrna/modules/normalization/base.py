@@ -52,6 +52,7 @@ import pandas as pd
 
 from ...utils.file_manager import FileManager
 from ...utils.log_manager import LogManager
+from ...utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
 from ...utils.resource_manager import ResourceManager
 
 
@@ -396,9 +397,7 @@ class BaseNormalizer(ABC):
         invalid_set = {self._clean_gene_alias(g) for g in invalid_lengths} | set(invalid_lengths)
         bad_requested = [str(g) for g in count_df_indexed.index if str(g) in invalid_set and str(g) not in length_lookup]
         if bad_requested:
-            raise NormalizationError(
-                f"Zero, negative, or non-finite gene lengths found for genes: {bad_requested[:10]}"
-            )
+            raise NormalizationError(f"Zero, negative, or non-finite gene lengths found for genes: {bad_requested[:10]}")
 
         matched_list = [str(g) for g in count_df_indexed.index if str(g) in length_lookup]
         if not matched_list:
@@ -456,9 +455,7 @@ class BaseNormalizer(ABC):
                 low_memory=False,
             )
             if gtf.shape[1] < 9:
-                raise NormalizationError(
-                    f"Annotation file must have at least 9 GTF/GFF columns, found {gtf.shape[1]}"
-                )
+                raise NormalizationError(f"Annotation file must have at least 9 GTF/GFF columns, found {gtf.shape[1]}")
             gtf = gtf.iloc[:, :9].copy()
             gtf.columns = [
                 "seqname",
@@ -483,9 +480,7 @@ class BaseNormalizer(ABC):
 
             gene_features = gtf[gtf["feature"] == "gene"].copy()
             if not gene_features.empty:
-                gene_features["Length"] = (
-                    gene_features["end"].astype(int) - gene_features["start"].astype(int) + 1
-                )
+                gene_features["Length"] = gene_features["end"].astype(int) - gene_features["start"].astype(int) + 1
                 invalid_count = int((gene_features["Length"] <= 0).sum())
                 if invalid_count > 0:
                     self.logger.warning(
@@ -676,52 +671,88 @@ class BaseNormalizer(ABC):
         try:
             # Prepare data for plotting (clip at 0 to guard log1p against tiny floating-point negatives)
             log_raw = [np.log1p(np.maximum(raw_data[:, i], 0.0)) for i in range(raw_data.shape[1])]
-            log_normalized = [
-                np.log1p(np.maximum(normalized_data[:, i], 0.0)) for i in range(normalized_data.shape[1])
-            ]
+            log_normalized = [np.log1p(np.maximum(normalized_data[:, i], 0.0)) for i in range(normalized_data.shape[1])]
 
             # Create plot data
             plot_data = log_raw + log_normalized
             count_types = ["Raw counts"] * len(sample_names) + [f"{self.normalizer_name.upper()} counts"] * len(sample_names)
             labels = sample_names * 2
 
-            # Create figure
-            fig, ax = plt.subplots(figsize=figsize)
+            # Create figure with scientific-visualization styling
+            dynamic_width = min(max(11.0, len(plot_data) * 0.34), 18.0)
+            plot_figsize = (dynamic_width, 5.6) if figsize == (20, 10) else figsize
+            norm_label = f"{self.normalizer_name.upper()} counts"
+            with plt.rc_context(
+                {
+                    **SCIENTIFIC_PUBLICATION_RC,
+                    "font.size": 10,
+                    "axes.labelsize": 11.5,
+                    "axes.labelweight": "bold",
+                    "axes.titlesize": 13,
+                    "axes.titleweight": "bold",
+                    "xtick.labelsize": 8.5,
+                    "ytick.labelsize": 9.5,
+                }
+            ):
+                fig, ax = plt.subplots(figsize=plot_figsize)
 
-            # Create boxplot with colors
-            colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-            type_colors = {
-                "Raw counts": colors[0],
-                f"{self.normalizer_name.upper()} counts": colors[1],
-            }
+                # Okabe-Ito colorblind-safe colors
+                type_colors = {
+                    "Raw counts": "#0072B2",
+                    norm_label: "#009E73",
+                }
 
-            # Plot boxplots
-            positions = list(range(1, len(plot_data) + 1))
-            bp = ax.boxplot(plot_data, positions=positions, patch_artist=True)
+                # Plot boxplots without dense flier clutter so quartiles remain legible
+                positions = list(range(1, len(plot_data) + 1))
+                bp = ax.boxplot(
+                    plot_data,
+                    positions=positions,
+                    widths=0.62,
+                    patch_artist=True,
+                    showfliers=False,
+                    medianprops={"color": "#D55E00", "linewidth": 1.3},
+                    whiskerprops={"color": "#444444", "linewidth": 0.9},
+                    capprops={"color": "#444444", "linewidth": 0.9},
+                )
 
-            # Color boxes
-            for patch, count_type in zip(bp["boxes"], count_types):
-                patch.set_facecolor(type_colors[count_type])
-                patch.set_alpha(0.7)
+                for patch, count_type in zip(bp["boxes"], count_types):
+                    patch.set_facecolor(type_colors[count_type])
+                    patch.set_edgecolor("#333333")
+                    patch.set_linewidth(0.8)
+                    patch.set_alpha(0.80)
 
-            # Customize plot
-            ax.set_xlabel("Sample Name")
-            ax.set_ylabel("Log Counts")
-            ax.set_title(f"Raw vs {self.normalizer_name.upper()} Normalized Counts")
-            ax.set_xticks(positions)
-            ax.set_xticklabels(labels, rotation=90)
+                if len(sample_names) >= 1:
+                    ax.axvline(len(sample_names) + 0.5, color="#888888", linestyle="--", linewidth=0.9)
+                ax.grid(axis="y", color="#D9D9D9", linestyle="--", linewidth=0.6, alpha=0.6)
 
-            # Add legend
-            handles = [Rectangle((0, 0), 1, 1, facecolor=color, alpha=0.7) for color in type_colors.values()]
-            ax.legend(handles, list(type_colors.keys()))
+                ax.set_xlabel("Sample")
+                ax.set_ylabel("log1p(counts)")
+                ax.set_title(f"Raw vs {self.normalizer_name.upper()} normalized counts", pad=24)
+                ax.set_xticks(positions)
+                ax.set_xticklabels(labels, rotation=45, ha="right")
+                apply_scientific_axis_style(ax)
 
-            plt.tight_layout()
+                handles = [
+                    Rectangle((0, 0), 1, 1, facecolor=color, edgecolor="#333333", linewidth=0.8, alpha=0.80)
+                    for color in type_colors.values()
+                ]
+                ax.legend(
+                    handles,
+                    list(type_colors.keys()),
+                    frameon=False,
+                    ncol=2,
+                    loc="lower right",
+                    bbox_to_anchor=(1.0, 1.01),
+                )
 
-            # Save plot if requested
-            if save_plot and not self.dryrun:
-                plot_file = self.out_dir / f"{self.normalizer_name}_comparison_boxplot.png"
-                fig.savefig(plot_file, dpi=300, bbox_inches="tight")
-                self.logger.info(f"Boxplot saved to: {plot_file}")
+                fig.tight_layout()
+
+                # Save plot if requested
+                if save_plot and not self.dryrun:
+                    plot_file = self.out_dir / f"{self.normalizer_name}_comparison_boxplot.png"
+                    fig.savefig(plot_file, dpi=300, bbox_inches="tight")
+                    fig.savefig(plot_file.with_suffix(".pdf"), bbox_inches="tight")
+                    self.logger.info(f"Boxplot saved to: {plot_file}")
 
             return fig, ax
 

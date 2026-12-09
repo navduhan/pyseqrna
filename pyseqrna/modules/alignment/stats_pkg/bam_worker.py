@@ -175,9 +175,8 @@ def _ensure_sorted_indexed_bam(bam_file: str) -> str:
     bai_path = Path(target_bam + ".bai")
     alt_bai_path = Path(target_bam).with_suffix(".bai")
     bam_path = Path(target_bam)
-    has_current_index = (
-        (bai_path.exists() and bai_path.stat().st_mtime >= bam_path.stat().st_mtime)
-        or (alt_bai_path.exists() and alt_bai_path.stat().st_mtime >= bam_path.stat().st_mtime)
+    has_current_index = (bai_path.exists() and bai_path.stat().st_mtime >= bam_path.stat().st_mtime) or (
+        alt_bai_path.exists() and alt_bai_path.stat().st_mtime >= bam_path.stat().st_mtime
     )
     if not has_current_index:
         pysam.index(target_bam)
@@ -386,9 +385,7 @@ def execute_bam_worker_pool(
     try:
         mp_ctx = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(max_workers=bam_workers, mp_context=mp_ctx) as executor:
-            future_to_sample = {
-                executor.submit(_calculate_bam_sample_stats_worker, *task): task[0] for task in worker_tasks
-            }
+            future_to_sample = {executor.submit(_calculate_bam_sample_stats_worker, *task): task[0] for task in worker_tasks}
             for future in as_completed(future_to_sample):
                 sample_id = future_to_sample[future]
                 try:

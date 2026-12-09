@@ -36,13 +36,79 @@ from pathlib import Path
 from typing import Dict, Optional, List, Any, Tuple
 from datetime import datetime
 import logging
+import re
 import time
+import uuid
 
 
 class CommandExecutor:
     """Handles command execution both locally and on SLURM."""
 
     DEFAULT_SLURM_WAIT_TIMEOUT_SECONDS = 72 * 3600
+    _SLURM_FAILED_STATES = frozenset(
+        {
+            "BF",
+            "BOOT_FAIL",
+            "CA",
+            "CANCELLED",
+            "DL",
+            "DEADLINE",
+            "F",
+            "FAILED",
+            "NF",
+            "NODE_FAIL",
+            "OOM",
+            "OUT_OF_MEMORY",
+            "PR",
+            "PREEMPTED",
+            "RV",
+            "REVOKED",
+            "TO",
+            "TIMEOUT",
+        }
+    )
+    _SLURM_PENDING_STATES = frozenset(
+        {
+            "CF",
+            "CONFIGURING",
+            "PD",
+            "PENDING",
+            "PU",
+            "POWER_UP_NODE",
+            "RD",
+            "RESV_DEL_HOLD",
+            "RF",
+            "REQUEUE_FED",
+            "RH",
+            "REQUEUE_HOLD",
+            "RQ",
+            "REQUEUED",
+            "SE",
+            "SPECIAL_EXIT",
+        }
+    )
+    _SLURM_ACTIVE_STATES = _SLURM_PENDING_STATES | frozenset(
+        {
+            "CG",
+            "COMPLETING",
+            "LF",
+            "LAUNCH_FAILED",
+            "R",
+            "RUNNING",
+            "RS",
+            "RESIZING",
+            "S",
+            "SUSPENDED",
+            "SI",
+            "SIGNALING",
+            "SO",
+            "STAGE_OUT",
+            "ST",
+            "STOPPED",
+            "UD",
+            "UPDATE_DB",
+        }
+    )
 
     def __init__(self, logger: logging.Logger, slurm_wait_timeout_seconds: Optional[int] = None):
         """
@@ -62,6 +128,7 @@ class CommandExecutor:
         self.executed_commands: List[Dict[str, Any]] = []
         self._slurm_environment_validated = False
         self._commands_lock = threading.Lock()
+        self._last_submission_tokens: Dict[str, str] = {}
 
     def execute_local(
         self,
@@ -248,6 +315,60 @@ class CommandExecutor:
         shell_tokens = ("|", "&&", "||", ";", ">", "<", "$(", "`")
         return any(token in command for token in shell_tokens)
 
+    @staticmethod
+    def _resolve_unique_sample_labels(
+        commands: Dict[str, str],
+        sample_names: Optional[Dict[str, str]] = None,
+    ) -> List[Tuple[str, str, str]]:
+        """Return ``[(cmd_key, unique_safe_sample_label, command), ...]`` without label collisions."""
+        raw_pairs: List[Tuple[str, str, str]] = []
+        base_labels: List[str] = []
+        for idx, (key, command) in enumerate(commands.items()):
+            mapped = sample_names.get(key, key) if sample_names else key
+            cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(mapped).strip()).strip(".")
+            if not cleaned:
+                cleaned = f"task_{idx}"
+            if len(cleaned) > 80:
+                cleaned = f"{cleaned[:68]}_{idx}"
+            raw_pairs.append((str(key), cleaned, command))
+            base_labels.append(cleaned)
+
+        reserved = set(base_labels)
+        used: set[str] = set()
+        resolved: List[Tuple[str, str, str]] = []
+        for idx, (key, cleaned, command) in enumerate(raw_pairs):
+            if cleaned not in used:
+                candidate = cleaned
+            else:
+                stem = cleaned[:68]
+                suffix = idx
+                candidate = f"{stem}_{suffix}"
+                while candidate in used or candidate in reserved:
+                    suffix += 1
+                    candidate = f"{stem}_{suffix}"
+            used.add(candidate)
+            resolved.append((key, candidate, command))
+        return resolved
+
+    @staticmethod
+    def _slurm_wrapper_status_path(logs_dir: Path, sample_name: str, tool_name: str) -> Path:
+        """Return the wrapper-owned structured completion status path (separate from command stdout)."""
+        return logs_dir / f".{sample_name}_{tool_name}.slurm.status"
+
+    @staticmethod
+    def _purge_stale_slurm_logs(logs_dir: Path, sample_name: str, tool_name: str) -> None:
+        """Remove pre-existing wrapper stdout/stderr logs and status records before submitting a new SLURM job."""
+        candidates = (
+            logs_dir / f"{sample_name}_{tool_name}.slurm.out",
+            logs_dir / f"{sample_name}_{tool_name}.slurm.err",
+            logs_dir / f".{sample_name}_{tool_name}.slurm.status",
+        )
+        for stale in candidates:
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def execute_slurm(
         self,
         commands: Dict[str, str],
@@ -307,14 +428,23 @@ class CommandExecutor:
                 sample_names=sample_names,
             )
 
-        job_ids = {}
+        returned_job_ids: Dict[str, str] = {}
+        label_job_ids: Dict[str, str] = {}
+        submission_tokens: Dict[str, str] = {}
 
-        for key, command in commands.items():
-            sample_name = sample_names.get(key, key) if sample_names else key
-
+        for cmd_key, sample_name, command in self._resolve_unique_sample_labels(commands, sample_names):
             try:
-                # Create SLURM script with enhanced logging
-                slurm_script = self._create_slurm_script(sample_name, tool_name, command, logs_dir, slurm_config)
+                run_token = uuid.uuid4().hex
+                self._purge_stale_slurm_logs(logs_dir, sample_name, tool_name)
+                # Create SLURM script with enhanced logging and per-submission token
+                slurm_script = self._create_slurm_script(
+                    sample_name,
+                    tool_name,
+                    command,
+                    logs_dir,
+                    slurm_config,
+                    submission_token=run_token,
+                )
 
                 sbatch_command = self._construct_sbatch_command(
                     sample_name,
@@ -330,7 +460,9 @@ class CommandExecutor:
 
                 sbatch_response = self._submit_sbatch(sbatch_command)
                 job_id = sbatch_response.split()[-1].strip()
-                job_ids[sample_name] = job_id
+                returned_job_ids[cmd_key] = job_id
+                label_job_ids[sample_name] = job_id
+                submission_tokens[sample_name] = run_token
 
                 self.logger.info(f"Submitted {tool_name} SLURM job {job_id} for {sample_name}")
 
@@ -338,24 +470,27 @@ class CommandExecutor:
                 self.logger.error(f"Failed to submit SLURM job for {sample_name}: {str(e)}")
                 raise
 
+        self._last_submission_tokens = dict(submission_tokens)
+
         wait_for_completion = str(slurm_config.get("wait_for_completion", "true")).lower() in {"1", "true", "yes"}
-        if job_ids and wait_for_completion:
+        if label_job_ids and wait_for_completion:
             check_interval = int(slurm_config.get("check_interval", 60))
             initial_delay = int(slurm_config.get("initial_delay", 10))
             self._wait_for_slurm_jobs(
-                job_ids,
+                label_job_ids,
                 logs_dir,
                 tool_name,
                 check_interval=check_interval,
                 initial_delay=initial_delay,
                 max_wait_seconds=self._slurm_wait_timeout(slurm_config),
+                submission_tokens=submission_tokens,
             )
             # In blocking mode, there are no outstanding jobs for downstream
             # stages to depend on. Returning IDs here would create invalid
             # afterok dependencies on already-finished jobs/array tasks.
             return {}
 
-        return job_ids
+        return returned_job_ids
 
     def execute_slurm_array(
         self,
@@ -373,7 +508,12 @@ class CommandExecutor:
         slurm_config = self._normalize_slurm_config(slurm_config or {})
         self.validate_slurm_environment(partition=slurm_config.get("partition"))
 
-        tasks = [(sample_names.get(key, key) if sample_names else key, command) for key, command in commands.items()]
+        resolved_entries = self._resolve_unique_sample_labels(commands, sample_names)
+        tasks = [(sample_name, command) for _key, sample_name, command in resolved_entries]
+        run_token = uuid.uuid4().hex
+        self._cleanup_slurm_array_scheduler_logs(logs_dir, tool_name)
+        for sample_name, _ in tasks:
+            self._purge_stale_slurm_logs(logs_dir, sample_name, tool_name)
 
         slurm_script = self._create_slurm_array_script(
             tasks=tasks,
@@ -381,6 +521,7 @@ class CommandExecutor:
             job_name=job_name,
             logs_dir=logs_dir,
             slurm_config=slurm_config,
+            submission_token=run_token,
         )
         sbatch_command = self._construct_sbatch_command(
             sample_name=job_name,
@@ -397,7 +538,11 @@ class CommandExecutor:
         sbatch_response = self._submit_sbatch(sbatch_command, array=True)
 
         array_job_id = sbatch_response.split()[-1].strip()
-        job_ids = {sample_name: f"{array_job_id}_{idx}" for idx, (sample_name, _) in enumerate(tasks)}
+        label_job_ids = {sample_name: f"{array_job_id}_{idx}" for idx, (sample_name, _) in enumerate(tasks)}
+        self._last_submission_tokens = {sample_name: run_token for sample_name, _ in tasks}
+        returned_job_ids = {
+            cmd_key: f"{array_job_id}_{idx}" for idx, (cmd_key, _sample_name, _cmd) in enumerate(resolved_entries)
+        }
         self.logger.info(f"Submitted {tool_name} SLURM array job {array_job_id}")
 
         wait_for_completion = str(slurm_config.get("wait_for_completion", "true")).lower() in {"1", "true", "yes"}
@@ -406,16 +551,17 @@ class CommandExecutor:
             initial_delay = int(slurm_config.get("initial_delay", 10))
             self._wait_for_slurm_array_job(
                 array_job_id=array_job_id,
-                job_ids=job_ids,
+                job_ids=label_job_ids,
                 logs_dir=logs_dir,
                 tool_name=tool_name,
                 check_interval=check_interval,
                 initial_delay=initial_delay,
                 max_wait_seconds=self._slurm_wait_timeout(slurm_config),
+                expected_token=run_token,
             )
             return {}
 
-        return job_ids
+        return returned_job_ids
 
     def _create_slurm_script(
         self,
@@ -424,11 +570,13 @@ class CommandExecutor:
         command: str,
         logs_dir: Path,
         slurm_config: Dict[str, str],
+        submission_token: Optional[str] = None,
     ) -> str:
         """Create SLURM script with enhanced logging."""
         logs_dir.mkdir(parents=True, exist_ok=True)
         slurm_config = self._normalize_slurm_config(slurm_config)
         command_runner = self._slurm_command_runner_block()
+        token_line = f'echo "Submission Token: {submission_token}"\n' if submission_token else ""
         script_content = f"""#!/bin/bash
 # Generated by: PySeqRNA
 # Author: Naveen Duhan
@@ -445,8 +593,10 @@ class CommandExecutor:
 {"#SBATCH --mail-type=END,FAIL" if slurm_config.get("email") else ""}
 {f"#SBATCH --qos={slurm_config.get('qos')}" if slurm_config.get("qos") else ""}
 
-SAMPLE="{sample_name}"
-TOOL="{tool_name}"
+SAMPLE={shlex.quote(sample_name)}
+TOOL={shlex.quote(tool_name)}
+LOG_DIR={shlex.quote(str(logs_dir))}
+SUBMISSION_TOKEN={shlex.quote(submission_token or "")}
 COMMAND={shlex.quote(command)}
 START_TIME=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -454,7 +604,8 @@ echo "=== {tool_name.upper()} SLURM EXECUTION LOG ==="
 echo "Generated by: PySeqRNA"
 echo "Author: Naveen Duhan"
 echo "Sample: $SAMPLE"
-echo "Start Time: $START_TIME"
+echo "Job ID: ${{SLURM_JOB_ID:-}}"
+{token_line}echo "Start Time: $START_TIME"
 echo "Command: $COMMAND"
 echo "=================================================="
 echo ""
@@ -464,12 +615,18 @@ echo "=== STDOUT ==="
 
 EXIT_CODE=$?
 END_TIME=$(date '+%Y-%m-%d %H:%M:%S')
+WRAPPER_STATUS=$([ $EXIT_CODE -eq 0 ] && echo 'SUCCESS' || echo 'FAILED')
+STATUS_FILE="$LOG_DIR/.${{SAMPLE}}_${{TOOL}}.slurm.status"
+STATUS_TMP="${{STATUS_FILE}}.$$.tmp"
+printf 'token=%s\\njob_id=%s\\nreturn_code=%s\\nstatus=%s\\nend_time=%s\\n' \\
+  "$SUBMISSION_TOKEN" "${{SLURM_JOB_ID:-}}" "$EXIT_CODE" "$WRAPPER_STATUS" "$END_TIME" > "$STATUS_TMP" \\
+  && mv -f "$STATUS_TMP" "$STATUS_FILE"
 
 echo ""
 echo "=================================================="
 echo "End Time: $END_TIME"
 echo "Return Code: $EXIT_CODE"
-echo "Status: $([ $EXIT_CODE -eq 0 ] && echo 'SUCCESS' || echo 'FAILED')"
+echo "Status: $WRAPPER_STATUS"
 echo "=================================================="
 
 exit $EXIT_CODE
@@ -515,6 +672,7 @@ PYSEQRNA_RUNNER"""
         job_name: str,
         logs_dir: Path,
         slurm_config: Dict[str, str],
+        submission_token: Optional[str] = None,
     ) -> str:
         """Create one SLURM array script for multiple sample commands."""
         logs_dir.mkdir(parents=True, exist_ok=True)
@@ -527,6 +685,7 @@ PYSEQRNA_RUNNER"""
 
         sample_lines = "\n".join(f"SAMPLES[{idx}]={shlex.quote(sample_name)}" for idx, (sample_name, _) in enumerate(tasks))
         command_lines = "\n".join(f"COMMANDS[{idx}]={shlex.quote(command)}" for idx, (_, command) in enumerate(tasks))
+        token_line = f'echo "Submission Token: {submission_token}"\n' if submission_token else ""
 
         script_content = f"""#!/bin/bash
 # Generated by: PySeqRNA
@@ -552,8 +711,9 @@ declare -a COMMANDS
 
 SAMPLE="${{SAMPLES[$SLURM_ARRAY_TASK_ID]}}"
 COMMAND="${{COMMANDS[$SLURM_ARRAY_TASK_ID]}}"
-TOOL="{tool_name}"
-LOG_DIR="{logs_dir}"
+TOOL={shlex.quote(tool_name)}
+LOG_DIR={shlex.quote(str(logs_dir))}
+SUBMISSION_TOKEN={shlex.quote(submission_token or "")}
 
 exec > "$LOG_DIR/${{SAMPLE}}_${{TOOL}}.slurm.out" 2> "$LOG_DIR/${{SAMPLE}}_${{TOOL}}.slurm.err"
 
@@ -564,7 +724,7 @@ echo "Author: Naveen Duhan"
 echo "Sample: $SAMPLE"
 echo "Array Job ID: $SLURM_ARRAY_JOB_ID"
 echo "Array Task ID: $SLURM_ARRAY_TASK_ID"
-echo "Start Time: $START_TIME"
+{token_line}echo "Start Time: $START_TIME"
 echo "Command: $COMMAND"
 echo "=================================================="
 echo ""
@@ -574,12 +734,18 @@ echo "=== STDOUT ==="
 
 EXIT_CODE=$?
 END_TIME=$(date '+%Y-%m-%d %H:%M:%S')
+WRAPPER_STATUS=$([ $EXIT_CODE -eq 0 ] && echo 'SUCCESS' || echo 'FAILED')
+STATUS_FILE="$LOG_DIR/.${{SAMPLE}}_${{TOOL}}.slurm.status"
+STATUS_TMP="${{STATUS_FILE}}.$$.tmp"
+printf 'token=%s\\njob_id=%s\\ntask_id=%s\\nreturn_code=%s\\nstatus=%s\\nend_time=%s\\n' \\
+  "$SUBMISSION_TOKEN" "${{SLURM_ARRAY_JOB_ID:-}}" "${{SLURM_ARRAY_TASK_ID:-}}" "$EXIT_CODE" "$WRAPPER_STATUS" "$END_TIME" > "$STATUS_TMP" \\
+  && mv -f "$STATUS_TMP" "$STATUS_FILE"
 
 echo ""
 echo "=================================================="
 echo "End Time: $END_TIME"
 echo "Return Code: $EXIT_CODE"
-echo "Status: $([ $EXIT_CODE -eq 0 ] && echo 'SUCCESS' || echo 'FAILED')"
+echo "Status: $WRAPPER_STATUS"
 echo "=================================================="
 
 exit $EXIT_CODE
@@ -722,6 +888,7 @@ exit $EXIT_CODE
         check_interval: int = 60,
         initial_delay: int = 10,
         max_wait_seconds: Optional[int] = None,
+        submission_tokens: Optional[Dict[str, str]] = None,
     ) -> None:
         """Wait for submitted SLURM jobs and validate their per-sample logs."""
         if len(job_ids) == 1:
@@ -729,13 +896,17 @@ exit $EXIT_CODE
             self.logger.info(f"Waiting for {tool_name} SLURM job {only_job} ({only_sample}) to finish")
         else:
             self.logger.info(f"Waiting for {len(job_ids)} {tool_name} SLURM job(s) to finish (poll every {check_interval}s)")
-        if initial_delay > 0:
-            self.logger.debug(f"Giving SLURM {initial_delay}s to register submitted {tool_name} job(s)")
-            time.sleep(initial_delay)
+        effective_delay = initial_delay
+        if max_wait_seconds is not None:
+            effective_delay = min(initial_delay, max(0, int(max_wait_seconds) - 1))
+        if effective_delay > 0:
+            self.logger.debug(f"Giving SLURM {effective_delay}s to register submitted {tool_name} job(s)")
+            time.sleep(effective_delay)
 
         for sample_name, job_id in job_ids.items():
             stdout_log = logs_dir / f"{sample_name}_{tool_name}.slurm.out"
             stderr_log = logs_dir / f"{sample_name}_{tool_name}.slurm.err"
+            token = submission_tokens.get(sample_name) if submission_tokens else None
             self._wait_for_single_slurm_job(
                 sample_name=sample_name,
                 job_id=job_id,
@@ -744,6 +915,7 @@ exit $EXIT_CODE
                 stderr_log=stderr_log,
                 check_interval=check_interval,
                 max_wait_seconds=max_wait_seconds,
+                expected_token=token,
             )
             self.logger.info(f"{tool_name} completed for {sample_name} (job {job_id})")
 
@@ -758,47 +930,48 @@ exit $EXIT_CODE
         check_interval: int = 60,
         initial_delay: int = 10,
         max_wait_seconds: Optional[int] = None,
+        expected_token: Optional[str] = None,
     ) -> None:
         """Wait for one SLURM array job, then validate each task wrapper log."""
         self.logger.info(f"Waiting for {tool_name} SLURM array job {array_job_id} ({len(job_ids)} task(s)) to finish")
-        if initial_delay > 0:
-            time.sleep(initial_delay)
-
         max_wait_seconds = int(self.slurm_wait_timeout_seconds if max_wait_seconds is None else max_wait_seconds)
+        effective_delay = min(initial_delay, max(0, max_wait_seconds - 1))
+        if effective_delay > 0:
+            time.sleep(effective_delay)
+
         elapsed = 0
         while elapsed < max_wait_seconds:
             state = self._get_slurm_job_state(array_job_id)
-            if state == "COMPLETED":
-                break
-            if state in {
-                "FAILED",
-                "CANCELLED",
-                "TIMEOUT",
-                "OUT_OF_MEMORY",
-                "NODE_FAIL",
-                "PREEMPTED",
-                "BOOT_FAIL",
-                "DEADLINE",
-            }:
+            if state in self._SLURM_FAILED_STATES:
                 raise RuntimeError(
                     f"{tool_name} SLURM array job {array_job_id} ended with state {state}. Check logs in {logs_dir}"
                 )
-
-            # Some clusters do not expose sacct immediately. In that case, use
-            # the sample wrapper logs as the source of truth.
-            statuses = [self._slurm_job_log_status(logs_dir / f"{sample}_{tool_name}.slurm.out") for sample in job_ids]
-            if statuses and all(status == "SUCCESS" for status in statuses):
+            if state == "COMPLETED":
                 break
-            if any(status == "FAILED" for status in statuses):
-                failed = [
-                    sample
-                    for sample in job_ids
-                    if self._slurm_job_log_status(logs_dir / f"{sample}_{tool_name}.slurm.out") == "FAILED"
-                ]
-                raise RuntimeError(f"{tool_name} SLURM array task(s) failed: {', '.join(failed)}. Check logs in {logs_dir}")
 
-            time.sleep(check_interval)
-            elapsed += check_interval
+            # Keep polling while SLURM still reports any active array state
+            # (e.g. PENDING, RUNNING, COMPLETING, STAGE_OUT). Only fall back to
+            # token-verified wrapper status records when scheduler info is unavailable.
+            if state not in self._SLURM_ACTIVE_STATES:
+                statuses = [
+                    self._slurm_job_log_status(
+                        logs_dir / f"{sample}_{tool_name}.slurm.out",
+                        expected_token=expected_token,
+                        expected_job_id=array_job_id,
+                    )
+                    for sample in job_ids
+                ]
+                if any(status == "FAILED" for status in statuses):
+                    failed = [sample for sample, status in zip(job_ids, statuses) if status == "FAILED"]
+                    raise RuntimeError(
+                        f"{tool_name} SLURM array task(s) failed: {', '.join(failed)}. Check logs in {logs_dir}"
+                    )
+                if statuses and all(status == "SUCCESS" for status in statuses):
+                    break
+
+            step = min(check_interval, max(1, max_wait_seconds - elapsed))
+            time.sleep(step)
+            elapsed += step
         else:
             raise TimeoutError(
                 f"{tool_name} SLURM array job {array_job_id} did not complete within "
@@ -809,7 +982,11 @@ exit $EXIT_CODE
         for sample_name in job_ids:
             stdout_log = logs_dir / f"{sample_name}_{tool_name}.slurm.out"
             stderr_log = logs_dir / f"{sample_name}_{tool_name}.slurm.err"
-            if not self._slurm_job_log_success(stdout_log):
+            if not self._slurm_job_log_success(
+                stdout_log,
+                expected_token=expected_token,
+                expected_job_id=array_job_id,
+            ):
                 failed.append(f"{sample_name} ({stdout_log}, {stderr_log})")
 
         if failed:
@@ -835,59 +1012,130 @@ exit $EXIT_CODE
         stderr_log: Path,
         check_interval: int,
         max_wait_seconds: Optional[int] = None,
+        expected_token: Optional[str] = None,
     ) -> None:
-        """Wait until one SLURM job writes a final wrapper status."""
+        """Wait until one SLURM job writes a final wrapper status matching this submission."""
         max_wait_seconds = int(self.slurm_wait_timeout_seconds if max_wait_seconds is None else max_wait_seconds)
         elapsed = 0
         while elapsed < max_wait_seconds:
-            log_status = self._slurm_job_log_status(stdout_log)
-
-            if log_status == "SUCCESS":
-                return
-            if log_status == "FAILED":
-                raise RuntimeError(f"{tool_name} SLURM job failed for {sample_name}: {stdout_log}, {stderr_log}")
-
             slurm_state = self._get_slurm_job_state(job_id)
-            if slurm_state in {
-                "FAILED",
-                "CANCELLED",
-                "TIMEOUT",
-                "OUT_OF_MEMORY",
-                "NODE_FAIL",
-                "PREEMPTED",
-                "BOOT_FAIL",
-                "DEADLINE",
-            }:
+            if slurm_state in self._SLURM_FAILED_STATES:
                 raise RuntimeError(
                     f"{tool_name} SLURM job {job_id} for {sample_name} ended with state "
                     f"{slurm_state}. Check logs: {stdout_log}, {stderr_log}"
                 )
 
-            time.sleep(check_interval)
-            elapsed += check_interval
+            if slurm_state not in self._SLURM_ACTIVE_STATES:
+                log_status = self._slurm_job_log_status(
+                    stdout_log,
+                    expected_token=expected_token,
+                    expected_job_id=job_id,
+                )
+
+                if log_status == "FAILED":
+                    raise RuntimeError(f"{tool_name} SLURM job failed for {sample_name}: {stdout_log}, {stderr_log}")
+                if log_status == "SUCCESS":
+                    return
+
+            step = min(check_interval, max(1, max_wait_seconds - elapsed))
+            time.sleep(step)
+            elapsed += step
         raise TimeoutError(
             f"{tool_name} SLURM job {job_id} for {sample_name} did not complete within "
             f"{max_wait_seconds // 3600}h. Check logs: {stdout_log}, {stderr_log}"
         )
 
-    def _slurm_job_log_status(self, stdout_log: Path) -> str:
-        """Return SUCCESS, FAILED, or UNKNOWN from the generated SLURM wrapper log."""
+    def _slurm_job_log_status(
+        self,
+        stdout_log: Path,
+        expected_token: Optional[str] = None,
+        expected_job_id: Optional[str] = None,
+    ) -> str:
+        """Return SUCCESS, FAILED, or UNKNOWN from the wrapper status record (never command stdout)."""
         try:
+            expected_base_id = str(expected_job_id).split("_", 1)[0].strip() if expected_job_id else ""
+
+            if stdout_log.name.endswith(".slurm.out"):
+                status_file = stdout_log.with_name(f".{stdout_log.name[:-4]}.status")
+                if status_file.is_file():
+                    meta: Dict[str, str] = {}
+                    for raw_line in status_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                        if "=" in raw_line:
+                            k, v = raw_line.split("=", 1)
+                            meta[k.strip()] = v.strip()
+                    if expected_token and meta.get("token") != expected_token:
+                        return "UNKNOWN"
+                    logged_base_id = meta.get("job_id", "").split("_", 1)[0].strip()
+                    if expected_base_id and logged_base_id and logged_base_id != expected_base_id:
+                        return "UNKNOWN"
+                    rc = meta.get("return_code", "")
+                    st = meta.get("status", "")
+                    if st == "FAILED" or (rc != "" and rc != "0"):
+                        return "FAILED"
+                    if st == "SUCCESS" and rc == "0":
+                        return "SUCCESS"
+                    return "UNKNOWN"
+                if expected_token:
+                    return "UNKNOWN"
+
             if not stdout_log.exists():
                 return "UNKNOWN"
             content = stdout_log.read_text(errors="replace")
-            if "Status: SUCCESS" in content:
+            if expected_token:
+                marker = f"Submission Token: {expected_token}"
+                token_pos = content.rfind(marker)
+                if token_pos < 0:
+                    return "UNKNOWN"
+                content = content[token_pos:]
+            else:
+                headers = list(re.finditer(r"^=== .+ SLURM (?:ARRAY )?EXECUTION LOG ===$", content, flags=re.MULTILINE))
+                if headers:
+                    content = content[headers[-1].start() :]
+            if expected_base_id:
+                job_match = re.search(r"^(?:Array )?Job ID:[ \t]*(\S*)", content, flags=re.MULTILINE)
+                if job_match:
+                    logged_base_id = job_match.group(1).split("_", 1)[0].strip()
+                    if logged_base_id and logged_base_id != expected_base_id:
+                        return "UNKNOWN"
+
+            if "=== STDOUT ===" in content:
+                footer_match = re.search(
+                    r"\n={50}\nEnd Time:[ \t]*[^\n]+\nReturn Code:[ \t]*(-?\d+)\nStatus:[ \t]*(SUCCESS|FAILED)\n={50}\s*\Z",
+                    content,
+                )
+                if not footer_match:
+                    return "UNKNOWN"
+                rc_str, st_str = footer_match.group(1), footer_match.group(2)
+                if st_str == "FAILED" or rc_str != "0":
+                    return "FAILED"
                 return "SUCCESS"
-            if "Status: FAILED" in content:
+
+            rc_matches = re.findall(r"^Return Code:[ \t]*(-?\d+)[ \t]*$", content, flags=re.MULTILINE)
+            st_matches = re.findall(r"^Status:[ \t]*(SUCCESS|FAILED)[ \t]*$", content, flags=re.MULTILINE)
+            if rc_matches and rc_matches[-1] != "0":
                 return "FAILED"
+            if st_matches:
+                return st_matches[-1]
             return "UNKNOWN"
         except Exception as e:
             self.logger.warning(f"Could not inspect SLURM stdout log {stdout_log}: {e}")
             return "UNKNOWN"
 
-    def _slurm_job_log_success(self, stdout_log: Path) -> bool:
-        """Return True when the generated SLURM wrapper recorded success."""
-        return self._slurm_job_log_status(stdout_log) == "SUCCESS"
+    def _slurm_job_log_success(
+        self,
+        stdout_log: Path,
+        expected_token: Optional[str] = None,
+        expected_job_id: Optional[str] = None,
+    ) -> bool:
+        """Return True when the generated SLURM wrapper recorded success for this submission."""
+        return (
+            self._slurm_job_log_status(
+                stdout_log,
+                expected_token=expected_token,
+                expected_job_id=expected_job_id,
+            )
+            == "SUCCESS"
+        )
 
     def _slurm_wait_timeout(self, slurm_config: Optional[Dict[str, str]] = None) -> int:
         """Resolve the maximum wait time for blocking SLURM submissions."""
@@ -907,7 +1155,24 @@ exit $EXIT_CODE
                 stderr=subprocess.DEVNULL,
             ).strip()
             if output:
-                return output.splitlines()[0].strip().upper()
+                sq_states = [
+                    tok.strip().upper().rstrip("+")
+                    for line in output.splitlines()
+                    for tok in line.replace(",", " ").split()
+                    if tok.strip()
+                ]
+                sq_failed = [st for st in sq_states if st in self._SLURM_FAILED_STATES]
+                if sq_failed:
+                    return sq_failed[0]
+                if sq_states and all(st in self._SLURM_PENDING_STATES for st in sq_states):
+                    return "PENDING"
+                sq_active = [st for st in sq_states if st in self._SLURM_ACTIVE_STATES]
+                if sq_active:
+                    return sq_active[0]
+                if sq_states and all(st in {"COMPLETED", "CD"} for st in sq_states):
+                    return "COMPLETED"
+                # Any other non-empty squeue entry is still present in slurmctld's active table.
+                return "RUNNING"
         except subprocess.CalledProcessError:
             pass
 
@@ -917,31 +1182,17 @@ exit $EXIT_CODE
                 universal_newlines=True,
                 stderr=subprocess.DEVNULL,
             ).strip()
-            states = [line.split("|")[0].split()[0].strip().upper() for line in output.splitlines() if line.strip()]
+            states = [
+                line.split("|")[0].split()[0].strip().upper().rstrip("+") for line in output.splitlines() if line.strip()
+            ]
             if states:
-                failed_states = {
-                    "FAILED",
-                    "CANCELLED",
-                    "TIMEOUT",
-                    "OUT_OF_MEMORY",
-                    "NODE_FAIL",
-                    "PREEMPTED",
-                    "BOOT_FAIL",
-                    "DEADLINE",
-                }
-                active_states = {
-                    "PENDING",
-                    "RUNNING",
-                    "CONFIGURING",
-                    "COMPLETING",
-                    "SUSPENDED",
-                }
-                failed = [state for state in states if state in failed_states]
+                failed = [state for state in states if state in self._SLURM_FAILED_STATES]
                 if failed:
                     return failed[0]
-                if any(state in active_states for state in states):
-                    return "RUNNING"
-                if all(state == "COMPLETED" for state in states):
+                active = [state for state in states if state in self._SLURM_ACTIVE_STATES]
+                if active:
+                    return active[0]
+                if all(state in {"COMPLETED", "CD"} for state in states):
                     return "COMPLETED"
                 return states[0]
         except (subprocess.CalledProcessError, FileNotFoundError):

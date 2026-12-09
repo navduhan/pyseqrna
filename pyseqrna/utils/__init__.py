@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from .parameter_manager import ParameterManager
     from .pipeline_config import PipelineConfig
     from .resource_manager import ResourceManager
+    from .slurm_worker import run_python_slurm_tasks
     from .supported_species import SupportedSpecies
 
 __author__ = "Naveen Duhan"
@@ -56,6 +57,7 @@ __all__ = [
     "DryRunManager",
     "SupportedSpecies",
     "PipelineConfig",
+    "run_python_slurm_tasks",
 ]
 
 _LAZY_UTILS = {
@@ -70,6 +72,7 @@ _LAZY_UTILS = {
     "DryRunManager": (".dry_run_manager", "DryRunManager"),
     "SupportedSpecies": (".supported_species", "SupportedSpecies"),
     "PipelineConfig": (".pipeline_config", "PipelineConfig"),
+    "run_python_slurm_tasks": (".slurm_worker", "run_python_slurm_tasks"),
 }
 
 

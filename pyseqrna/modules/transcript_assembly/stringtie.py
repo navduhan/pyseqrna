@@ -165,9 +165,7 @@ class StringTieAssembler(BaseTranscriptAssembler):
             pending_merge_slurm = bool(self.slurm and merge_job_ids)
             if pending_merge_slurm:
                 self.job_id = ",".join(str(jid) for jid in merge_job_ids.values() if jid)
-            if not self.dryrun and not pending_merge_slurm and (
-                not merged_gtf.is_file() or merged_gtf.stat().st_size == 0
-            ):
+            if not self.dryrun and not pending_merge_slurm and (not merged_gtf.is_file() or merged_gtf.stat().st_size == 0):
                 raise TranscriptAssemblyError(f"StringTie merge completed without a valid merged GTF: {merged_gtf}")
             merged_output = str(merged_gtf)
 
@@ -186,5 +184,6 @@ class StringTieAssembler(BaseTranscriptAssembler):
 
         self.logger.info("StringTie transcript assembly completed successfully")
         return results
+
 
 __author__ = "Naveen Duhan"

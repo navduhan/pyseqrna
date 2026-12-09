@@ -81,4 +81,5 @@ def join_command(parts: Iterable[Any]) -> str:
         tokens.append(text if text in SHELL_OPERATORS else shlex.quote(text))
     return " ".join(tokens)
 
+
 __author__ = "Naveen Duhan"

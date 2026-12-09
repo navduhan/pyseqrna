@@ -186,9 +186,7 @@ def ensure_go_obo(
         return parsed
     except Exception as exc:
         tmp_obo.unlink(missing_ok=True)
-        logger.warning(
-            f"Could not download go-basic.obo ({exc}); using offline GO term names and heuristic namespaces."
-        )
+        logger.warning(f"Could not download go-basic.obo ({exc}); using offline GO term names and heuristic namespaces.")
         return None, None
 
 
@@ -208,8 +206,10 @@ def build_go_terms_from_xref(
     df: pd.DataFrame = go_records_df.copy()
     ev_mode = str(evidence_filter or "all").strip().lower()
     if ev_mode in {"experimental", "exp"}:
-        mask = pd.Series(df["Evidence"]).astype(str).apply(
-            lambda s: bool({c.strip() for c in s.split(";") if c.strip()} & EXPERIMENTAL_GO_EVIDENCE)
+        mask = (
+            pd.Series(df["Evidence"])
+            .astype(str)
+            .apply(lambda s: bool({c.strip() for c in s.split(";") if c.strip()} & EXPERIMENTAL_GO_EVIDENCE))
         )
         df = pd.DataFrame(df.loc[mask]).copy()
     elif ev_mode in {"curated", "no_iea", "non_iea"}:
@@ -227,9 +227,7 @@ def build_go_terms_from_xref(
     bg_count = int(pd.Series(df["Gene"]).nunique())
     grouped = df.groupby("GO_ID")["Gene"].apply(lambda s: sorted(set(s)))
     dedup_df = df.drop_duplicates(subset=["GO_ID"])
-    first_desc: Dict[str, str] = {
-        str(k): str(v) for k, v in zip(dedup_df["GO_ID"], dedup_df["Term"])
-    }
+    first_desc: Dict[str, str] = {str(k): str(v) for k, v in zip(dedup_df["GO_ID"], dedup_df["Term"])}
 
     rows = []
     for raw_go_id, genes in grouped.items():

@@ -86,9 +86,7 @@ def test_treat_filters_small_biological_fold_changes_with_calibrated_pvalues() -
     """Verify TREAT rejects |log2FC|=2.5 while keeping |log2FC|=0.4 non-significant under tau=1.0."""
     rng = np.random.default_rng(55)
     n_samples, n_genes = 16, 60
-    meta = pd.DataFrame(
-        {"sample": [f"S{i}" for i in range(n_samples)], "condition": ["WT"] * 8 + ["KO"] * 8}
-    )
+    meta = pd.DataFrame({"sample": [f"S{i}" for i in range(n_samples)], "condition": ["WT"] * 8 + ["KO"] * 8})
     design = build_design_matrix(meta, "~ condition", reference_levels={"condition": "WT"})
 
     # Genes 0..9: modest true effect (log2FC = 0.55, high counts -> small Wald p-value, but < tau=1.0!)
@@ -119,9 +117,7 @@ def test_cooks_outlier_masking_and_large_cohort_replacement() -> None:
     # Small cohort: 4 vs 4 -> single-sample spike in gene 0 should set p_value to NaN
     counts_small = rng.poisson(100.0, size=(8, 30)).astype(float)
     counts_small[4, 0] = 25000.0
-    meta_small = pd.DataFrame(
-        {"sample": [f"S{i}" for i in range(8)], "condition": ["WT"] * 4 + ["KO"] * 4}
-    )
+    meta_small = pd.DataFrame({"sample": [f"S{i}" for i in range(8)], "condition": ["WT"] * 4 + ["KO"] * 4})
     ds_small = DiffExpDataset(counts=counts_small, sample_metadata=meta_small)
     des_small = build_design_matrix(meta_small, "~ condition")
     norm_s = normalize_counts(ds_small, method="median_ratio")
@@ -133,9 +129,7 @@ def test_cooks_outlier_masking_and_large_cohort_replacement() -> None:
     # Large cohort: 8 vs 8 -> trimmed replacement replaces the spike and yields non-significant p_value!
     counts_large = rng.poisson(100.0, size=(16, 30)).astype(float)
     counts_large[8, 0] = 25000.0
-    meta_large = pd.DataFrame(
-        {"sample": [f"S{i}" for i in range(16)], "condition": ["WT"] * 8 + ["KO"] * 8}
-    )
+    meta_large = pd.DataFrame({"sample": [f"S{i}" for i in range(16)], "condition": ["WT"] * 8 + ["KO"] * 8})
     ds_large = DiffExpDataset(counts=counts_large, sample_metadata=meta_large)
     des_large = build_design_matrix(meta_large, "~ condition")
     norm_l = normalize_counts(ds_large, method="median_ratio")

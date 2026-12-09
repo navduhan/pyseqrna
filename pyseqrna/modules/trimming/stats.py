@@ -56,6 +56,8 @@ from pyseqrna.utils.command_executor import CommandExecutor
 from pyseqrna.utils.log_manager import LogManager
 from pyseqrna.utils.resource_manager import ResourceManager
 from pyseqrna.utils.dry_run_manager import DryRunManager
+from pyseqrna.utils.slurm_worker import run_python_slurm_tasks
+from pyseqrna.utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
 
 # Optional dependencies
 pyfastx: Any = None
@@ -173,6 +175,23 @@ def _analyze_fastq_file_worker(file_path: str) -> Tuple[str, int, int, float, Op
         return file_path, 0, 0, 0.0, f"Error analyzing FASTQ file {file_path}: {exc}"
 
 
+def _analyze_sample_fastqs_slurm_worker(
+    file_paths: List[str],
+) -> Dict[str, Tuple[int, int, float, Optional[str]]]:
+    """Analyze all raw and trimmed FASTQ files belonging to one sample inside a SLURM array task."""
+    unique_paths = list(dict.fromkeys(p for p in file_paths if p))
+    if not unique_paths:
+        return {}
+    if len(unique_paths) == 1:
+        fpath, reads, bases, avg_len, err = _analyze_fastq_file_worker(unique_paths[0])
+        return {fpath: (reads, bases, avg_len, err)}
+    results: Dict[str, Tuple[int, int, float, Optional[str]]] = {}
+    with ThreadPoolExecutor(max_workers=min(len(unique_paths), 4)) as pool:
+        for fpath, reads, bases, avg_len, err in pool.map(_analyze_fastq_file_worker, unique_paths):
+            results[fpath] = (reads, bases, avg_len, err)
+    return results
+
+
 @dataclass
 class TrimmingSampleStats:
     """Data class to store trimming statistics for a single sample."""
@@ -210,6 +229,8 @@ class TrimmingStats:
         dryrun: bool = False,
         logger: Optional[Any] = None,
         dry_run_manager: Optional[DryRunManager] = None,
+        slurm: bool = False,
+        slurm_config: Optional[Dict[str, str]] = None,
     ) -> None:
         """
         Initialize the TrimmingStats calculator.
@@ -239,6 +260,8 @@ class TrimmingStats:
         self.paired = paired
         self.dryrun = dryrun
         self.dry_run_manager = dry_run_manager
+        self.slurm = bool(slurm)
+        self.slurm_config: Dict[str, str] = dict(slurm_config or {})
 
         # Initialize utilities
         self.file_manager = FileManager(logger=self.logger)
@@ -301,6 +324,67 @@ class TrimmingStats:
                     _add_if_exists(trimmed_entry)
 
         return unique_files
+
+    def _collect_fastq_files_by_sample(self) -> Dict[str, List[str]]:
+        """Group existing raw and trimmed FASTQ paths per sample for per-sample SLURM sharding."""
+        per_sample: Dict[str, List[str]] = {}
+        for sample_id, sample_info in self.samples_dict.items():
+            files: List[str] = []
+            if self.paired:
+                if len(sample_info) >= 4:
+                    raw_r1, raw_r2 = sample_info[2], sample_info[3]
+                elif len(sample_info) == 2:
+                    raw_r1, raw_r2 = sample_info[0], sample_info[1]
+                else:
+                    raw_r1, raw_r2 = "", ""
+                if raw_r1 and raw_r2 and os.path.exists(raw_r1) and os.path.exists(raw_r2):
+                    files.extend([raw_r1, raw_r2])
+                trimmed_files = self.trimmed_dict.get(sample_id, [])
+                if isinstance(trimmed_files, (list, tuple)) and len(trimmed_files) >= 2:
+                    trimmed_r1, trimmed_r2 = str(trimmed_files[0]), str(trimmed_files[1])
+                    if os.path.exists(trimmed_r1) and os.path.exists(trimmed_r2):
+                        files.extend([trimmed_r1, trimmed_r2])
+            else:
+                if len(sample_info) >= 3 and os.path.exists(sample_info[2]):
+                    files.append(sample_info[2])
+                elif len(sample_info) >= 1 and os.path.exists(sample_info[0]):
+                    files.append(sample_info[0])
+                trimmed_entry = self.trimmed_dict.get(sample_id, None)
+                if isinstance(trimmed_entry, (list, tuple)) and trimmed_entry and os.path.exists(str(trimmed_entry[0])):
+                    files.append(str(trimmed_entry[0]))
+                elif isinstance(trimmed_entry, str) and os.path.exists(trimmed_entry):
+                    files.append(trimmed_entry)
+            if files:
+                per_sample[sample_id] = list(dict.fromkeys(files))
+        return per_sample
+
+    def _precompute_fastq_stats_on_slurm(self) -> None:
+        """Dispatch per-sample FASTQ read/base counting across SLURM compute nodes."""
+        if _is_mocked_callable(self._analyze_fastq_file) or _is_mocked_callable(self._process_sample):
+            return
+        per_sample_files = self._collect_fastq_files_by_sample()
+        if not per_sample_files:
+            return
+        self.logger.info(f"Submitting TrimmingStats FASTQ analysis across SLURM ({len(per_sample_files)} sample task(s))")
+        tasks = {
+            sample_id: (_analyze_sample_fastqs_slurm_worker, (paths,), {}) for sample_id, paths in per_sample_files.items()
+        }
+        worker_outputs = run_python_slurm_tasks(
+            tasks=tasks,
+            outdir=self.out_dir,
+            tool_name="trimming_stats",
+            slurm_config=self.slurm_config,
+            command_executor=self.command_executor,
+            logger=self.logger,
+            dry_run_manager=self.dry_run_manager,
+            job_name="trimming_stats",
+        )
+        for sample_id in per_sample_files:
+            sample_res = worker_outputs.get(sample_id, {})
+            for fpath, (reads, bases, avg_len, err) in sample_res.items():
+                if err:
+                    self.logger.error(err)
+                self._file_stats_cache[fpath] = (reads, bases, avg_len)
 
     def _precompute_fastq_stats_parallel(self, file_paths: List[str]) -> None:
         """
@@ -485,13 +569,20 @@ class TrimmingStats:
         self._file_stats_cache.clear()
         self.sample_stats = {}
 
-        # Create output directories
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.logger.info(f"Created main output directory: {self.out_dir}")
-
         if not self.dryrun:
-            unique_files = self._collect_unique_fastq_files()
-            self._precompute_fastq_stats_parallel(unique_files)
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            self.logger.info(f"Created main output directory: {self.out_dir}")
+            if self.slurm:
+                self._precompute_fastq_stats_on_slurm()
+            else:
+                unique_files = self._collect_unique_fastq_files()
+                self._precompute_fastq_stats_parallel(unique_files)
+        elif self.slurm and self.dry_run_manager is not None:
+            self.dry_run_manager.simulate_command_execution(
+                stage_name="trimming_stats",
+                commands={sid: f"python -m pyseqrna.utils.slurm_worker [trimming_stats:{sid}]" for sid in self.samples_dict},
+                execution_type="slurm",
+            )
 
         # Assemble sample statistics deterministically in samples_dict order
         for sample_id, sample_info in self.samples_dict.items():
@@ -617,122 +708,187 @@ class TrimmingStats:
 
             df = self.create_summary_dataframe()
 
-            # Set up the plotting style
-            plt.style.use("default")
-            sns.set_palette("husl")
-
-            # 1. Read retention rate plot
-            fig, ax = plt.subplots(figsize=(12, 8))
-            bars = ax.bar(
-                df["Sample_ID"],
-                df["Read_Retention_Rate"],
-                color="steelblue",
-                alpha=0.7,
-                edgecolor="black",
-            )
-            ax.set_xlabel("Sample ID", fontsize=12, fontweight="bold")
-            ax.set_ylabel("Read Retention Rate (%)", fontsize=12, fontweight="bold")
-            ax.set_title("Read Retention Rate After Trimming", fontsize=14, fontweight="bold")
-            ax.set_ylim(0, 105)
-
-            # Add value labels on bars
-            for bar, value in zip(bars, df["Read_Retention_Rate"]):
-                ax.text(
-                    bar.get_x() + bar.get_width() / 2,
-                    bar.get_height() + 1,
-                    f"{value:.1f}%",
-                    ha="center",
-                    va="bottom",
-                    fontweight="bold",
+            with plt.rc_context(
+                {
+                    **SCIENTIFIC_PUBLICATION_RC,
+                    "font.size": 10,
+                    "axes.labelsize": 11,
+                    "axes.labelweight": "bold",
+                    "axes.titlesize": 12.5,
+                    "axes.titleweight": "bold",
+                    "xtick.labelsize": 9.5,
+                    "ytick.labelsize": 9.5,
+                }
+            ):
+                # 1. Read retention rate plot
+                ret_width = min(max(9.5, len(df) * 0.55), 15.0)
+                fig, ax = plt.subplots(figsize=(ret_width, 5.6))
+                x_pos = list(range(len(df)))
+                bars = ax.bar(
+                    x_pos,
+                    df["Read_Retention_Rate"],
+                    color="#0072B2",
+                    width=0.68,
+                    edgecolor="white",
+                    linewidth=0.6,
                 )
-
-            plt.xticks(rotation=45, ha="right")
-            plt.tight_layout()
-            plt.savefig(plots_dir / "read_retention_rates.png", dpi=300, bbox_inches="tight")
-            plt.close()
-
-            # 2. Before/After comparison plot
-            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 8))
-
-            # Read counts
-            x = list(range(len(df)))
-            width = 0.35
-            ax1.bar(
-                [i - width / 2 for i in x],
-                df["Raw_Reads"],
-                width,
-                label="Raw Reads",
-                color="lightcoral",
-                alpha=0.7,
-            )
-            ax1.bar(
-                [i + width / 2 for i in x],
-                df["Trimmed_Reads"],
-                width,
-                label="Trimmed Reads",
-                color="steelblue",
-                alpha=0.7,
-            )
-            ax1.set_xlabel("Sample ID", fontweight="bold")
-            ax1.set_ylabel("Number of Reads", fontweight="bold")
-            ax1.set_title("Read Counts: Before vs After Trimming", fontweight="bold")
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(df["Sample_ID"], rotation=45, ha="right")
-            ax1.legend()
-            ax1.grid(True, alpha=0.3)
-
-            # Average lengths
-            ax2.bar(
-                [i - width / 2 for i in x],
-                df["Avg_Raw_Length"],
-                width,
-                label="Raw Avg Length",
-                color="lightcoral",
-                alpha=0.7,
-            )
-            ax2.bar(
-                [i + width / 2 for i in x],
-                df["Avg_Trimmed_Length"],
-                width,
-                label="Trimmed Avg Length",
-                color="steelblue",
-                alpha=0.7,
-            )
-            ax2.set_xlabel("Sample ID", fontweight="bold")
-            ax2.set_ylabel("Average Read Length (bp)", fontweight="bold")
-            ax2.set_title("Average Read Length: Before vs After Trimming", fontweight="bold")
-            ax2.set_xticks(x)
-            ax2.set_xticklabels(df["Sample_ID"], rotation=45, ha="right")
-            ax2.legend()
-            ax2.grid(True, alpha=0.3)
-
-            plt.tight_layout()
-            plt.savefig(plots_dir / "before_after_comparison.png", dpi=300, bbox_inches="tight")
-            plt.close()
-
-            # 3. Summary statistics heatmap
-            if len(df) > 1:
-                numeric_cols = [
-                    "Read_Retention_Rate",
-                    "Base_Retention_Rate",
-                    "Avg_Raw_Length",
-                    "Avg_Trimmed_Length",
-                ]
-                heatmap_data = df[["Sample_ID"] + numeric_cols].set_index("Sample_ID")
-
-                fig, ax = plt.subplots(figsize=(10, 8))
-                sns.heatmap(
-                    heatmap_data.T,
-                    annot=True,
-                    fmt=".1f",
-                    cmap="RdYlBu_r",
-                    center=heatmap_data.mean().mean(),
-                    ax=ax,
+                median_ret = float(pd.Series(df["Read_Retention_Rate"], dtype=float).median())
+                ax.axhline(
+                    median_ret,
+                    color="#D55E00",
+                    linestyle="--",
+                    linewidth=1.2,
+                    label=f"Median {median_ret:.1f}%",
                 )
-                ax.set_title("Trimming Statistics Overview", fontsize=14, fontweight="bold")
-                plt.tight_layout()
-                plt.savefig(plots_dir / "statistics_heatmap.png", dpi=300, bbox_inches="tight")
-                plt.close()
+                ax.set_xlabel("Sample")
+                ax.set_ylabel("Read retention rate (%)")
+                ax.set_title("Read retention rate after trimming", pad=22)
+                ax.set_xticks(x_pos)
+                ax.set_xticklabels(df["Sample_ID"].astype(str), rotation=45, ha="right")
+                ax.set_ylim(0, 112 if len(df) > 14 else 107)
+                ax.grid(axis="y", color="#D9D9D9", linestyle="--", linewidth=0.6, alpha=0.6)
+                ax.legend(frameon=False, loc="lower right", bbox_to_anchor=(1.0, 1.01))
+
+                rotate_vals = len(df) > 14
+                for bar, value in zip(bars, df["Read_Retention_Rate"]):
+                    ax.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        bar.get_height() + (1.2 if rotate_vals else 0.9),
+                        f"{value:.1f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=8.5 if rotate_vals else 9,
+                        rotation=90 if rotate_vals else 0,
+                        color="#222222",
+                    )
+
+                apply_scientific_axis_style(ax)
+                fig.tight_layout()
+                fig.savefig(plots_dir / "read_retention_rates.png", dpi=300, bbox_inches="tight")
+                fig.savefig(plots_dir / "read_retention_rates.pdf", bbox_inches="tight")
+                plt.close(fig)
+
+                # 2. Before/After comparison plot (scaled in millions to avoid 1e7 scientific offsets)
+                comp_width = min(max(14.0, len(df) * 0.78), 18.0)
+                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(comp_width, 6.2))
+
+                x = list(range(len(df)))
+                width = 0.36
+                raw_millions = pd.Series(df["Raw_Reads"], dtype=float) / 1_000_000.0
+                trim_millions = pd.Series(df["Trimmed_Reads"], dtype=float) / 1_000_000.0
+                unit_label = "Read pairs (millions)" if self.paired else "Reads (millions)"
+
+                ax1.bar(
+                    [i - width / 2 for i in x],
+                    raw_millions,
+                    width,
+                    label="Raw",
+                    color="#56B4E9",
+                    edgecolor="white",
+                    linewidth=0.5,
+                )
+                ax1.bar(
+                    [i + width / 2 for i in x],
+                    trim_millions,
+                    width,
+                    label="Trimmed",
+                    color="#0072B2",
+                    edgecolor="white",
+                    linewidth=0.5,
+                )
+                ax1.set_xlabel("Sample")
+                ax1.set_ylabel(unit_label)
+                ax1.set_title("Read counts: before vs after trimming", pad=24)
+                ax1.set_xticks(x)
+                ax1.set_xticklabels(df["Sample_ID"].astype(str), rotation=45, ha="right")
+                ax1.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.01))
+                ax1.grid(axis="y", color="#D9D9D9", linestyle="--", linewidth=0.6, alpha=0.6)
+
+                ax2.bar(
+                    [i - width / 2 for i in x],
+                    df["Avg_Raw_Length"],
+                    width,
+                    label="Raw mean length",
+                    color="#E69F00",
+                    edgecolor="white",
+                    linewidth=0.5,
+                )
+                ax2.bar(
+                    [i + width / 2 for i in x],
+                    df["Avg_Trimmed_Length"],
+                    width,
+                    label="Trimmed mean length",
+                    color="#009E73",
+                    edgecolor="white",
+                    linewidth=0.5,
+                )
+                ax2.set_xlabel("Sample")
+                ax2.set_ylabel("Mean read length (bp)")
+                ax2.set_title("Mean read length: before vs after trimming", pad=24)
+                ax2.set_xticks(x)
+                ax2.set_xticklabels(df["Sample_ID"].astype(str), rotation=45, ha="right")
+                ax2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.01))
+                ax2.grid(axis="y", color="#D9D9D9", linestyle="--", linewidth=0.6, alpha=0.6)
+                apply_scientific_axis_style([ax1, ax2])
+
+                fig.tight_layout()
+                fig.savefig(plots_dir / "before_after_comparison.png", dpi=300, bbox_inches="tight")
+                fig.savefig(plots_dir / "before_after_comparison.pdf", bbox_inches="tight")
+                plt.close(fig)
+
+                # 3. Summary statistics split-unit heatmap (% retention vs bp length on separate colorbars)
+                if len(df) > 1:
+                    indexed = df.set_index("Sample_ID")
+                    rate_df = indexed[["Read_Retention_Rate", "Base_Retention_Rate"]].T.copy()
+                    rate_df.index = pd.Index(["Read retention (%)", "Base retention (%)"])
+                    len_df = indexed[["Avg_Raw_Length", "Avg_Trimmed_Length"]].T.copy()
+                    len_df.index = pd.Index(["Raw length (bp)", "Trimmed length (bp)"])
+
+                    hm_width = min(max(10.0, len(df) * 0.62), 16.5)
+                    fig = plt.figure(figsize=(hm_width, 5.6))
+                    gs = fig.add_gridspec(2, 1, hspace=0.28)
+                    ax_rate = fig.add_subplot(gs[0, 0])
+                    ax_len = fig.add_subplot(gs[1, 0])
+
+                    min_rate = float(rate_df.min().min())
+                    sns.heatmap(
+                        rate_df,
+                        annot=len(df) <= 24,
+                        fmt=".1f",
+                        annot_kws={"fontsize": 8.5},
+                        cmap="cividis",
+                        vmin=max(0.0, min_rate - 4.0),
+                        vmax=100.0,
+                        linewidths=0.4,
+                        linecolor="white",
+                        cbar_kws={"label": "Retention (%)"},
+                        xticklabels=False,
+                        ax=ax_rate,
+                    )
+                    ax_rate.set_title("Trimming statistics overview", pad=12)
+                    ax_rate.set_xlabel("")
+                    ax_rate.set_ylabel("")
+                    ax_rate.tick_params(axis="y", rotation=0)
+
+                    sns.heatmap(
+                        len_df,
+                        annot=len(df) <= 24,
+                        fmt=".1f",
+                        annot_kws={"fontsize": 8.5},
+                        cmap="YlGnBu",
+                        linewidths=0.4,
+                        linecolor="white",
+                        cbar_kws={"label": "Length (bp)"},
+                        ax=ax_len,
+                    )
+                    ax_len.set_xlabel("Sample")
+                    ax_len.set_ylabel("")
+                    ax_len.tick_params(axis="y", rotation=0)
+                    ax_len.set_xticklabels(ax_len.get_xticklabels(), rotation=45, ha="right")
+
+                    fig.savefig(plots_dir / "statistics_heatmap.png", dpi=300, bbox_inches="tight")
+                    fig.savefig(plots_dir / "statistics_heatmap.pdf", bbox_inches="tight")
+                    plt.close(fig)
 
             self.logger.info(f"Created visualizations in {plots_dir}")
             return True

@@ -76,9 +76,7 @@ def estimate_pairwise_identity_pct(sequences: List[str]) -> Optional[float]:
                 union_len = len(kmers_a | kmers_b)
                 if union_len > 0:
                     jaccard = len(kmers_a & kmers_b) / float(union_len)
-                    scores.append(
-                        min(100.0, (2.0 * jaccard / (1.0 + jaccard)) ** (1.0 / k) * 100.0 if jaccard > 0 else 0.0)
-                    )
+                    scores.append(min(100.0, (2.0 * jaccard / (1.0 + jaccard)) ** (1.0 / k) * 100.0 if jaccard > 0 else 0.0))
     return round(float(sum(scores) / len(scores)), 2) if scores else None
 
 
@@ -242,15 +240,11 @@ def collect_shared_footprints(
                         raw_by_gene[gid].extend(ivs)
         except (PermissionError, OSError):
             for bam_path in indexed_bams:
-                for gid, ivs in collect_bam_footprints_worker(
-                    bam_path, target_loci, include_ambiguous_unique
-                ).items():
+                for gid, ivs in collect_bam_footprints_worker(bam_path, target_loci, include_ambiguous_unique).items():
                     raw_by_gene[gid].extend(ivs)
     else:
         for bam_path in indexed_bams:
-            for gid, ivs in collect_bam_footprints_worker(
-                bam_path, target_loci, include_ambiguous_unique
-            ).items():
+            for gid, ivs in collect_bam_footprints_worker(bam_path, target_loci, include_ambiguous_unique).items():
                 raw_by_gene[gid].extend(ivs)
 
     merged_footprints: Dict[str, List[Tuple[int, int]]] = {}

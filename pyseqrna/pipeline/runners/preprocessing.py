@@ -212,24 +212,43 @@ class PreProcessingRunner:
 
         # Only check for completed stages if we're in resume mode (not 'all')
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("quality_trim"):
-            # Load post-trimming quality control results from checkpoint
             quality_trim_metadata = ckpt.get_stage_metadata("quality_trim")
-            if quality_trim_metadata and "output_directories" in quality_trim_metadata:
-                loaded_qtrim = quality_trim_metadata["output_directories"]
-                self.ctx.quality_trim_results = loaded_qtrim
-                # Validate results exist
-                if isinstance(loaded_qtrim, dict) and self.ctx.validate_stage_results("quality_trim", loaded_qtrim):
-                    self.ctx.logger.info(
-                        "Post-trimming quality control already completed, loaded and validated results from checkpoint"
-                    )
+            completed_tool = (
+                str(quality_trim_metadata.get("tool", quality_tool_name)) if quality_trim_metadata else quality_tool_name
+            )
+            same_tool = completed_tool.lower() == quality_tool_name
+            if not same_tool:
+                self.ctx.logger.warning(
+                    f"Post-trimming quality control completed with {completed_tool}, but {self.ctx.quality_tool} requested."
+                )
+            user_choice = self.ctx._ask_user_rerun_stage(
+                "quality_trim",
+                completed_tool if same_tool else f"{completed_tool} (different tool)",
+                settings_changed=not same_tool,
+            )
+            if user_choice is None:
+                return False
+            if user_choice is False:
+                if quality_trim_metadata and "output_directories" in quality_trim_metadata:
+                    loaded_qtrim = quality_trim_metadata["output_directories"]
+                    self.ctx.quality_trim_results = loaded_qtrim
+                    if not same_tool or (
+                        isinstance(loaded_qtrim, dict) and self.ctx.validate_stage_results("quality_trim", loaded_qtrim)
+                    ):
+                        self.ctx.logger.info(
+                            "Post-trimming quality control already completed, loaded and validated results from checkpoint"
+                        )
+                        return True
+                    self.ctx.logger.warning("Post-trimming quality control results missing, will re-run stage")
+                    ckpt.mark_stage_incomplete("quality_trim")
+                    self.ctx.quality_trim_results = None
+                else:
+                    self.ctx.logger.info("Post-trimming quality control already completed, skipping")
                     return True
-                self.ctx.logger.warning("Post-trimming quality control results missing, will re-run stage")
+            else:
+                self.ctx.logger.info("Re-running post-trimming quality control stage")
                 ckpt.mark_stage_incomplete("quality_trim")
                 self.ctx.quality_trim_results = None
-                # Fall through and re-run the stage below
-            else:
-                self.ctx.logger.info("Post-trimming quality control already completed, skipping")
-                return True
 
         self.ctx.logger.info(f"Starting {self.ctx.quality_tool.upper()} quality control on trimmed reads")
 
@@ -327,13 +346,25 @@ class PreProcessingRunner:
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("trimming"):
             stage_metadata = ckpt.get_stage_metadata("trimming")
             completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
-
-            if completed_tool.lower() == trimming_tool_name:
-                # Load trimming results from checkpoint
+            same_tool = completed_tool.lower() == trimming_tool_name
+            if not same_tool:
+                self.ctx.logger.warning(
+                    f"Trimming stage completed with {completed_tool}, but {self.ctx.trimming_tool} requested."
+                )
+            user_choice = self.ctx._ask_user_rerun_stage(
+                "trimming",
+                completed_tool if same_tool else f"{completed_tool} (different tool)",
+                settings_changed=not same_tool,
+            )
+            if user_choice is None:
+                return False
+            if user_choice is False:
                 if stage_metadata and "output_files" in stage_metadata:
                     loaded_trim = stage_metadata["output_files"]
                     self.ctx.trimming_results = loaded_trim
-                    # Validate results exist
+                    if not same_tool:
+                        self.ctx.logger.warning("Skipping trimming despite tool mismatch.")
+                        return True
                     if isinstance(loaded_trim, dict) and self.ctx.validate_stage_results("trimming", loaded_trim):
                         self.ctx.logger.info(
                             f"Trimming already completed with {self.ctx.trimming_tool}, loaded and validated results from checkpoint"
@@ -342,15 +373,11 @@ class PreProcessingRunner:
                     self.ctx.logger.warning("Trimming results missing, will re-run stage")
                     ckpt.mark_stage_incomplete("trimming")
                     self.ctx.trimming_results = None
-                    # Fall through and re-run the stage below
                 else:
                     self.ctx.logger.info(f"Trimming already completed with {self.ctx.trimming_tool}, skipping")
                     return True
             else:
-                self.ctx.logger.warning(
-                    f"Trimming stage completed with {completed_tool}, but {self.ctx.trimming_tool} requested. Will re-run with {self.ctx.trimming_tool}"
-                )
-                # Mark the stage as incomplete so we can re-run with the new tool
+                self.ctx.logger.info("Re-running read trimming stage")
                 ckpt.mark_stage_incomplete("trimming")
                 self.ctx.trimming_results = None
 
@@ -405,72 +432,76 @@ class PreProcessingRunner:
                 if isinstance(executed, list):
                     self.ctx.dry_run_manager.record_executed_commands(executed)
 
-                if self.ctx.slurm and not self.ctx.dryrun:
-                    self.ctx.logger.info(
-                        "Skipping trimming statistics during SLURM submission; "
-                        "trimmed FASTQ files will exist after submitted trimming jobs finish."
-                    )
-                else:
-                    # Calculate trimming statistics only when files are available
-                    self.ctx.logger.info("Calculating trimming statistics")
-                    try:
-                        from pyseqrna.modules.trimming import TrimmingStats
+                if not self.ctx.dryrun and not self.ctx.validate_stage_results("trimming", self.ctx.trimming_results):
+                    self.ctx.logger.error("Trimming completed without materialized output FASTQ files on disk.")
+                    return False
 
-                        # Create trimming statistics directory
-                        trimming_stats_dir = Path(self.ctx.output_dir) / "1.Quality_and_trimming" / "trimming_stats"
+                # Calculate trimming statistics from resolved output files (or simulate in dry-run mode)
+                self.ctx.logger.info("Calculating trimming statistics")
+                try:
+                    from pyseqrna.modules.trimming import TrimmingStats
 
-                        trimmed_for_stats: Dict[str, Union[str, List[str]]] = {}
-                        for sample_key, paths in results.items():
-                            if isinstance(paths, (list, tuple)):
-                                if len(paths) == 1:
-                                    trimmed_for_stats[sample_key] = str(paths[0])
-                                else:
-                                    trimmed_for_stats[sample_key] = [str(p) for p in paths]
+                    # Create trimming statistics directory
+                    trimming_stats_dir = Path(self.ctx.output_dir) / "1.Quality_and_trimming" / "trimming_stats"
+
+                    trimmed_for_stats: Dict[str, Union[str, List[str]]] = {}
+                    for sample_key, paths in results.items():
+                        if isinstance(paths, (list, tuple)):
+                            if len(paths) == 1:
+                                trimmed_for_stats[sample_key] = str(paths[0])
                             else:
-                                trimmed_for_stats[sample_key] = str(paths)
+                                trimmed_for_stats[sample_key] = [str(p) for p in paths]
+                        else:
+                            trimmed_for_stats[sample_key] = str(paths)
 
-                        # Initialize trimming statistics module
-                        trim_stats_module = TrimmingStats(
-                            samples_dict=self.ctx.sample_dict,
-                            trimmed_dict=trimmed_for_stats,
-                            out_dir=str(trimming_stats_dir),
-                            paired=self.ctx._detect_paired_end_data(),  # Auto-detect paired-end
-                            cpu_threads=self.ctx.threads,
-                            logger=self.ctx.logger.logger,
-                            dryrun=self.ctx.dryrun,
-                            dry_run_manager=self.ctx.dry_run_manager,
-                        )
+                    _, trim_stats_slurm_config = self.ctx._get_sample_parallel_resources(
+                        "trimming_stats", len(self.ctx.sample_dict)
+                    )
 
-                        # Run trimming statistics
-                        trimming_stats_result = trim_stats_module.run()
+                    # Initialize trimming statistics module
+                    trim_stats_module = TrimmingStats(
+                        samples_dict=self.ctx.sample_dict,
+                        trimmed_dict=trimmed_for_stats,
+                        out_dir=str(trimming_stats_dir),
+                        paired=self.ctx._detect_paired_end_data(),  # Auto-detect paired-end
+                        cpu_threads=self.ctx.threads,
+                        logger=self.ctx.logger.logger,
+                        dryrun=self.ctx.dryrun,
+                        dry_run_manager=self.ctx.dry_run_manager,
+                        slurm=self.ctx.slurm,
+                        slurm_config=trim_stats_slurm_config,
+                    )
 
-                        # Record executed commands from statistics module
-                        stats_exec = getattr(trim_stats_module, "command_executor", None)
-                        stats_cmds = getattr(stats_exec, "executed_commands", None)
-                        if isinstance(stats_cmds, list):
-                            self.ctx.dry_run_manager.record_executed_commands(stats_cmds)
+                    # Run trimming statistics
+                    trimming_stats_result = trim_stats_module.run()
 
-                        # Store trimming statistics results (preserve per-sample stats dict for AlignmentStats reuse)
-                        self.ctx.trimming_stats_results = (
-                            trimming_stats_result
-                            if isinstance(trimming_stats_result, dict)
-                            else dict(getattr(trim_stats_module, "sample_stats", {}) or {})
-                        )
+                    # Record executed commands from statistics module
+                    stats_exec = getattr(trim_stats_module, "command_executor", None)
+                    stats_cmds = getattr(stats_exec, "executed_commands", None)
+                    if isinstance(stats_cmds, list):
+                        self.ctx.dry_run_manager.record_executed_commands(stats_cmds)
 
-                        # Generate summary
-                        summary = trim_stats_module.summarize_results(trimming_stats_result)
-                        self.ctx.logger.info("Trimming statistics summary:")
-                        for line in summary.split("\n"):
-                            if line.strip():
-                                self.ctx.logger.info(line)
+                    # Store trimming statistics results (preserve per-sample stats dict for AlignmentStats reuse)
+                    self.ctx.trimming_stats_results = (
+                        trimming_stats_result
+                        if isinstance(trimming_stats_result, dict)
+                        else dict(getattr(trim_stats_module, "sample_stats", {}) or {})
+                    )
 
-                        self.ctx.logger.info("Trimming statistics completed successfully")
+                    # Generate summary
+                    summary = trim_stats_module.summarize_results(trimming_stats_result)
+                    self.ctx.logger.info("Trimming statistics summary:")
+                    for line in summary.split("\n"):
+                        if line.strip():
+                            self.ctx.logger.info(line)
 
-                    except Exception as e:
-                        self.ctx.logger.error(f"Trimming statistics failed: {e}")
-                        # Don't fail the whole pipeline if stats fail
+                    self.ctx.logger.info("Trimming statistics completed successfully")
 
-                # Mark trimming as complete and save results in checkpoint
+                except Exception as e:
+                    self.ctx.logger.error(f"Trimming statistics failed: {e}")
+                    # Don't fail the whole pipeline if stats fail
+
+                # Mark trimming as complete and save verified results in checkpoint
                 if ckpt is not None:
                     ckpt.mark_stage_complete(
                         "trimming",

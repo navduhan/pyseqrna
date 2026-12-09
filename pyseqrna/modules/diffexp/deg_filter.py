@@ -52,6 +52,7 @@ import pandas as pd
 import seaborn as sns
 
 from .base import DifferentialExpressionError
+from ...utils.plot_style import apply_scientific_axis_style
 
 
 class DEGFilter:
@@ -182,9 +183,7 @@ class DEGFilter:
                 index_cols.extend(candidate_meta_cols)
 
             deg_df_indexed = deg_df_indexed.set_index(index_cols)
-            has_any_suffixed_col = any(
-                "(" in str(col) and str(col).endswith(")") for col in deg_df_indexed.columns
-            )
+            has_any_suffixed_col = any("(" in str(col) and str(col).endswith(")") for col in deg_df_indexed.columns)
 
             for c in compare_list:
                 if self.logger:
@@ -197,16 +196,10 @@ class DEGFilter:
                 if not matching_cols and len(compare_list) == 1 and not has_any_suffixed_col:
                     dk = pd.DataFrame(deg_df_indexed.copy())
                     fdr_candidates = [col for col in dk.columns if str(col).strip() in {"FDR", "padj"}]
-                    lfc_candidates = [
-                        col for col in dk.columns if str(col).strip() in {"logFC", "log2FC", "log2FoldChange"}
-                    ]
+                    lfc_candidates = [col for col in dk.columns if str(col).strip() in {"logFC", "log2FC", "log2FoldChange"}]
                 else:
                     dk = pd.DataFrame(deg_df_indexed.loc[:, matching_cols])
-                    fdr_candidates = [
-                        col
-                        for col in matching_cols
-                        if str(col)[: -len(suffix)].strip() in {"FDR", "padj"}
-                    ]
+                    fdr_candidates = [col for col in matching_cols if str(col)[: -len(suffix)].strip() in {"FDR", "padj"}]
                     lfc_candidates = [
                         col
                         for col in matching_cols
@@ -352,17 +345,15 @@ class DEGFilter:
 
             for col_name in ("Total_DEGs", "Up_DEGs", "Down_DEGs"):
                 plot_df[col_name] = (
-                    pd.Series(pd.to_numeric(plot_df[col_name], errors="coerce"), index=plot_df.index)
-                    .fillna(0)
-                    .astype(int)
+                    pd.Series(pd.to_numeric(plot_df[col_name], errors="coerce"), index=plot_df.index).fillna(0).astype(int)
                 )
             plot_df = plot_df.sort_values(by=["Total_DEGs", "Comparisons"], ascending=[True, True])
             plot_df["Down_plot"] = -plot_df["Down_DEGs"]
             labels = plot_df["Comparisons"].astype(str).to_numpy().tolist()
 
-            fig_height = max(5.5, min(24.0, len(labels) * 0.55 + 3.0))
+            fig_height = max(4.8, min(16.0, len(labels) * 0.36 + 2.0))
             fig_width = max(float(figsize[0]), 10.5)
-            text_size = max(8, min(int(text_size), 12))
+            text_size = max(9, min(int(text_size), 11))
 
             up_arr = plot_df["Up_DEGs"].to_numpy(dtype=int)
             down_arr = plot_df["Down_DEGs"].to_numpy(dtype=int)
@@ -460,32 +451,24 @@ class DEGFilter:
                     else f"Fold >= {self.fold_threshold:g}"
                 )
                 ax.set_title(
-                    "Differential expression summary",
+                    f"Differential expression summary ({threshold_label})",
                     fontsize=13,
                     fontweight="bold",
                     pad=28,
                 )
-                ax.text(
-                    0.5,
-                    1.015,
-                    threshold_label,
-                    transform=ax.transAxes,
-                    ha="center",
-                    va="bottom",
-                    fontsize=9,
-                    color=palette["zero"],
-                )
                 ax.legend(
                     ncol=2,
                     loc="lower center",
-                    bbox_to_anchor=(0.5, 1.06),
+                    bbox_to_anchor=(0.5, 1.0),
+                    borderaxespad=0.45,
                     frameon=False,
-                    fontsize=9,
+                    fontsize=9.5,
                     handlelength=1.6,
                     columnspacing=1.6,
                 )
                 sns.despine(ax=ax, left=False, bottom=False)
-                fig.tight_layout(rect=(0, 0, 1, 0.94))
+                apply_scientific_axis_style(ax)
+                fig.tight_layout()
 
             # Save plot if path provided
             if save_path:

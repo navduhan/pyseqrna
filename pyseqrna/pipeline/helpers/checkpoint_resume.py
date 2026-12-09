@@ -114,9 +114,7 @@ class CheckpointResumeMixin:
         if resume_stage == "all":
             return True
         if resume_stage not in PIPELINE_STAGE_NAMES:
-            self.logger.error(
-                f"Invalid resume stage: '{resume_stage}'. Valid stages: all, {', '.join(PIPELINE_STAGE_NAMES)}"
-            )
+            self.logger.error(f"Invalid resume stage: '{resume_stage}'. Valid stages: all, {', '.join(PIPELINE_STAGE_NAMES)}")
             return False
         if self.checkpoint_manager is None:
             self.logger.error("Checkpoint manager is not initialized")
@@ -484,9 +482,13 @@ class CheckpointResumeMixin:
                 if not self.run_bam_preparation():
                     return "failed"
             else:
-                return self._handle_missing_stage_inputs(stage_name, stage_label, "alignment results", alignment_inputs, skipped_stages)
+                return self._handle_missing_stage_inputs(
+                    stage_name, stage_label, "alignment results", alignment_inputs, skipped_stages
+                )
         if not self.alignment_results:
-            return self._handle_missing_stage_inputs(stage_name, stage_label, "alignment results", alignment_inputs, skipped_stages)
+            return self._handle_missing_stage_inputs(
+                stage_name, stage_label, "alignment results", alignment_inputs, skipped_stages
+            )
         return "ready"
 
     def _prepare_stage_for_execution(self, stage_name: str, skipped_stages: Set[str]) -> str:
@@ -497,13 +499,30 @@ class CheckpointResumeMixin:
                 skipped_stages.add(stage_name)
                 return "skip"
             if not self.alignment_results and not self._load_alignment_results_from_checkpoint():
-                return self._handle_missing_stage_inputs(stage_name, "BAM preparation", "alignment results", ("alignment",), skipped_stages)
+                return self._handle_missing_stage_inputs(
+                    stage_name, "BAM preparation", "alignment results", ("alignment",), skipped_stages
+                )
             return "ready"
 
         bam_specs = {
-            "alignment_stats": (self.alignment_stats, "Skipping alignment statistics as requested", "alignment statistics", False),
-            "transcript_assembly": (self.enable_transcript_assembly, "Skipping transcript assembly as requested", "transcript assembly", False),
-            "multimapped_groups": (self.enable_multimapped_groups, "Skipping multimapped groups analysis as requested", "multimapped groups analysis", False),
+            "alignment_stats": (
+                self.alignment_stats,
+                "Skipping alignment statistics as requested",
+                "alignment statistics",
+                False,
+            ),
+            "transcript_assembly": (
+                self.enable_transcript_assembly,
+                "Skipping transcript assembly as requested",
+                "transcript assembly",
+                False,
+            ),
+            "multimapped_groups": (
+                self.enable_multimapped_groups,
+                "Skipping multimapped groups analysis as requested",
+                "multimapped groups analysis",
+                False,
+            ),
             "quantification": (not self.skip_quantification, "Skipping quantification as requested", "quantification", True),
         }
         if stage_name in bam_specs:
@@ -518,7 +537,11 @@ class CheckpointResumeMixin:
         if stage_name in {"normalization", "differential"}:
             is_norm = stage_name == "normalization"
             if (is_norm and not self.normalize_counts) or ((not is_norm) and self.skip_diffexp):
-                msg = "Skipping normalization as requested (--skip-normalization)" if is_norm else "Skipping differential expression as requested"
+                msg = (
+                    "Skipping normalization as requested (--skip-normalization)"
+                    if is_norm
+                    else "Skipping differential expression as requested"
+                )
                 self.logger.info(msg)
                 return "skip"
             label = "normalization" if is_norm else "differential expression"
@@ -534,7 +557,9 @@ class CheckpointResumeMixin:
                         self.quantification_annotation_file = meta.get("annotation_file", self.feature_file)
                     self.logger.info(f"Loaded quantification results from checkpoint for {label}")
             if self.quantification_results is None:
-                return self._handle_missing_stage_inputs(stage_name, label, "quantification results", ("quantification",), skipped_stages)
+                return self._handle_missing_stage_inputs(
+                    stage_name, label, "quantification results", ("quantification",), skipped_stages
+                )
             return "ready"
 
         if stage_name in {"sample_clustering", "coexpression"}:
@@ -581,7 +606,11 @@ class CheckpointResumeMixin:
                     self.logger.info("Recovered differential expression results from existing files")
                 else:
                     return self._handle_missing_stage_inputs(
-                        stage_name, "functional annotation", "differential expression results", ("differential",), skipped_stages
+                        stage_name,
+                        "functional annotation",
+                        "differential expression results",
+                        ("differential",),
+                        skipped_stages,
                     )
         return "ready"
 

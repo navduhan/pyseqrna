@@ -28,6 +28,7 @@ import psutil
 from typing import List, Optional, Dict, Any, Union
 import logging
 import os
+import re
 import configparser
 
 
@@ -91,17 +92,49 @@ class ResourceManager:
         return available_memory
 
     def _safe_cpu_count(self) -> int:
-        """Return logical CPU count with a conservative fallback."""
+        """Return SLURM-allocated, affinity-constrained, or host logical CPU count."""
+        slurm_cpus = os.environ.get("SLURM_CPUS_PER_TASK", "").strip()
+        if slurm_cpus:
+            match = re.match(r"^\d+", slurm_cpus)
+            if match and int(match.group(0)) > 0:
+                return int(match.group(0))
+
+        host_cpus: Optional[int] = None
         try:
-            total_cpus = psutil.cpu_count(logical=True)
-            if total_cpus and total_cpus > 0:
-                return int(total_cpus)
+            detected = psutil.cpu_count(logical=True)
+            if detected and detected > 0:
+                host_cpus = int(detected)
         except Exception as exc:
             self.logger.warning("Could not determine CPU count via psutil: %s", exc)
+
+        getaffinity = getattr(os, "sched_getaffinity", None)
+        if callable(getaffinity):
+            try:
+                affinity_set: Any = getaffinity(0)
+                affinity_cpus = len(affinity_set)
+                if affinity_cpus > 0 and (host_cpus is None or affinity_cpus < host_cpus):
+                    return int(affinity_cpus)
+            except OSError:
+                pass
+
+        if host_cpus is not None:
+            return host_cpus
         return self.DEFAULT_CPU_COUNT
 
     def _safe_memory_gb(self) -> float:
-        """Return total system memory in GB with a conservative fallback."""
+        """Return SLURM-allocated or total system memory in GB with a conservative fallback."""
+        slurm_mem_node = os.environ.get("SLURM_MEM_PER_NODE", "").strip()
+        if slurm_mem_node:
+            match = re.match(r"^\d+", slurm_mem_node)
+            if match and int(match.group(0)) > 0:
+                return float(match.group(0)) / 1024.0
+
+        slurm_mem_cpu = os.environ.get("SLURM_MEM_PER_CPU", "").strip()
+        if slurm_mem_cpu:
+            match = re.match(r"^\d+", slurm_mem_cpu)
+            if match and int(match.group(0)) > 0:
+                return (float(match.group(0)) * float(self._safe_cpu_count())) / 1024.0
+
         try:
             total_memory = psutil.virtual_memory().total / (1024**3)
             if total_memory > 0:

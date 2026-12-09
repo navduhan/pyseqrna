@@ -312,7 +312,9 @@ class Pathway:
                     if nm:
                         self.xref_symbols[str(r["Gene"]).strip()] = nm
             except Exception as xref_err:
-                self.logger.warning(f"Ensembl FTP xref unavailable for KEGG crosswalk ({xref_err}); using direct KEGG REST IDs.")
+                self.logger.warning(
+                    f"Ensembl FTP xref unavailable for KEGG crosswalk ({xref_err}); using direct KEGG REST IDs."
+                )
 
             ver_tag = bundle.release.version if bundle else "direct"
             asm_tag = bundle.release.assembly_accession if bundle else "direct"
@@ -505,10 +507,7 @@ class Pathway:
             dedup_terms = raw_df.drop_duplicates(subset=["ID"])
             term_lookup = {str(k): str(v).strip() for k, v in zip(dedup_terms["ID"], dedup_terms["Term"])}
 
-            rows = [
-                [str(pid), term_lookup.get(str(pid), str(pid)), genes, len(genes)]
-                for pid, genes in grouped.items()
-            ]
+            rows = [[str(pid), term_lookup.get(str(pid), str(pid)), genes, len(genes)] for pid, genes in grouped.items()]
             return pd.DataFrame(rows, columns=["ID", "Term", "Gene", "Gene_length"]), bg_count
         except Exception as e:
             self.logger.error(f"Failed to fetch organism pathway data: {e}")

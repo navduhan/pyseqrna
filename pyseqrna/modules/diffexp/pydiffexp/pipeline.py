@@ -177,16 +177,12 @@ class DiffExpModel:
             self.raw_dataset = dataset
         else:
             if sample_metadata is None:
-                raise DataValidationError(
-                    "sample_metadata must be provided when dataset is not already a DiffExpDataset"
-                )
+                raise DataValidationError("sample_metadata must be provided when dataset is not already a DiffExpDataset")
             self.raw_dataset = DiffExpDataset(counts=dataset, sample_metadata=sample_metadata)
 
         p_key = str(preset).strip().lower()
         if p_key not in WORKFLOW_PRESETS:
-            raise DataValidationError(
-                f"Unknown preset '{preset}'. Available presets: {available_presets()}"
-            )
+            raise DataValidationError(f"Unknown preset '{preset}'. Available presets: {available_presets()}")
         base_cfg = WORKFLOW_PRESETS[p_key]
 
         self.preset = p_key
@@ -195,18 +191,12 @@ class DiffExpModel:
         self.normalization_method: str = normalization or base_cfg["normalization"]
         self.dispersion_method: str = dispersion or base_cfg["dispersion"]
         self.test_method: str = test or base_cfg["test"]
-        self.lfc_shrink_method: Optional[str] = (
-            base_cfg["lfc_shrink"] if lfc_shrink == "_UNSET_" else lfc_shrink
-        )
+        self.lfc_shrink_method: Optional[str] = base_cfg["lfc_shrink"] if lfc_shrink == "_UNSET_" else lfc_shrink
         self.use_independent_filtering: bool = (
             base_cfg["independent_filtering"] if independent_filtering is None else bool(independent_filtering)
         )
-        self.use_cooks_cutoff: bool = (
-            base_cfg["cooks_cutoff"] if cooks_cutoff is None else bool(cooks_cutoff)
-        )
-        self.use_filter_expr: bool = (
-            base_cfg["filter_expr"] if filter_expr is None else bool(filter_expr)
-        )
+        self.use_cooks_cutoff: bool = base_cfg["cooks_cutoff"] if cooks_cutoff is None else bool(cooks_cutoff)
+        self.use_filter_expr: bool = base_cfg["filter_expr"] if filter_expr is None else bool(filter_expr)
         self.keep_filtered_genes_as_na = bool(keep_filtered_genes_as_na)
         self.alpha = float(alpha)
         self.padj_method = str(padj_method)
@@ -445,9 +435,7 @@ class DiffExpModel:
 
         # Multiple testing & optional abundance independent filtering
         use_if = (
-            self.use_independent_filtering
-            if independent_filtering_override is None
-            else bool(independent_filtering_override)
+            self.use_independent_filtering if independent_filtering_override is None else bool(independent_filtering_override)
         )
         target_alpha = self.alpha if alpha is None else float(alpha)
         p_method = self.padj_method if padj_method is None else str(padj_method)
@@ -520,7 +508,7 @@ class DiffExpModel:
         """
         self._check_fitted()
         contrast_list = list(contrasts) if contrasts is not None else self.default_contrasts()
-        combined = pd.DataFrame({"Gene": self.raw_dataset.gene_names})
+        frames: List[pd.DataFrame] = [pd.DataFrame({"Gene": self.raw_dataset.gene_names})]
 
         for item in contrast_list:
             res = self.results(contrast=item, **kwargs)
@@ -528,25 +516,21 @@ class DiffExpModel:
             metric_cols = [str(c) for c in df.columns if str(c) != "Gene"]
             sub_df = pd.DataFrame(df.loc[:, metric_cols]).copy()
             sub_df.columns = [f"{c}({res.contrast_name})" for c in metric_cols]
-            combined = pd.concat([combined, sub_df], axis=1)
+            frames.append(sub_df)
 
-        return combined
-
-    @overload
-    def vst(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
-        ...
+        return pd.concat(frames, axis=1)
 
     @overload
-    def vst(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def vst(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame: ...
 
     @overload
-    def vst(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def vst(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray: ...
 
     @overload
-    def vst(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
-        ...
+    def vst(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray: ...
+
+    @overload
+    def vst(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray: ...
 
     def vst(self, blind: bool = True, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute variance-stabilized log2 expression values on the raw dataset.
@@ -563,20 +547,16 @@ class DiffExpModel:
         return vst(self.raw_dataset, normalization=norm, dispersion=disp, blind=blind, as_dataframe=as_dataframe)
 
     @overload
-    def rlog(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
-        ...
+    def rlog(self, blind: bool = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame: ...
 
     @overload
-    def rlog(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def rlog(self, blind: bool = ..., *, as_dataframe: Literal[False]) -> np.ndarray: ...
 
     @overload
-    def rlog(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def rlog(self, blind: bool, as_dataframe: Literal[False]) -> np.ndarray: ...
 
     @overload
-    def rlog(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
-        ...
+    def rlog(self, blind: bool = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray: ...
 
     def rlog(self, blind: bool = True, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute Empirical Bayes regularized log2 expression values on the raw dataset.
@@ -593,20 +573,16 @@ class DiffExpModel:
         return rlog(self.raw_dataset, normalization=norm, dispersion=disp, blind=blind, as_dataframe=as_dataframe)
 
     @overload
-    def log_cpm(self, prior_count: float = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame:
-        ...
+    def log_cpm(self, prior_count: float = ..., as_dataframe: Literal[True] = ...) -> pd.DataFrame: ...
 
     @overload
-    def log_cpm(self, prior_count: float = ..., *, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def log_cpm(self, prior_count: float = ..., *, as_dataframe: Literal[False]) -> np.ndarray: ...
 
     @overload
-    def log_cpm(self, prior_count: float, as_dataframe: Literal[False]) -> np.ndarray:
-        ...
+    def log_cpm(self, prior_count: float, as_dataframe: Literal[False]) -> np.ndarray: ...
 
     @overload
-    def log_cpm(self, prior_count: float = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray:
-        ...
+    def log_cpm(self, prior_count: float = ..., as_dataframe: bool = ...) -> pd.DataFrame | np.ndarray: ...
 
     def log_cpm(self, prior_count: float = 2.0, as_dataframe: bool = True) -> pd.DataFrame | np.ndarray:
         """Compute library-scaled moderated log2-CPM values on the raw dataset.

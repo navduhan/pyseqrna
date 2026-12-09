@@ -136,9 +136,7 @@ class QLFTester(BaseHypothesisTester):
             v_idx = np.flatnonzero(v_mask)
             if v_idx.size > 0:
                 s2_raw = fit_full.deviance[v_idx] / float(design.df_residual)
-                s2_sq, _, df_prior = squeeze_var(
-                    s2_raw, design.df_residual, covariate=normalization.ave_log_cpm[v_idx]
-                )
+                s2_sq, _, df_prior = squeeze_var(s2_raw, design.df_residual, covariate=normalization.ave_log_cpm[v_idx])
                 s2_post[v_idx] = s2_sq
             else:
                 df_prior = 0.0

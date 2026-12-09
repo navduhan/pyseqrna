@@ -25,3 +25,4 @@ Module contents
 
 .. automodule:: pyseqrna.pipeline
    :members: Pipeline
+   :no-index:

@@ -20,7 +20,7 @@ Classes:
 
 import os
 import re
-from typing import TYPE_CHECKING, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from matplotlib.colors import ListedColormap
 from matplotlib.lines import Line2D
@@ -49,8 +49,8 @@ class DEGPlotsMixin(_MixinBase):
         FOLD: float = 2,
         pValue: float = 0.05,
         color: Tuple[str, str, str] = ("red", "grey", "green"),
-        dim: Tuple[int, int] = (8, 5),
-        font: int = 14,
+        dim: Tuple[float, float] = (7.6, 5.2),
+        font: int = 11,
         dotsize: int = 10,
         markerType: str = "o",
         alpha: float = 0.5,
@@ -98,13 +98,15 @@ class DEGPlotsMixin(_MixinBase):
 
         if pval_col not in deg_data.columns or lfc_col not in deg_data.columns:
             if self.logger:
-                self.logger.warning(f"Columns {pval_col} or {lfc_col} not found in DataFrame. Skipping Volcano plot for {comp}.")
+                self.logger.warning(
+                    f"Columns {pval_col} or {lfc_col} not found in DataFrame. Skipping Volcano plot for {comp}."
+                )
             return
         if pval_col != fdr_col and self.logger:
             self.logger.warning(f"Column {fdr_col} not found; Volcano plot for {comp} uses raw p-values")
 
-        x_label = r"$ log_{2}(Fold Change)$"
-        y_label = r"$ -log_{10}(FDR)$" if pval_col == fdr_col else r"$ -log_{10}(P-value)$"
+        x_label = r"$\log_2$ fold change"
+        y_label = r"$-\log_{10}$(FDR)" if pval_col == fdr_col else r"$-\log_{10}$(p-value)"
         dk = deg_data.copy()
 
         fig = None
@@ -166,8 +168,15 @@ class DEGPlotsMixin(_MixinBase):
                 for lbl, col in zip(legend_labels, plot_colors)
             ]
             ax.legend(
-                legend_handles, legend_labels, loc="upper center", bbox_to_anchor=(0.5, 1.24),
-                ncol=len(legend_labels), frameon=False, columnspacing=1.4, handletextpad=0.5,
+                legend_handles,
+                legend_labels,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.01),
+                ncol=len(legend_labels),
+                frameon=False,
+                fontsize=9.5,
+                columnspacing=1.3,
+                handletextpad=0.4,
             )
 
             ax.set_xlabel(x_label, fontsize=font, fontweight="bold")
@@ -184,12 +193,12 @@ class DEGPlotsMixin(_MixinBase):
                 chosen = sig_indices[order]
                 id_values = final[identifier].astype(str).to_numpy()
                 labels = [
-                    ax.text(float(valid_lfcs[idx]), float(neg_log10_pvals[idx]), str(id_values[idx]), fontsize=7)
+                    ax.text(float(valid_lfcs[idx]), float(neg_log10_pvals[idx]), str(id_values[idx]), fontsize=7.5)
                     for idx in chosen
                 ]
                 adjust_text(labels, ax=ax, arrowprops=dict(arrowstyle="-", color="#777777", lw=0.45))
 
-            ax.set_title(str(comp), pad=22)
+            ax.set_title(str(comp), fontsize=12.5, fontweight="bold", pad=26)
             self._style_axis(ax)
             self._save_figure(fig, output_file)
             fig = None
@@ -210,12 +219,13 @@ class DEGPlotsMixin(_MixinBase):
         FOLD: float = 2,
         FDR: float = 0.05,
         color: Tuple[str, str, str] = ("red", "grey", "green"),
-        font: int = 14,
-        dim: Tuple[int, int] = (8, 5),
+        font: int = 11,
+        dim: Tuple[float, float] = (7.6, 5.2),
         dotsize: int = 8,
         markerType: str = "o",
         alpha: float = 0.5,
         prefix: str = "",
+        sample_dict: Optional[Dict[Any, Any]] = None,
     ) -> None:
         """
         Generate an MA (log2 mean expression vs. log2 fold-change) plot for one comparison.
@@ -259,8 +269,8 @@ class DEGPlotsMixin(_MixinBase):
                 self.logger.warning(f"Columns {lfc_col} or {pval_col} not found. Skipping MA plot.")
             return
 
-        x_label = r"$ log_{2}(Mean Count)$"
-        y_label = r"$ log_{2}(Fold Change)$"
+        x_label = r"$\log_2$ mean count"
+        y_label = r"$\log_2$ fold change"
 
         fig = None
         try:
@@ -293,8 +303,24 @@ class DEGPlotsMixin(_MixinBase):
                     )
                 mean_series = numeric_counts.mean(axis=1, numeric_only=True)
             else:
-                cdf1 = numeric_counts.filter(regex=re.escape(conditions[0]), axis=1)
-                cdf2 = numeric_counts.filter(regex=re.escape(conditions[1]), axis=1)
+                sample_cond_map: Dict[str, str] = {}
+                if sample_dict:
+                    for sample_key, info in sample_dict.items():
+                        if isinstance(info, dict) and "condition" in info:
+                            sample_cond_map[str(sample_key)] = str(info["condition"])
+                        elif isinstance(info, (list, tuple)) and len(info) > 1:
+                            sample_cond_map[str(sample_key)] = str(info[1])
+                        elif isinstance(info, (list, tuple)) and len(info) == 1:
+                            sample_cond_map[str(sample_key)] = str(info[0])
+
+                cols1 = [c for c in numeric_counts.columns if sample_cond_map.get(str(c)) == conditions[0]]
+                cols2 = [c for c in numeric_counts.columns if sample_cond_map.get(str(c)) == conditions[1]]
+                if cols1 and cols2:
+                    cdf1 = numeric_counts.loc[:, cols1]
+                    cdf2 = numeric_counts.loc[:, cols2]
+                else:
+                    cdf1 = numeric_counts.filter(regex=f"^{re.escape(conditions[0])}(?:$|[^0-9])", axis=1)
+                    cdf2 = numeric_counts.filter(regex=f"^{re.escape(conditions[1])}(?:$|[^0-9])", axis=1)
                 if cdf1.empty or cdf2.empty:
                     if self.logger:
                         self.logger.warning(
@@ -337,8 +363,17 @@ class DEGPlotsMixin(_MixinBase):
 
             fig, ax = plt.subplots(figsize=dim, dpi=300)
             ax.scatter(
-                log2_mean, valid_lfcs, c=color_nums, cmap=cmap, alpha=alpha,
-                s=dotsize, marker=markerType, vmin=0, vmax=2, edgecolors="none", rasterized=True,
+                log2_mean,
+                valid_lfcs,
+                c=color_nums,
+                cmap=cmap,
+                alpha=alpha,
+                s=dotsize,
+                marker=markerType,
+                vmin=0,
+                vmax=2,
+                edgecolors="none",
+                rasterized=True,
             )
             legend_labels = [
                 f"Significant down ({int(np.sum(color_nums == 0))})",
@@ -350,8 +385,15 @@ class DEGPlotsMixin(_MixinBase):
                 for lbl, col in zip(legend_labels, color)
             ]
             ax.legend(
-                legend_handles, legend_labels, loc="upper center", bbox_to_anchor=(0.5, 1.24),
-                ncol=len(legend_labels), frameon=False, columnspacing=1.4, handletextpad=0.5,
+                legend_handles,
+                legend_labels,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.01),
+                ncol=len(legend_labels),
+                frameon=False,
+                fontsize=9.5,
+                columnspacing=1.3,
+                handletextpad=0.4,
             )
 
             ax.axhline(y=0, color="#7d7d7d", linestyle="--")
@@ -359,7 +401,7 @@ class DEGPlotsMixin(_MixinBase):
             ax.set_ylabel(y_label, fontsize=font, fontweight="bold")
             ax.axhline(lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
             ax.axhline(-lfc_cutoff, color="#7A7A7A", linestyle=":", linewidth=1)
-            ax.set_title(f"MA Plot: {comp}", pad=28)
+            ax.set_title(f"MA plot: {comp}", fontsize=12.5, fontweight="bold", pad=26)
             self._style_axis(ax)
 
             self._save_figure(fig, output_file)
@@ -496,20 +538,45 @@ class DEGPlotsMixin(_MixinBase):
             cbar_label = "Z-scored logFC" if (use_row_zscore or effective_zscore is not None) else "logFC"
 
             if row_cluster or col_cluster:
+                dendro_ratio = (0.13 if row_cluster else 0.02, 0.12 if col_cluster else 0.02)
+                if scale:
+                    cbar_pos = (0.012, 0.915, 0.098, 0.022) if (row_cluster and col_cluster) else (0.35, 1.02, 0.28, 0.022)
+                else:
+                    cbar_pos = None
                 grid = sns.clustermap(
-                    heatmap_data, row_cluster=row_cluster, col_cluster=col_cluster, cmap=cmap, annot=annot,
-                    cbar=scale, z_score=effective_zscore, xticklabels=xlabel, yticklabels=ylabel, figsize=plot_figsize,
-                    linewidths=0.5, linecolor="white", center=0, dendrogram_ratio=(0.15, 0.08),
-                    cbar_kws={"label": cbar_label},
+                    heatmap_data,
+                    row_cluster=row_cluster,
+                    col_cluster=col_cluster,
+                    cmap=cmap,
+                    annot=annot,
+                    cbar=scale,
+                    cbar_pos=cbar_pos,
+                    z_score=effective_zscore,
+                    xticklabels=xlabel,
+                    yticklabels=ylabel,
+                    figsize=plot_figsize,
+                    linewidths=0.5,
+                    linecolor="white",
+                    center=0,
+                    dendrogram_ratio=dendro_ratio,
+                    cbar_kws={"label": cbar_label, "orientation": "horizontal"},
                 )
                 try:
-                    grid.ax_heatmap.set_xlabel("Comparisons")
-                    grid.ax_heatmap.set_ylabel(feature_label)
-                    grid.ax_heatmap.tick_params(axis="x", labelrotation=60, labelsize=8)
+                    grid.ax_heatmap.set_xlabel("Comparison", fontsize=11, fontweight="bold")
+                    grid.ax_heatmap.set_ylabel(feature_label, fontsize=11, fontweight="bold")
+                    grid.ax_heatmap.tick_params(axis="x", labelrotation=50, labelsize=8.5)
                     for label in grid.ax_heatmap.get_xticklabels():
                         label.set_horizontalalignment("right")
-                    grid.ax_heatmap.tick_params(axis="y", labelsize=7)
-                    grid.fig.suptitle(f"Top Differentially Expressed {feature_label} (n={len(heatmap_data)})", y=1.02)
+                    grid.ax_heatmap.tick_params(axis="y", labelsize=8)
+                    if grid.ax_cbar is not None:
+                        grid.ax_cbar.tick_params(labelsize=8)
+                        grid.ax_cbar.set_xlabel(cbar_label, fontsize=9, fontweight="bold")
+                    grid.fig.suptitle(
+                        f"Top differentially expressed {feature_label} (n = {len(heatmap_data)})",
+                        fontsize=13.5,
+                        fontweight="bold",
+                        y=1.02,
+                    )
                     grid.savefig(output_file_clustered, dpi=300, bbox_inches="tight")
                     grid.savefig(os.path.splitext(output_file_clustered)[0] + ".pdf", bbox_inches="tight")
                 finally:
@@ -519,8 +586,15 @@ class DEGPlotsMixin(_MixinBase):
             else:
                 fig, ax = plt.subplots(figsize=plot_figsize, dpi=300)
                 sns.heatmap(
-                    heatmap_data, cmap=cmap, annot=annot, cbar=scale, linewidths=0.5, linecolor="white",
-                    center=0, cbar_kws={"label": cbar_label}, ax=ax,
+                    heatmap_data,
+                    cmap=cmap,
+                    annot=annot,
+                    cbar=scale,
+                    linewidths=0.5,
+                    linecolor="white",
+                    center=0,
+                    cbar_kws={"label": cbar_label},
+                    ax=ax,
                 )
                 ax.set_xlabel("Comparisons")
                 ax.set_ylabel(feature_label)

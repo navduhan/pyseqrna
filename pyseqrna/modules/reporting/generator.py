@@ -157,6 +157,7 @@ class ReportGenerator(
         sample_table = self._load_sample_table(self.input_file)
         inventory = self._build_inventory()
         previews = self._build_previews(inventory)
+        quantitative_tables = self._build_quantitative_tables(inventory)
         return ReportContext(
             output_dir=self.output_dir,
             report_dir=self.report_dir,
@@ -170,6 +171,7 @@ class ReportGenerator(
             sample_table=sample_table,
             inventory=inventory,
             previews=previews,
+            quantitative_tables=quantitative_tables,
         )
 
     def _stage_summary(self, context: ReportContext) -> List[Dict[str, Any]]:
@@ -185,12 +187,17 @@ class ReportGenerator(
             raw_meta = details.get(stage, {})
             metadata = raw_meta if isinstance(raw_meta, dict) else {}
             files = [item for item in context.inventory if item["stage"] == stage]
-            artifact_complete = self._stage_has_completion_evidence(stage, files)
+            evidence_pool = (
+                [item for item in context.inventory if item["stage"] in {"alignment", "bam_preparation"}]
+                if stage == "bam_preparation" and not files
+                else files
+            )
+            artifact_complete = self._stage_has_completion_evidence(stage, evidence_pool)
             is_complete = stage in completed or artifact_complete
             health, health_reason = self._stage_health(
                 stage,
                 is_complete,
-                files,
+                evidence_pool,
                 metadata,
                 artifact_complete,
                 stage in completed,
@@ -207,17 +214,14 @@ class ReportGenerator(
                     or metadata.get("engine")
                     or metadata.get("quant_method")
                     or self._tool_from_config(stage, context.config)
-                    or "not recorded",
+                    or "built-in",
                     "completion_time": metadata.get("completion_time", "not recorded"),
-                    "output": metadata.get("output_directory")
-                    or metadata.get("output_file")
-                    or metadata.get("output_files")
-                    or "see output inventory",
-                    "summary_stats": metadata.get("summary_stats", {}),
+                    "output": self._clean_output_label(stage, files, metadata),
+                    "summary_stats": self._clean_summary_stats(metadata.get("summary_stats", {})),
                     "metadata": metadata,
                     "narrative": STAGE_NARRATIVES.get(stage, "PySeqRNA analysis stage."),
                     "method_explanation": self._method_explanation(metadata, stage, context.config),
-                    "action_items": self._action_items(stage, is_complete, files, metadata),
+                    "action_items": self._action_items(stage, is_complete, evidence_pool, metadata),
                     "checkpoint_complete": stage in completed,
                     "artifact_complete": artifact_complete,
                 }
@@ -314,22 +318,132 @@ class ReportGenerator(
         completed = sum(1 for stage in stage_summary if stage["status"] == "complete")
         warned = sum(1 for stage in stage_summary if stage["health"] == "warn")
         skipped = sum(1 for stage in stage_summary if stage["health"] == "skip")
-        total_size_mb = sum(item.get("size_kb", 0) for item in context.inventory) / 1024
-        plot_count = sum(
-            1 for item in context.inventory if item["extension"] in IMAGE_EXTENSIONS or item["extension"] == ".pdf"
-        )
+        total_size_mb = sum(item.get("size_kb", 0) for item in context.inventory) / 1024.0
+        size_display = f"{total_size_mb / 1024.0:.2f} GB" if total_size_mb >= 1024.0 else f"{total_size_mb:.1f} MB"
+        plot_count = sum(1 for item in context.inventory if item["extension"] in IMAGE_EXTENSIONS)
         table_count = sum(1 for item in context.inventory if item["extension"] in TABLE_EXTENSIONS)
         sample_count = context.sample_table.shape[0] if context.sample_table is not None else "not provided"
+        deg_note = "Detected tabular result tables."
+        if "differential_deg" in context.quantitative_tables:
+            deg_rows = context.quantitative_tables["differential_deg"]["rows"]
+            deg_note = f"{deg_rows} pairwise DE contrasts summarized."
         return [
-            ["Samples", str(sample_count), "Sample rows detected from the input sheet."],
-            ["Stages complete", f"{completed}/{total_stages}", "Checkpoint plus output-file completion summary."],
-            ["Warnings", str(warned), "Completed stages with limited or missing detected outputs."],
-            ["Skipped/incomplete", str(skipped), "Stages not marked complete in the checkpoint."],
-            ["Output files", str(len(context.inventory)), "Files detected under the run directory."],
-            ["Output size", f"{total_size_mb:.2f} MB", "Total detected output size."],
-            ["Tables", str(table_count), "Detected tabular outputs."],
-            ["Plots", str(plot_count), "Detected plot/image outputs."],
+            ["Samples", str(sample_count), "Biological samples in study design."],
+            ["Stages complete", f"{completed}/{total_stages}", "Completed pipeline stages."],
+            ["Warnings", str(warned), "Stages requiring output verification."],
+            ["Skipped stages", str(skipped), "Optional stages not executed."],
+            ["Figures", f"{plot_count:,}", "Publication PNG/SVG figures generated."],
+            ["Result tables", f"{table_count:,}", deg_note],
+            ["Run footprint", size_display, "Total size across stage directories."],
         ]
+
+    @staticmethod
+    def _clean_path_display(raw_value: Optional[str]) -> str:
+        """Display a concise filename or folder name instead of verbose host/cluster paths."""
+        if not raw_value:
+            return "not provided"
+        text = str(raw_value).strip()
+        if not text:
+            return "not provided"
+        p = Path(text)
+        return p.name or text
+
+    def _clean_output_label(self, stage: str, files: Sequence[Dict[str, Any]], metadata: Dict[str, Any]) -> str:
+        """Build a concise folder + deliverable count summary for a stage without raw paths."""
+        stage_folders = {
+            "quality": "1.Quality_and_trimming/fastqc_results",
+            "trimming": "1.Quality_and_trimming",
+            "quality_trim": "1.Quality_and_trimming/trim_fastqc_results",
+            "alignment": "2.Alignment",
+            "bam_preparation": "2.Alignment (coordinate-sorted BAM + BAI)",
+            "alignment_stats": "2.Alignment/alignment_stats",
+            "transcript_assembly": "2.Alignment/transcript_assembly",
+            "multimapped_groups": "3.Quantification/multimapped_groups",
+            "quantification": "3.Quantification",
+            "normalization": "4.Normalization",
+            "sample_clustering": "5.Clustering",
+            "coexpression": "5.Coexpression",
+            "differential": "4.Differential_Expression",
+            "visualization": "5.Visualization",
+            "gene_ontology": "6.Functional_Annotation",
+            "pathway_enrichment": "6.Functional_Annotation",
+        }
+        folder = stage_folders.get(stage, "")
+        if files:
+            n_plots = sum(1 for f in files if f.get("extension") in IMAGE_EXTENSIONS)
+            n_tables = sum(1 for f in files if f.get("extension") in TABLE_EXTENSIONS)
+            parts = []
+            if n_tables:
+                parts.append(f"{n_tables} table{'s' if n_tables != 1 else ''}")
+            if n_plots:
+                parts.append(f"{n_plots} figure{'s' if n_plots != 1 else ''}")
+            if not parts:
+                parts.append(f"{len(files)} artifact{'s' if len(files) != 1 else ''}")
+            return f"{folder} ({', '.join(parts)})" if folder else ", ".join(parts)
+        raw_out = metadata.get("output_directory") or metadata.get("output_file")
+        if isinstance(raw_out, str) and raw_out.strip():
+            return folder or self._clean_path_display(raw_out)
+        return folder or "not executed"
+
+    def _format_stat_scalar(self, val: Any) -> Any:
+        """Format a single scalar inside summary_stats with path sanitization and thousand separators."""
+        if isinstance(val, str):
+            if ("/" in val or "\\" in val) and not val.startswith(("http://", "https://")):
+                return self._clean_path_display(val)
+            return val
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, int):
+            return f"{val:,}"
+        if isinstance(val, float):
+            return f"{val:,.2f}" if abs(val) >= 10.0 else round(val, 4)
+        return val
+
+    def _clean_summary_stats(self, stats: Any) -> Dict[str, Any]:
+        """Sanitize checkpoint summary_stats, replacing raw filesystem paths with clean basenames."""
+        if not isinstance(stats, dict):
+            return {}
+        cleaned: Dict[str, Any] = {}
+        for key, val in stats.items():
+            label = str(key).replace("_", " ").strip().title()
+            if isinstance(val, dict):
+                parts = [f"{k}: {self._format_stat_scalar(v)}" for k, v in val.items()]
+                cleaned[label] = " · ".join(parts)
+            elif isinstance(val, (list, tuple)):
+                items = [str(self._format_stat_scalar(v)) for v in val]
+                cleaned[label] = ", ".join(items[:24]) + (f" (+{len(items) - 24} more)" if len(items) > 24 else "")
+            else:
+                cleaned[label] = self._format_stat_scalar(val)
+        return cleaned
+
+    def _stage_deliverable_rollup(
+        self,
+        context: ReportContext,
+        stage_summary: Sequence[Dict[str, Any]],
+    ) -> List[List[str]]:
+        """Summarize generated deliverables per completed stage without raw file-path lists."""
+        rows: List[List[str]] = []
+        for stage in stage_summary:
+            files = [item for item in context.inventory if item["stage"] == stage["stage"]]
+            if not files and stage["status"] != "complete":
+                continue
+            n_figs = sum(1 for f in files if f["extension"] in IMAGE_EXTENSIONS)
+            n_tbls = sum(1 for f in files if f["extension"] in TABLE_EXTENSIONS)
+            n_other = max(0, len(files) - n_figs - n_tbls)
+            size_mb = sum(float(f.get("size_kb", 0.0)) for f in files) / 1024.0
+            size_txt = f"{size_mb / 1024.0:.2f} GB" if size_mb >= 1024.0 else f"{size_mb:.1f} MB"
+            top_folder = str(files[0]["relative_path"]).split("/")[0] if files else stage["output"].split(" ")[0]
+            rows.append(
+                [
+                    stage["label"],
+                    top_folder,
+                    str(n_tbls),
+                    str(n_figs),
+                    str(n_other),
+                    size_txt if files else "in-place",
+                ]
+            )
+        return rows
 
     def _tool_from_config(self, stage: str, config: Dict[str, Any]) -> Optional[str]:
         """Look up the configured tool or method name for a given pipeline stage."""
@@ -344,7 +458,20 @@ class ReportGenerator(
             "coexpression": "coexpression_tool",
             "differential": "diffexp_tool",
         }
-        return config.get(key_map.get(stage, ""))
+        configured = config.get(key_map.get(stage, ""))
+        if configured:
+            return str(configured)
+        defaults = {
+            "bam_preparation": "samtools",
+            "alignment_stats": "alignment_stats",
+            "multimapped_groups": "pymmg",
+            "sample_clustering": "hierarchical",
+            "coexpression": "pycoexpression",
+            "visualization": "matplotlib / seaborn",
+            "gene_ontology": "ORA + Preranked GSEA",
+            "pathway_enrichment": "KEGG / Reactome ORA + GSEA",
+        }
+        return defaults.get(stage)
 
     def _method_explanation(self, metadata: Dict[str, Any], stage: str, config: Dict[str, Any]) -> str:
         """Return a canonical plain-language explanation for the tool/method used by a stage."""
@@ -354,7 +481,7 @@ class ReportGenerator(
             or metadata.get("engine")
             or metadata.get("quant_method")
             or self._tool_from_config(stage, config)
-            or ""
+            or "built-in"
         )
         return METHOD_EXPLANATIONS.get(
             str(tool).lower(),
@@ -366,21 +493,20 @@ class ReportGenerator(
         return {key: value for key, value in self._input_rows(context)}
 
     def _input_rows(self, context: ReportContext) -> List[List[str]]:
-        """Assemble ordered `[label, value]` pairs summarizing run inputs and active configuration parameters."""
+        """Assemble ordered `[label, value]` pairs summarizing run inputs using clean basenames."""
         checkpoint = context.checkpoint
         stage_summary = self._stage_summary(context)
         completed_count = sum(1 for stage in stage_summary if stage["status"] == "complete")
         rows = [
-            ["Output directory", str(context.output_dir)],
-            ["Input sample file", context.input_file or "not provided"],
-            ["Samples path", context.samples_path or "not provided"],
-            ["Reference genome", context.reference_genome or "not provided"],
-            ["Feature annotation", context.feature_file or "not provided"],
+            ["Run folder", self._clean_path_display(str(context.output_dir))],
+            ["Sample sheet", self._clean_path_display(context.input_file)],
+            ["FASTQ source", self._clean_path_display(context.samples_path)],
+            ["Reference genome", self._clean_path_display(context.reference_genome)],
+            ["Genome annotation", self._clean_path_display(context.feature_file)],
             ["Completed stages", f"{completed_count}/{len(stage_summary)}"],
-            ["Dry run", str(checkpoint.get("dry_run_completed", context.config.get("dryrun", "not recorded")))],
+            ["Dry run", str(checkpoint.get("dry_run_completed", context.config.get("dryrun", "False")))],
             ["Threads", str(context.config.get("threads", "not recorded"))],
-            ["Memory", str(context.config.get("memory", "not recorded"))],
-            ["Report directory", str(context.report_dir)],
+            ["Memory (GB)", str(context.config.get("memory", "not recorded"))],
         ]
         for key in [
             "quality_tool",

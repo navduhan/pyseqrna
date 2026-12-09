@@ -52,11 +52,35 @@ from .catalog import EnsemblFTPError, EnsemblReleaseSpec, EnsemblXrefBundle
 from .gff_inspector import _clean_description
 
 EXPERIMENTAL_GO_EVIDENCE: Set[str] = {
-    "EXP", "IDA", "IPI", "IMP", "IGI", "IEP", "HTP", "HDA", "HMP", "HGI", "HEP",
+    "EXP",
+    "IDA",
+    "IPI",
+    "IMP",
+    "IGI",
+    "IEP",
+    "HTP",
+    "HDA",
+    "HMP",
+    "HGI",
+    "HEP",
 }
 
 ALL_KNOWN_GO_EVIDENCE: Set[str] = EXPERIMENTAL_GO_EVIDENCE | {
-    "IBA", "IBD", "IKR", "IRD", "ISS", "ISO", "ISA", "ISM", "IGC", "RCA", "TAS", "NAS", "IC", "ND", "IEA",
+    "IBA",
+    "IBD",
+    "IKR",
+    "IRD",
+    "ISS",
+    "ISO",
+    "ISA",
+    "ISM",
+    "IGC",
+    "RCA",
+    "TAS",
+    "NAS",
+    "IC",
+    "ND",
+    "IEA",
 }
 
 _SYMBOL_DB_PRIORITY: Dict[str, int] = {
@@ -95,9 +119,7 @@ def _looks_like_accession_not_symbol(label: str, gene_id: str) -> bool:
     g_up = gene_id.strip().upper()
     if up == g_up or up == f"{g_up}-TAIR-G":
         return True
-    if up.startswith(
-        ("GO:", "PO:", "SO:", "HP:", "IPR", "UPI0", "URS0", "CHEMBL", "NM_", "NP_", "NR_", "XM_", "XP_")
-    ):
+    if up.startswith(("GO:", "PO:", "SO:", "HP:", "IPR", "UPI0", "URS0", "CHEMBL", "NM_", "NP_", "NR_", "XM_", "XP_")):
         return True
     if up.isdigit():
         return True
@@ -244,9 +266,7 @@ def parse_xref_tsv_file(
                     anatomy_meta.setdefault(term_id, (term_desc, ont_tag))
                 continue
 
-            if ("reactome" in db_low and "reaction" not in db_low) or (
-                xref_id.startswith("R-") and "reaction" not in db_low
-            ):
+            if ("reactome" in db_low and "reaction" not in db_low) or (xref_id.startswith("R-") and "reaction" not in db_low):
                 pid = xref_id
                 pname = xref_label if (xref_label and xref_label != pid) else (desc or pid)
                 if pid:
@@ -255,9 +275,7 @@ def parse_xref_tsv_file(
                     reactome_by_gene[gene_id].add(pid)
                 continue
 
-            if db_low in {"interpro", "pfam", "panther", "smart", "prosite", "prints", "supfam"} or xref_id.startswith(
-                "IPR"
-            ):
+            if db_low in {"interpro", "pfam", "panther", "smart", "prosite", "prints", "supfam"} or xref_id.startswith("IPR"):
                 dom_id = xref_id
                 dom_name = desc or (xref_label if xref_label != dom_id else dom_id)
                 if dom_id:
@@ -269,9 +287,7 @@ def parse_xref_tsv_file(
 
             sym_prio = _SYMBOL_DB_PRIORITY.get(db_name, 0)
             if sym_prio > 0 and xref_label:
-                cand_sym = (
-                    _TRANSCRIPT_SUFFIX_RE.sub("", xref_label) if db_name == "EntrezGene transcript name" else xref_label
-                )
+                cand_sym = _TRANSCRIPT_SUFFIX_RE.sub("", xref_label) if db_name == "EntrezGene transcript name" else xref_label
                 if not _looks_like_accession_not_symbol(cand_sym, gene_id):
                     synonyms_by_gene[gene_id].add(cand_sym)
                     prev = best_symbol.get(gene_id)
@@ -386,19 +402,13 @@ def parse_xref_tsv_file(
     ]
     gene_master_df = pd.DataFrame(master_rows, columns=master_cols)
 
-    go_rows = [
-        [gid, go_id, meta[0], ";".join(sorted(meta[1])), meta[2]] for (gid, go_id), meta in go_map.items()
-    ]
+    go_rows = [[gid, go_id, meta[0], ";".join(sorted(meta[1])), meta[2]] for (gid, go_id), meta in go_map.items()]
     go_records_df = pd.DataFrame(go_rows, columns=["Gene", "GO_ID", "Term", "Evidence", "Info_Type"])
 
-    react_rows = [
-        [pid, reactome_names.get(pid, pid), sorted(gset), len(gset)] for pid, gset in sorted(reactome_genes.items())
-    ]
+    react_rows = [[pid, reactome_names.get(pid, pid), sorted(gset), len(gset)] for pid, gset in sorted(reactome_genes.items())]
     reactome_terms_df = pd.DataFrame(react_rows, columns=["ID", "Term", "Gene", "Gene_length"])
 
-    ipr_rows = [
-        [did, interpro_names.get(did, did), sorted(gset), len(gset)] for did, gset in sorted(interpro_genes.items())
-    ]
+    ipr_rows = [[did, interpro_names.get(did, did), sorted(gset), len(gset)] for did, gset in sorted(interpro_genes.items())]
     interpro_terms_df = pd.DataFrame(ipr_rows, columns=["ID", "Term", "Gene", "Gene_length"])
 
     anat_rows = [

@@ -105,25 +105,17 @@ class MedianRatioNormalizer(BaseNormalizer):
             if self.ref_sample is not None:
                 sample_cols = [str(col) for col in count_df_indexed.columns]
                 if self.ref_sample not in sample_cols:
-                    raise NormalizationError(
-                        f"Reference sample '{self.ref_sample}' not found in count matrix columns"
-                    )
+                    raise NormalizationError(f"Reference sample '{self.ref_sample}' not found in count matrix columns")
                 ref_idx = sample_cols.index(self.ref_sample)
                 if factors[ref_idx] <= 0 or not np.isfinite(factors[ref_idx]):
-                    raise NormalizationError(
-                        f"Reference sample '{self.ref_sample}' yielded non-positive size factor"
-                    )
+                    raise NormalizationError(f"Reference sample '{self.ref_sample}' yielded non-positive size factor")
                 factors = factors / factors[ref_idx]
 
             if np.any(~np.isfinite(factors)) or np.any(factors <= 0):
                 bad_samples = [
-                    str(col)
-                    for col, fac in zip(count_df_indexed.columns, factors)
-                    if not np.isfinite(fac) or fac <= 0
+                    str(col) for col, fac in zip(count_df_indexed.columns, factors) if not np.isfinite(fac) or fac <= 0
                 ]
-                raise NormalizationError(
-                    f"Could not estimate positive finite size factors for samples: {bad_samples}"
-                )
+                raise NormalizationError(f"Could not estimate positive finite size factors for samples: {bad_samples}")
 
             self.size_factors = pd.Series(factors, index=count_df_indexed.columns, name="Size_Factor")
             normalized_arr = counts / factors[np.newaxis, :]

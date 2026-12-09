@@ -102,11 +102,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
             if filter_strategy is not None
             else section.get("filter_strategy", "strict").lower()
         )
-        self.feature_type = (
-            str(feature_type).strip()
-            if feature_type is not None
-            else section.get("feature_type", "exon")
-        )
+        self.feature_type = str(feature_type).strip() if feature_type is not None else section.get("feature_type", "exon")
         self.min_mapping_quality = (
             int(min_mapping_quality)
             if min_mapping_quality is not None
@@ -216,9 +212,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
             "auto": "auto",
         }
         if norm not in aliases:
-            raise QuantificationError(
-                f"Unsupported stranded mode '{value}'. Expected 'no', 'yes', 'reverse', or 'auto'."
-            )
+            raise QuantificationError(f"Unsupported stranded mode '{value}'. Expected 'no', 'yes', 'reverse', or 'auto'.")
         return aliases[norm]
 
     @staticmethod
@@ -510,6 +504,13 @@ class PyFeatCountQuantifier(BaseQuantifier):
 
     def _run_slurm_quantification(self) -> Dict[str, Any]:
         """Dispatch per-sample single-pass workers via SLURM job array and merge results."""
+        wait_cfg = str((self.slurm_config or {}).get("wait_for_completion", "true")).strip().lower()
+        if wait_cfg in {"0", "false", "no", "off"}:
+            raise QuantificationError(
+                "Non-blocking SLURM execution (wait_for_completion=false) is not supported for PyFeatCount "
+                "because Raw_Counts.xlsx requires materialized per-sample count outputs."
+            )
+        self.slurm_config = {**(self.slurm_config or {}), "wait_for_completion": "true"}
         config_file = self._build_worker_config()
         commands = {
             sample_id: (
@@ -521,20 +522,16 @@ class PyFeatCountQuantifier(BaseQuantifier):
         job_ids = self.execute_command(commands, str(self.out_dir), "pyfeatcount")
         if self.slurm and job_ids:
             self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
-            if not all(
-                (self.worker_output_dir / f"{sid}_pyfeatcount_counts.tsv").exists() for sid in self.bam_dict
-            ):
-                count_matrix_file = self.out_dir / "pyfeatcount_count_matrix.txt"
-                self._write_count_matrix(count_matrix_file, {})
-                return {
-                    "method": f"PyFeatCount_{self.overlap_mode.value}",
-                    "filter_strategy": self.filter_strategy,
-                    "samples": {},
-                    "count_matrix_file": str(count_matrix_file),
-                    "summary_statistics": {},
-                    "parameters": self._parameter_snapshot(execution="slurm_array_pending"),
-                    "job_id": self.job_id,
-                }
+            raise QuantificationError(
+                f"PyFeatCount SLURM array returned pending job IDs ({self.job_id}) before worker outputs materialized."
+            )
+        missing_samples = [
+            str(sid) for sid in self.bam_dict if not (self.worker_output_dir / f"{sid}_pyfeatcount_counts.tsv").exists()
+        ]
+        if missing_samples:
+            raise QuantificationError(
+                f"PyFeatCount SLURM workers finished without output files for sample(s): {', '.join(missing_samples)}"
+            )
 
         all_counts: Dict[str, Dict[str, int]] = {}
         results: Dict[str, Dict[str, Any]] = {}
@@ -665,8 +662,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
                     initargs=init_args,
                 ) as executor:
                     future_to_sample = {
-                        executor.submit(quantify_sample_bam_worker, sid, bpath): sid
-                        for sid, bpath in sample_bam_pairs
+                        executor.submit(quantify_sample_bam_worker, sid, bpath): sid for sid, bpath in sample_bam_pairs
                     }
                     for future in as_completed(future_to_sample):
                         sid = future_to_sample[future]
@@ -682,8 +678,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
                 self.logger.warning("ProcessPoolExecutor unavailable (%s); falling back to ThreadPoolExecutor", exc)
                 with ThreadPoolExecutor(max_workers=max_workers) as executor:
                     future_to_sample = {
-                        executor.submit(self._process_sample_with_summary, sid, bpath): sid
-                        for sid, bpath in sample_bam_pairs
+                        executor.submit(self._process_sample_with_summary, sid, bpath): sid for sid, bpath in sample_bam_pairs
                     }
                     for future in as_completed(future_to_sample):
                         sid = future_to_sample[future]
@@ -728,9 +723,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
             "samples": results,
             "count_matrix_file": str(count_matrix_file),
             "summary_statistics": summary_stats,
-            "parameters": self._parameter_snapshot(
-                execution="local_parallel" if use_multiprocess else "local_sequential"
-            ),
+            "parameters": self._parameter_snapshot(execution="local_parallel" if use_multiprocess else "local_sequential"),
         }
 
     def _write_count_matrix(self, output_file: Path, all_counts: Dict[str, Dict[str, int]]) -> None:

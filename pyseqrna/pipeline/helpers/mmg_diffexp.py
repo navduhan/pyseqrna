@@ -268,9 +268,7 @@ class MMGDiffExpMixin:
 
             self.logger.info("Starting MMG differential expression analysis with %s", self.diffexp_tool)
             raw_mmg_counts = (
-                pd.read_csv(raw_mmg_file, sep="\t")
-                if raw_mmg_file.suffix.lower() == ".tsv"
-                else pd.read_excel(raw_mmg_file)
+                pd.read_csv(raw_mmg_file, sep="\t") if raw_mmg_file.suffix.lower() == ".tsv" else pd.read_excel(raw_mmg_file)
             )
             if raw_mmg_counts.empty or "MMG" not in raw_mmg_counts.columns or "Gene" not in raw_mmg_counts.columns:
                 self.logger.warning(

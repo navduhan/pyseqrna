@@ -8,7 +8,7 @@
 
 PySeqRNA is a production-oriented RNA-seq analysis pipeline for moving from raw reads to interpretable biological results. Version 1.0.0 restructures the project around modular pipeline stages, INI-driven configuration, checkpoint-aware resume, local and SLURM execution, multimapped gene-group analysis, built-in differential expression, visualization, functional annotation, and report generation.
 
-![PySeqRNA workflow](docs/_static/pyseqrna_workflow.png)
+![PySeqRNA Graphical Abstract](docs/_static/pyseqrna_graphical_abstract.png)
 
 ## Highlights
 
@@ -43,16 +43,21 @@ Common external tools include FastQC, Trim Galore, Trimmomatic, Flexbar, STAR, H
 
 ## Quick Start
 
-The recommended production entry point is an INI run configuration:
+The repository ships with a self-contained 6-sample paired-end Quick Start dataset under `examples/quickstart/` (3 `Control` vs. 3 `Treated` replicates across 15 two-exon genes, with `GENE01` and `GENE02` simulated 4-fold up-regulated and `GENE03` simulated 4-fold down-regulated) wired directly into `input_file.ini` (`slurm = False`):
 
 ```bash
+# Inspect planned stages and commands without running external aligners
+# (writes preview artifacts to pyseqrna_quickstart_results_dryrun/ so the target directory stays clean)
+pyseqrna -c input_file.ini --dryrun
+
+# Execute the full Quick Start workflow locally
 pyseqrna -c input_file.ini
 ```
 
 CLI arguments can override values from the INI file:
 
 ```bash
-pyseqrna -c input_file.ini --resume quantification --resume-policy skip --threads 32
+pyseqrna -c input_file.ini --resume quantification --resume-policy skip --threads 8
 ```
 
 You can also run the full pipeline using positional inputs:

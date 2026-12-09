@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Composite Fold-Change Threshold Hypothesis Tester (`treat`) for pydiffexp.
+r"""
+Composite Fold-Change Threshold Hypothesis Tester (``treat``) for ``pydiffexp``.
 
 Features:
-    - Formally tests the composite biological null hypothesis $H_0: |\\log_2 \\text{FC}_j| \\le \\tau$
-      against $H_1: |\\log_2 \\text{FC}_j| > \\tau$ (`lfc_threshold > 0`), providing calibrated FDR
+    - Formally tests the composite biological null hypothesis
+      :math:`H_0: |\log_2 \text{FC}_j| \le \tau` against
+      :math:`H_1: |\log_2 \text{FC}_j| > \tau` (``lfc_threshold > 0``), providing calibrated FDR
       control for minimum-effect-size discovery instead of ad-hoc post-filtering.
-    - Automatically uses Student-$t$ reference distribution with Empirical Bayes total degrees of
-      freedom $d_0 + \\text{df}_{\\text{resid}}$ when paired with `'ql'` dispersions, or asymptotic
-      Normal reference distribution otherwise.
+    - Automatically uses a Student-:math:`t` reference distribution with Empirical Bayes total
+      degrees of freedom :math:`d_0 + \text{df}_{\text{resid}}` when paired with ``'ql'``
+      dispersions, or an asymptotic Normal reference distribution otherwise.
 
 Configuration:
-    - Instantiated via `create_tester('treat', lfc_threshold=0.585, cooks_cutoff=True)`.
+    - Instantiated via ``create_tester('treat', lfc_threshold=0.585, cooks_cutoff=True)``.
 
 Dependencies:
     - numpy, scipy.
@@ -58,15 +59,21 @@ __author__ = "Naveen Duhan"
 
 
 class TreatTester(BaseHypothesisTester):
-    """Composite thresholded fold-change tester (`treat`, $H_0: |\\log_2 \\text{FC}| \\le \\tau$).
+    r"""Composite thresholded fold-change tester (``treat``, :math:`H_0: |\log_2 \text{FC}| \le \tau`).
 
     Evaluates exact two-point boundary tail probabilities
-    $p_j = S\\!\\left(\\frac{|\\hat{\\delta}_j| - \\tau}{\\text{SE}_j}\\right) + S\\!\\left(\\frac{|\\hat{\\delta}_j| + \\tau}{\\text{SE}_j}\\right)$
-    where $S$ is the survival function of $t_{d_0 + d}$ (under `'ql'`) or $\\mathcal{N}(0, 1)$
-    (McCarthy & Smyth, 2009).
+
+    .. math::
+
+        p_j = S\!\left(\frac{|\hat{\delta}_j| - \tau}{\text{SE}_j}\right)
+            + S\!\left(\frac{|\hat{\delta}_j| + \tau}{\text{SE}_j}\right)
+
+    where :math:`S` is the survival function of :math:`t_{d_0 + d}` (under ``'ql'``) or
+    :math:`\mathcal{N}(0, 1)` (McCarthy & Smyth, 2009).
 
     Args:
-        lfc_threshold: Non-negative log2 fold-change threshold $\\tau$ (default $\\log_2(1.5) \\approx 0.585$).
+        lfc_threshold: Non-negative log2 fold-change threshold :math:`\tau`
+            (default :math:`\log_2(1.5) \approx 0.585`).
         cooks_cutoff: Whether to apply Cook's distance outlier protection (default True).
         prior_count: Optional prior count for fold-change stabilization (default 0.0).
     """
@@ -136,11 +143,7 @@ class TreatTester(BaseHypothesisTester):
         )
 
         lfc, se = extract_contrast_lfc_and_se(fit, contrast)
-        if (
-            dispersion.ql_s2_post is not None
-            and dispersion.ql_df_prior is not None
-            and design.df_residual >= 1
-        ):
+        if dispersion.ql_s2_post is not None and dispersion.ql_df_prior is not None and design.df_residual >= 1:
             use_ql_t = True
             ql_s2_arr = dispersion.ql_s2_post
             ql_df_p = float(dispersion.ql_df_prior)

@@ -97,9 +97,7 @@ class TPMNormalizer(BaseNormalizer):
             rpk_totals = counts_per_kb.sum(axis=0)
             if np.any(rpk_totals <= 0) or np.any(~np.isfinite(rpk_totals)):
                 zero_samples = [
-                    str(col)
-                    for col, tot in zip(matched_counts_df.columns, rpk_totals)
-                    if not np.isfinite(tot) or tot <= 0
+                    str(col) for col, tot in zip(matched_counts_df.columns, rpk_totals) if not np.isfinite(tot) or tot <= 0
                 ]
                 raise NormalizationError(f"Samples with zero length-scaled totals found: {zero_samples}")
 

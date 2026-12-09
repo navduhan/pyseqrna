@@ -106,10 +106,7 @@ def build_chrom_bin_index(
 
     chrom_bins: Dict[str, Dict[int, List[Tuple[int, int, str, str]]]] = {}
     for chrom, by_bin in raw_bins.items():
-        chrom_bins[chrom] = {
-            b_idx: sorted(entries, key=lambda item: (item[0], item[1]))
-            for b_idx, entries in by_bin.items()
-        }
+        chrom_bins[chrom] = {b_idx: sorted(entries, key=lambda item: (item[0], item[1])) for b_idx, entries in by_bin.items()}
 
     chrom_alias: Dict[str, str] = {}
     for chrom in canonical_chroms:
@@ -235,21 +232,28 @@ def parse_annotation_features(
                 cds_records.append((chrom, start, end, strand, attr_dict))
 
     def _resolve_root_genes(attr_dict: Dict[str, str]) -> List[Tuple[str, str]]:
-        """Resolve ``[(gene_id, transcript_id), ...]`` for an exon/CDS attribute dictionary."""
-        explicit_gene = attr_dict.get("gene_id") or attr_dict.get("gene") or ""
-        explicit_tx = attr_dict.get("transcript_id") or ""
-        if explicit_gene:
-            tx = explicit_tx or f"{explicit_gene}.tx1"
-            return [(explicit_gene, tx)]
+        """
+        Resolve ``[(gene_id, transcript_id), ...]`` for an exon/CDS attribute dictionary.
 
+        Prioritizes explicit GFF3 ``Parent`` hierarchy traversal so RefSeq-style GFF3 exons
+        carrying both ``Parent=rna-...`` and a ``gene=SYMBOL`` tag resolve to the root gene
+        ``ID`` rather than creating a disconnected symbol-keyed gene entry.
+        """
+        explicit_tx = attr_dict.get("transcript_id") or ""
         parents = [p.strip() for p in attr_dict.get("Parent", "").split(",") if p.strip()]
-        if not parents and explicit_tx:
-            parents = [explicit_tx]
+
+        if not parents:
+            explicit_gene = attr_dict.get("gene_id") or attr_dict.get("gene") or ""
+            if explicit_gene:
+                tx = explicit_tx or f"{explicit_gene}.tx1"
+                return [(explicit_gene, tx)]
+            if explicit_tx:
+                parents = [explicit_tx]
 
         resolved: List[Tuple[str, str]] = []
         for p_id in parents:
             if p_id in genes:
-                resolved.append((p_id, f"{p_id}.tx1"))
+                resolved.append((p_id, explicit_tx or f"{p_id}.tx1"))
                 continue
             cur = p_id
             visited: Set[str] = set()
@@ -271,8 +275,12 @@ def parse_annotation_features(
                 cur = ancestors[0] if ancestors else ""
 
             if not root_gene:
-                m = re.match(r"^(.+?)(?:\.\d+|-[RT][A-Z0-9]+|_T\d+)$", p_id)
-                resolved_gene = str(m.group(1)) if (m and m.group(1)) else p_id
+                explicit_gene_id = attr_dict.get("gene_id") or ""
+                if explicit_gene_id:
+                    resolved_gene = explicit_gene_id
+                else:
+                    m = re.match(r"^(.+?)(?:\.\d+|-[RT][A-Z0-9]+|_T\d+)$", p_id)
+                    resolved_gene = str(m.group(1)) if (m and m.group(1)) else p_id
             else:
                 resolved_gene = root_gene
             resolved.append((resolved_gene, p_id))

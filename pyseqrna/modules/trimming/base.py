@@ -482,10 +482,10 @@ class ReadTrimmer(ABC):
             tool_name: Name of the tool being executed
 
         Returns:
-            Dict: SLURM job IDs if using SLURM, empty dict otherwise
+            Dict: Empty dict after blocking local or SLURM execution completes.
 
         Raises:
-            TrimmingError: If command execution fails
+            TrimmingError: If command execution fails or non-blocking SLURM is requested.
         """
         try:
             # Check if we have a dry run manager available
@@ -501,6 +501,12 @@ class ReadTrimmer(ABC):
 
             # Normal execution
             if self.slurm:
+                wait_cfg = str((self.slurm_config or {}).get("wait_for_completion", "true")).strip().lower()
+                if wait_cfg not in {"1", "true", "yes"}:
+                    raise TrimmingError(
+                        "Non-blocking SLURM submission (wait_for_completion=false) is not supported for read trimming; "
+                        "trimming jobs must complete so actual output FASTQ paths can be resolved and validated."
+                    )
                 return self.command_executor.execute_slurm(
                     commands=commands,
                     tool_name=tool_name,
@@ -525,6 +531,31 @@ class ReadTrimmer(ABC):
             raise
         except Exception as e:
             raise TrimmingError(f"Command execution failed: {str(e)}")
+
+    def _before_execute_commands(self, sample_names: List[str]) -> None:
+        """Hook invoked immediately before local/SLURM command execution in non-dry-run mode."""
+        _ = sample_names
+
+    def resolve_output_file(
+        self,
+        sample_name: str,
+        expected: Union[str, Tuple[str, str]],
+    ) -> Union[str, Tuple[str, str]]:
+        """
+        Resolve actual output file path(s) produced on disk after local execution.
+
+        Subclasses may override this hook when external tools vary output suffixes
+        (for example ``.fq`` vs ``.fq.gz``).
+
+        Args:
+            sample_name: Sample identifier.
+            expected: Predicted output path(s) from :meth:`prepare_output_file`.
+
+        Returns:
+            Resolved output path(s).
+        """
+        _ = sample_name
+        return expected
 
     def run(self) -> Dict[str, Union[str, Tuple[str, str]]]:
         """
@@ -626,19 +657,33 @@ class ReadTrimmer(ABC):
         # Use quality and trimming directory for logs
         quality_trim_dir = self.out_dir / "1.Quality_and_trimming"
         if not self.dryrun:
+            self._before_execute_commands(list(results.keys()))
             self.logger.debug(f"Executing commands for {len(commands)} samples")
             job_ids = self.execute_command(commands, str(quality_trim_dir), self.name)
         else:
             self.logger.debug(f"DRY RUN: Would execute commands for {len(commands)} samples")
             job_ids = self.execute_command(commands, str(quality_trim_dir), self.name)
 
-        # If not using SLURM, validate output files after local execution.
-        if not self.slurm:
-            self.logger.debug("Validating output files")
-            for sample_name, output_files in results.items():
-                self.logger.debug(f"Checking output files for {sample_name}")
-                if not self.validate_output_files(output_files):
-                    self.logger.warning(f"Output files missing for {sample_name}")
+        # Resolve and validate materialized output files on disk after completed local or SLURM execution.
+        if not self.dryrun:
+            if self.slurm and job_ids:
+                raise TrimmingError(
+                    f"{self.name} SLURM execution returned unresolved pending job IDs ({job_ids}); "
+                    "read trimming requires blocking completion before publishing output FASTQ paths."
+                )
+            self.logger.debug("Resolving and validating output files")
+            missing_samples: List[str] = []
+            for sample_name, output_files in list(results.items()):
+                resolved_files = self.resolve_output_file(sample_name, output_files)
+                results[sample_name] = resolved_files
+                self.logger.debug(f"Checking output files for {sample_name}: {resolved_files}")
+                if not self.validate_output_files(resolved_files):
+                    self.logger.error(f"Output files missing or empty for {sample_name}: {resolved_files}")
+                    missing_samples.append(sample_name)
+            if missing_samples:
+                raise TrimmingError(
+                    f"{self.name} trimming failed to produce valid output files for sample(s): {', '.join(missing_samples)}"
+                )
 
         # Store job IDs when commands were submitted through SLURM. These IDs
         # are needed so later stages can submit dependent jobs.

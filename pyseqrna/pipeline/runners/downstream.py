@@ -55,9 +55,7 @@ class DownstreamRunner:
     def _resolve_normalized_counts_file(self) -> Path:
         """Resolve the normalized counts Excel file from standard output or checkpoint state."""
         default_file = (
-            Path(self.ctx.output_dir)
-            / "4.Normalization"
-            / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx"
+            Path(self.ctx.output_dir) / "4.Normalization" / f"{self.ctx.normalization_method.upper()}_normalized_counts.xlsx"
         )
         if default_file.exists():
             return default_file
@@ -196,12 +194,18 @@ class DownstreamRunner:
         if self.ctx.skip_report:
             self.ctx.logger.info("Skipping comprehensive report generation as requested")
             return True
+        if self.ctx.dryrun and (Path(self.ctx.output_dir) / "7.Report").exists():
+            self.ctx.logger.info("Dry-run mode: preserving existing reports in 7.Report without overwrite")
+            return True
 
         try:
             report_formats = ReportGenerator.parse_formats(self.ctx.report_formats)
             self.ctx.logger.info(f"Generating comprehensive report formats: {', '.join(report_formats)}")
+            preview_base = Path(getattr(self.ctx, "preview_output_dir", self.ctx.output_dir))
+            target_report_dir = (preview_base / "7.Report") if self.ctx.dryrun else None
             generator = ReportGenerator(
                 output_dir=self.ctx.output_dir,
+                report_dir=target_report_dir,
                 title=self.ctx.report_title,
                 input_file=self.ctx.input_file,
                 samples_path=self.ctx.samples_path,

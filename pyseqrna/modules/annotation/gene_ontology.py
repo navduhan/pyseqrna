@@ -571,14 +571,8 @@ class GeneOntology:
 
         grouped_genes = df.groupby("GO_ID")["NormGene"].apply(lambda s: sorted(set(s)))
         dedup_meta = df.drop_duplicates(subset=["GO_ID"])
-        ont_lookup: Dict[str, str] = {
-            str(k): str(v).strip()
-            for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_ontology"])
-        }
-        term_lookup: Dict[str, str] = {
-            str(k): str(v).strip()
-            for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_term"])
-        }
+        ont_lookup: Dict[str, str] = {str(k): str(v).strip() for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_ontology"])}
+        term_lookup: Dict[str, str] = {str(k): str(v).strip() for k, v in zip(dedup_meta["GO_ID"], dedup_meta["GO_term"])}
 
         final_rows = []
         for raw_go_id, genes in grouped_genes.items():
@@ -639,15 +633,10 @@ class GeneOntology:
                     "Gene": pd.Series(df[gene_col]).map(normalize_gene_id),
                     "GO_ID": pd.Series(df[go_col]).astype(str).str.strip(),
                     "Term": pd.Series(df[term_col]).astype(str).str.strip(),
-                    "Ontology": pd.Series(df[ont_col])
-                    .astype(str)
-                    .str.strip()
-                    .map(lambda x: ns_map.get(x.lower(), x.upper())),
+                    "Ontology": pd.Series(df[ont_col]).astype(str).str.strip().map(lambda x: ns_map.get(x.lower(), x.upper())),
                 }
             )
-            valid_mask = (pd.Series(clean_df["Gene"]) != "") & pd.Series(clean_df["GO_ID"]).astype(str).str.startswith(
-                "GO:"
-            )
+            valid_mask = (pd.Series(clean_df["Gene"]) != "") & pd.Series(clean_df["GO_ID"]).astype(str).str.startswith("GO:")
             clean_df = pd.DataFrame(clean_df.loc[valid_mask]).copy()
             bg_count = int(pd.Series(clean_df["Gene"]).nunique())
 

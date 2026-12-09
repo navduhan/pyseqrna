@@ -47,12 +47,14 @@ from typing import Any, Dict, List, Optional, Sequence, Union, cast
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 
 from .base import BaseCoexpression, CoexpressionError
+from ...utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
 
 
 class PyCoexpression(BaseCoexpression):
@@ -344,58 +346,69 @@ class PyCoexpression(BaseCoexpression):
         output_path: Path,
     ) -> None:
         """Plot and save a headless-safe co-expression cluster profile figure using LineCollection."""
-        fig = Figure(figsize=(8, 5), dpi=300)
-        FigureCanvasAgg(fig)
-        try:
-            ax = fig.add_subplot(111)
+        with plt.rc_context(
+            {
+                **SCIENTIFIC_PUBLICATION_RC,
+                "font.size": 10,
+                "axes.labelsize": 11,
+                "axes.labelweight": "bold",
+                "axes.titlesize": 13,
+                "axes.titleweight": "bold",
+                "xtick.labelsize": 9.5,
+                "ytick.labelsize": 9.5,
+            }
+        ):
+            fig = Figure(figsize=(8.4, 4.8), dpi=300)
+            FigureCanvasAgg(fig)
+            try:
+                ax = fig.add_subplot(111)
 
-            n_cols = len(sample_labels)
-            x_coords = np.arange(n_cols, dtype=float)
+                n_cols = len(sample_labels)
+                x_coords = np.arange(n_cols, dtype=float)
 
-            if cluster_matrix.shape[0] > 0:
-                segments = np.empty((cluster_matrix.shape[0], n_cols, 2), dtype=float)
-                segments[:, :, 0] = x_coords[np.newaxis, :]
-                segments[:, :, 1] = cluster_matrix
-                line_collection = LineCollection(list(segments), colors="#1f77b4", linewidths=1.0, alpha=0.15)
-                ax.add_collection(line_collection)
+                if cluster_matrix.shape[0] > 0:
+                    segments = np.empty((cluster_matrix.shape[0], n_cols, 2), dtype=float)
+                    segments[:, :, 0] = x_coords[np.newaxis, :]
+                    segments[:, :, 1] = cluster_matrix
+                    line_collection = LineCollection(list(segments), colors="#0072B2", linewidths=0.85, alpha=0.14)
+                    ax.add_collection(line_collection)
 
-            ax.plot(
-                x_coords,
-                centroid,
-                color="#d62728",
-                linewidth=3.2,
-                label="Centroid",
-            )
+                ax.plot(
+                    x_coords,
+                    centroid,
+                    color="#D55E00",
+                    linewidth=2.6,
+                    label="Cluster centroid",
+                )
 
-            ax.set_xlim(0.0, float(max(n_cols - 1, 1)))
-            y_min = float(min(cluster_matrix.min(), centroid.min())) if cluster_matrix.size else -1.0
-            y_max = float(max(cluster_matrix.max(), centroid.max())) if cluster_matrix.size else 1.0
-            y_pad = max(0.15 * (y_max - y_min), 0.25)
-            ax.set_ylim(y_min - y_pad, y_max + y_pad)
+                ax.set_xlim(-0.25, float(max(n_cols - 0.75, 0.75)))
+                y_min = float(min(cluster_matrix.min(), centroid.min())) if cluster_matrix.size else -1.0
+                y_max = float(max(cluster_matrix.max(), centroid.max())) if cluster_matrix.size else 1.0
+                y_pad = max(0.14 * (y_max - y_min), 0.25)
+                ax.set_ylim(y_min - y_pad, y_max + y_pad)
 
-            ax.set_xticks(x_coords)
-            if n_cols > 5:
-                ax.set_xticklabels([str(s) for s in sample_labels], rotation=45, ha="right")
-            else:
-                ax.set_xticklabels([str(s) for s in sample_labels])
+                ax.set_xticks(x_coords)
+                if n_cols > 5:
+                    ax.set_xticklabels([str(s) for s in sample_labels], rotation=45, ha="right")
+                else:
+                    ax.set_xticklabels([str(s) for s in sample_labels])
 
-            ax.set_title(
-                f"Cluster {cluster_id} (N = {cluster_matrix.shape[0]} genes)",
-                fontsize=14,
-                fontweight="bold",
-                pad=15,
-            )
-            ax.set_xlabel("Samples / Conditions", fontsize=12, labelpad=10)
-            ax.set_ylabel("Z-score Normalized Expression", fontsize=12, labelpad=10)
+                ax.set_title(
+                    f"Cluster {cluster_id} (n = {cluster_matrix.shape[0]:,} genes)",
+                    pad=20,
+                )
+                ax.set_xlabel("Sample / condition", labelpad=8)
+                ax.set_ylabel("Z-score normalized expression", labelpad=8)
+                ax.legend(frameon=False, loc="lower right", bbox_to_anchor=(1.0, 1.01), fontsize=9)
 
-            ax.grid(True, linestyle="--", alpha=0.5)
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
+                ax.grid(True, linestyle="--", alpha=0.45, color="#D9D9D9")
+                apply_scientific_axis_style(ax)
 
-            fig.tight_layout()
-            fig.savefig(output_path, dpi=300, bbox_inches="tight")
-        finally:
-            fig.clf()
+                fig.tight_layout()
+                fig.savefig(output_path, dpi=300, bbox_inches="tight")
+                fig.savefig(output_path.with_suffix(".pdf"), bbox_inches="tight")
+            finally:
+                fig.clf()
 
     def run(
         self,
@@ -484,9 +497,7 @@ class PyCoexpression(BaseCoexpression):
         if not valid_k_candidates:
             fallback_k = max(2, n_non_flat - 1) if n_non_flat > 2 else 1
             if fallback_k < 2:
-                raise CoexpressionError(
-                    f"Need at least 3 non-flat genes for K >= 2 clustering (found {n_non_flat})."
-                )
+                raise CoexpressionError(f"Need at least 3 non-flat genes for K >= 2 clustering (found {n_non_flat}).")
             valid_k_candidates = [fallback_k]
 
         if len(valid_k_candidates) > 1:

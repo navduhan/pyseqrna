@@ -329,9 +329,7 @@ class UpperQuartileNormalizer(BaseNormalizer):
                 if pos_c.size > 0:
                     q_vals[i] = float(np.quantile(pos_c, self.quantile))
                 else:
-                    raise DataValidationError(
-                        f"Sample '{dataset.sample_names[i]}' has zero positive counts in upper_quartile"
-                    )
+                    raise DataValidationError(f"Sample '{dataset.sample_names[i]}' has zero positive counts in upper_quartile")
 
         raw_nf = q_vals / libs
         return self._build_from_norm_factors(dataset, raw_nf)
@@ -386,9 +384,7 @@ class OffsetMatrixNormalizer(BaseNormalizer):
         """
         raw_mat = self.scale_matrix if self.scale_matrix is not None else dataset.offsets
         if raw_mat is None:
-            raise DataValidationError(
-                "OffsetMatrixNormalizer requires dataset.offsets to be set or scale_matrix provided"
-            )
+            raise DataValidationError("OffsetMatrixNormalizer requires dataset.offsets to be set or scale_matrix provided")
         mat = np.asarray(raw_mat, dtype=np.float64)
         if mat.shape != dataset.shape or not np.all(np.isfinite(mat)) or np.any(mat <= 0):
             raise DataValidationError(f"Offset scale_matrix must be strictly positive with shape {dataset.shape}")

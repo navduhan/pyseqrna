@@ -50,6 +50,8 @@ import pandas as pd
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+from ....utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style  # noqa: E402
+
 from ..core import normalize_gene_id  # noqa: E402
 from .catalog import EnsemblXrefBundle  # noqa: E402
 from .gff_inspector import parse_gff_gene_features  # noqa: E402
@@ -86,26 +88,16 @@ def build_gene_master_annotation(
             mask_no_ent = merged["Entrez_ID"].str.strip() == ""
             merged.loc[mask_no_ent, "Entrez_ID"] = merged.loc[mask_no_ent, "Entrez_From_GFF"].fillna("").astype(str)
 
-        merged = merged.drop(
-            columns=[c for c in ("GFF_Name", "GFF_Description", "Entrez_From_GFF") if c in merged.columns]
-        )
+        merged = merged.drop(columns=[c for c in ("GFF_Name", "GFF_Description", "Entrez_From_GFF") if c in merged.columns])
     elif not gff_df.empty:
-        merged = gff_df.rename(
-            columns={"GFF_Name": "Name", "GFF_Description": "Description", "Entrez_From_GFF": "Entrez_ID"}
-        )
+        merged = gff_df.rename(columns={"GFF_Name": "Name", "GFF_Description": "Description", "Entrez_From_GFF": "Entrez_ID"})
     else:
         merged = xref_df.copy()
 
     if genes is not None:
-        wanted_norm = {
-            normalize_gene_id(g, strip_version=False) for g in genes if normalize_gene_id(g, strip_version=False)
-        }
-        wanted_unver = {
-            normalize_gene_id(g, strip_version=True) for g in genes if normalize_gene_id(g, strip_version=True)
-        }
-        keep_mask = merged["Gene"].map(
-            lambda g: g in wanted_norm or normalize_gene_id(g, strip_version=True) in wanted_unver
-        )
+        wanted_norm = {normalize_gene_id(g, strip_version=False) for g in genes if normalize_gene_id(g, strip_version=False)}
+        wanted_unver = {normalize_gene_id(g, strip_version=True) for g in genes if normalize_gene_id(g, strip_version=True)}
+        keep_mask = merged["Gene"].map(lambda g: g in wanted_norm or normalize_gene_id(g, strip_version=True) in wanted_unver)
         merged = merged[keep_mask].copy()
 
     front = [
@@ -223,9 +215,7 @@ def summarize_deg_biotypes(
         pass
 
     try:
-        pivot = summary_df.pivot_table(
-            index="Comparison", columns="Biotype", values="Total_DEGs", aggfunc="sum", fill_value=0
-        )
+        pivot = summary_df.pivot_table(index="Comparison", columns="Biotype", values="Total_DEGs", aggfunc="sum", fill_value=0)
         if not pivot.empty:
             top_biotypes = pivot.sum(axis=0).sort_values(ascending=False).index.tolist()
             if len(top_biotypes) > 7:
@@ -236,29 +226,41 @@ def summarize_deg_biotypes(
             else:
                 pivot = pivot[top_biotypes]
 
+            pivot = pivot.loc[pivot.sum(axis=1).sort_values(ascending=True).index]
             palette = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#999999"]
-            fig_h = max(3.6, 0.7 * len(pivot) + 1.8)
-            fig, ax = plt.subplots(figsize=(9.5, fig_h))
-            pivot.plot(
-                kind="barh",
-                stacked=True,
-                ax=ax,
-                color=palette[: pivot.shape[1]],
-                edgecolor="white",
-                linewidth=0.6,
-            )
-            ax.set_xlabel("Total Differentially Expressed Genes (DEGs)", fontsize=11, fontweight="bold")
-            ax.set_ylabel("Comparison", fontsize=11, fontweight="bold")
-            ax.set_title("DEG Distribution by Gene Biotype", fontsize=13, fontweight="bold", pad=10)
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.legend(title="Biotype", bbox_to_anchor=(1.02, 1), loc="upper left", frameon=False)
-            fig.tight_layout()
-            png_path = out_path / "DEG_Biotype_Distribution.png"
-            pdf_path = out_path / "DEG_Biotype_Distribution.pdf"
-            fig.savefig(png_path, dpi=300, bbox_inches="tight")
-            fig.savefig(pdf_path, bbox_inches="tight")
-            plt.close(fig)
+            fig_h = max(4.2, min(15.5, 0.34 * len(pivot) + 1.8))
+            with plt.rc_context(
+                {
+                    **SCIENTIFIC_PUBLICATION_RC,
+                    "font.size": 10,
+                    "axes.labelsize": 11,
+                    "axes.titlesize": 13,
+                    "xtick.labelsize": 9.5,
+                    "ytick.labelsize": 9.5,
+                }
+            ):
+                fig, ax = plt.subplots(figsize=(10.2, fig_h))
+                pivot.plot(
+                    kind="barh",
+                    stacked=True,
+                    width=0.72,
+                    ax=ax,
+                    color=palette[: pivot.shape[1]],
+                    edgecolor="white",
+                    linewidth=0.5,
+                )
+                ax.grid(axis="x", color="#D9D9D9", linestyle="--", linewidth=0.6, alpha=0.6)
+                ax.set_xlabel("Total differentially expressed genes (DEGs)", fontsize=11, fontweight="bold")
+                ax.set_ylabel("Comparison", fontsize=11, fontweight="bold")
+                ax.set_title("DEG distribution by gene biotype", fontsize=13, fontweight="bold", pad=12)
+                apply_scientific_axis_style(ax)
+                ax.legend(title="Biotype", bbox_to_anchor=(1.02, 1.0), loc="upper left", frameon=False, fontsize=9)
+                fig.tight_layout()
+                png_path = out_path / "DEG_Biotype_Distribution.png"
+                pdf_path = out_path / "DEG_Biotype_Distribution.pdf"
+                fig.savefig(png_path, dpi=300, bbox_inches="tight")
+                fig.savefig(pdf_path, bbox_inches="tight")
+                plt.close(fig)
             written.extend([str(png_path), str(pdf_path)])
     except Exception:
         plt.close("all")

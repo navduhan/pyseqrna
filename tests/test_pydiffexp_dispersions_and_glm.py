@@ -87,8 +87,8 @@ def test_nb_glm_multifactor_parameter_recovery_and_cooks_outlier() -> None:
     true_beta = np.column_stack(
         [
             np.full(n_genes, np.log(200.0)),
-            np.full(n_genes, np.log(1.5)),   # batch effect
-            np.full(n_genes, np.log(4.0)),   # 4x KO effect (log2FC = 2.0)
+            np.full(n_genes, np.log(1.5)),  # batch effect
+            np.full(n_genes, np.log(4.0)),  # 4x KO effect (log2FC = 2.0)
         ]
     )
     alpha = np.full(n_genes, 0.05)
@@ -119,9 +119,7 @@ def test_all_dispersion_estimators_recover_simulated_overdispersion() -> None:
     """Verify map (parametric/local/mean), common, trended, tagwise, ql, and fixed_bcv."""
     rng = np.random.default_rng(77)
     n_samples, n_genes = 10, 150
-    meta = pd.DataFrame(
-        {"sample": [f"S{i}" for i in range(n_samples)], "condition": ["A"] * 5 + ["B"] * 5}
-    )
+    meta = pd.DataFrame({"sample": [f"S{i}" for i in range(n_samples)], "condition": ["A"] * 5 + ["B"] * 5})
     design = build_design_matrix(meta, "~ condition")
     true_alpha = 0.20
     mu = rng.uniform(80.0, 400.0, size=(1, n_genes))

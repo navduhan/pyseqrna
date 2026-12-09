@@ -76,10 +76,7 @@ class PyDiffExpWrapper(BaseDiffExp):
         if (
             isinstance(count_matrix_file, pd.DataFrame)
             and gene_column not in count_matrix_file.columns
-            and (
-                count_matrix_file.index.name is not None
-                or not isinstance(count_matrix_file.index, pd.RangeIndex)
-            )
+            and (count_matrix_file.index.name is not None or not isinstance(count_matrix_file.index, pd.RangeIndex))
         ):
             count_matrix_file = count_matrix_file.reset_index()
             count_matrix_file.columns = [gene_column] + list(count_matrix_file.columns[1:])
@@ -107,12 +104,8 @@ class PyDiffExpWrapper(BaseDiffExp):
         self.diffexp_normalization: str = str(
             kwargs.get("diffexp_normalization", kwargs.get("normalization", "median_ratio"))
         ).lower()
-        self.diffexp_abundance: str = str(
-            kwargs.get("diffexp_abundance", kwargs.get("abundance", "base_mean"))
-        ).lower()
-        self.diffexp_dispersion: str = str(
-            kwargs.get("diffexp_dispersion", kwargs.get("dispersion", "map"))
-        ).lower()
+        self.diffexp_abundance: str = str(kwargs.get("diffexp_abundance", kwargs.get("abundance", "base_mean"))).lower()
+        self.diffexp_dispersion: str = str(kwargs.get("diffexp_dispersion", kwargs.get("dispersion", "map"))).lower()
         self.diffexp_test: str = str(kwargs.get("diffexp_test", kwargs.get("test", "wald"))).lower()
 
         raw_shrink = kwargs.get("diffexp_shrinkage", kwargs.get("lfc_shrink", "none"))
@@ -184,9 +177,7 @@ class PyDiffExpWrapper(BaseDiffExp):
         test_kwargs: Dict[str, Any] = {}
         if eff_test == "treat":
             test_kwargs["lfc_threshold"] = (
-                float(self.diffexp_lfc_threshold)
-                if self.diffexp_lfc_threshold is not None
-                else float(self.log2fc_threshold)
+                float(self.diffexp_lfc_threshold) if self.diffexp_lfc_threshold is not None else float(self.log2fc_threshold)
             )
 
         disp_kwargs: Dict[str, Any] = {}
@@ -343,9 +334,7 @@ class PyDiffExpWrapper(BaseDiffExp):
                 combined_results = pd.concat(blocks, axis=1)
                 processed_results["combined_results"] = combined_results
             else:
-                empty_combined = pd.DataFrame(
-                    {self.gene_column: active_counts[self.gene_column].astype(str).to_numpy()}
-                )
+                empty_combined = pd.DataFrame({self.gene_column: active_counts[self.gene_column].astype(str).to_numpy()})
                 if self.add_gene_names and self.gene_annotator is not None:
                     empty_combined = self.add_gene_annotations(empty_combined)
                 processed_results["combined_results"] = empty_combined

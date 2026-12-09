@@ -194,7 +194,11 @@ def test_pycoexpression_none_params_and_custom_ini_override(temp_outdir):
 
     rows = []
     for i in range(n_genes):
-        base = np.array([1.0, 1.1, 4.0, 4.2, 1.5, 1.4, 8.0, 8.3]) if i < 30 else np.array([8.0, 7.8, 2.0, 2.1, 6.0, 6.2, 1.0, 0.9])
+        base = (
+            np.array([1.0, 1.1, 4.0, 4.2, 1.5, 1.4, 8.0, 8.3])
+            if i < 30
+            else np.array([8.0, 7.8, 2.0, 2.1, 6.0, 6.2, 1.0, 0.9])
+        )
         rows.append(base + rng.normal(0.0, 0.08, size=len(samples)))
 
     expr_df = pd.DataFrame(rows, columns=samples)

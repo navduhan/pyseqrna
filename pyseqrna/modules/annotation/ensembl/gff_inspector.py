@@ -247,10 +247,7 @@ def parse_gff_gene_features(gff_path: str | Path) -> pd.DataFrame:
                         gene_canonical_tx[gid] = tid
                     if gid not in gene_records:
                         biotype = (
-                            attrs.get("biotype")
-                            or attrs.get("gene_biotype")
-                            or attrs.get("transcript_biotype")
-                            or ftype_raw
+                            attrs.get("biotype") or attrs.get("gene_biotype") or attrs.get("transcript_biotype") or ftype_raw
                         )
                         gene_records[gid] = {
                             "Gene": gid,

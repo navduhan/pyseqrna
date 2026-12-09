@@ -87,8 +87,7 @@ def vst(
     dispersion: Optional[DispersionResult] = ...,
     blind: bool = ...,
     as_dataframe: Literal[True] = ...,
-) -> pd.DataFrame:
-    ...
+) -> pd.DataFrame: ...
 
 
 @overload
@@ -99,8 +98,7 @@ def vst(
     blind: bool = ...,
     *,
     as_dataframe: Literal[False],
-) -> np.ndarray:
-    ...
+) -> np.ndarray: ...
 
 
 @overload
@@ -110,8 +108,7 @@ def vst(
     dispersion: Optional[DispersionResult] = ...,
     blind: bool = ...,
     as_dataframe: bool = ...,
-) -> pd.DataFrame | np.ndarray:
-    ...
+) -> pd.DataFrame | np.ndarray: ...
 
 
 def vst(
@@ -206,8 +203,7 @@ def rlog(
     as_dataframe: Literal[True] = ...,
     max_iter: int = ...,
     tol: float = ...,
-) -> pd.DataFrame:
-    ...
+) -> pd.DataFrame: ...
 
 
 @overload
@@ -220,8 +216,7 @@ def rlog(
     as_dataframe: Literal[False],
     max_iter: int = ...,
     tol: float = ...,
-) -> np.ndarray:
-    ...
+) -> np.ndarray: ...
 
 
 @overload
@@ -233,8 +228,7 @@ def rlog(
     as_dataframe: bool = ...,
     max_iter: int = ...,
     tol: float = ...,
-) -> pd.DataFrame | np.ndarray:
-    ...
+) -> pd.DataFrame | np.ndarray: ...
 
 
 def rlog(
@@ -338,8 +332,7 @@ def moderated_log_cpm(
     norm_method: str = ...,
     prior_count: float = ...,
     as_dataframe: Literal[True] = ...,
-) -> pd.DataFrame:
-    ...
+) -> pd.DataFrame: ...
 
 
 @overload
@@ -350,8 +343,7 @@ def moderated_log_cpm(
     prior_count: float = ...,
     *,
     as_dataframe: Literal[False],
-) -> np.ndarray:
-    ...
+) -> np.ndarray: ...
 
 
 @overload
@@ -361,8 +353,7 @@ def moderated_log_cpm(
     norm_method: str = ...,
     prior_count: float = ...,
     as_dataframe: bool = ...,
-) -> pd.DataFrame | np.ndarray:
-    ...
+) -> pd.DataFrame | np.ndarray: ...
 
 
 def moderated_log_cpm(

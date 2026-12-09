@@ -255,9 +255,7 @@ class HTSeqQuantifier(BaseQuantifier):
                 self.job_id = ",".join(str(jid) for jid in job_ids.values() if jid)
 
             if not self.dryrun:
-                if self.slurm and job_ids and not any(
-                    (self.out_dir / f"{sid}_counts.txt").exists() for sid in self.bam_dict
-                ):
+                if self.slurm and job_ids and not any((self.out_dir / f"{sid}_counts.txt").exists() for sid in self.bam_dict):
                     self.logger.info(f"Submitted htseq-count SLURM job(s): {self.job_id}")
                     return pd.DataFrame()
 

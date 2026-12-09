@@ -100,9 +100,7 @@ class Minimap2Aligner(BaseAligner):
         """
         try:
             # Check for Minimap2 index file
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_file = self.index_dir / f"{genome_base}.mmi"
 
             # Check if index file exists (quietly)
@@ -210,9 +208,7 @@ class Minimap2Aligner(BaseAligner):
             if not any(tok == "-a" or (tok.startswith("-a") and not tok.startswith("--")) for tok in extra_flags):
                 extra_flags.insert(0, "-a")
 
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_file = str(self.index_dir / f"{genome_base}.mmi")
 
             commands = {}

@@ -1,0 +1,7 @@
+SampleName	Replication	Identifier	File1	File2
+Control_Rep1	C1	Control	C1_R1.fastq.gz	C1_R2.fastq.gz
+Control_Rep2	C2	Control	C2_R1.fastq.gz	C2_R2.fastq.gz
+Control_Rep3	C3	Control	C3_R1.fastq.gz	C3_R2.fastq.gz
+Treated_Rep1	T1	Treated	T1_R1.fastq.gz	T1_R2.fastq.gz
+Treated_Rep2	T2	Treated	T2_R1.fastq.gz	T2_R2.fastq.gz
+Treated_Rep3	T3	Treated	T3_R1.fastq.gz	T3_R2.fastq.gz

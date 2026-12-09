@@ -194,9 +194,7 @@ class QuasiLikelihoodDispersionEstimator(BaseDispersionEstimator):
             `ql_s2_post`, `ql_df_prior`, and `ql_df_residual`.
         """
         if design.df_residual < 1:
-            raise DesignMatrixError(
-                "Quasi-likelihood dispersion estimation requires biological replicates (df_residual >= 1)"
-            )
+            raise DesignMatrixError("Quasi-likelihood dispersion estimation requires biological replicates (df_residual >= 1)")
 
         nb_trend_res = ProfileAPLDispersionEstimator(
             mode="trended",

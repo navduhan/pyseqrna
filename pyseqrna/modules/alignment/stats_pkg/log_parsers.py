@@ -258,9 +258,7 @@ def parse_generic_alignment_log(
         mate_uniq = sum(
             int(m) for m in re.findall(r"^\s*(\d+)\s+\([\d.]+%\)\s+aligned exactly 1 time", text, flags=re.MULTILINE)
         )
-        mate_multi = sum(
-            int(m) for m in re.findall(r"^\s*(\d+)\s+\([\d.]+%\)\s+aligned >1 times", text, flags=re.MULTILINE)
-        )
+        mate_multi = sum(int(m) for m in re.findall(r"^\s*(\d+)\s+\([\d.]+%\)\s+aligned >1 times", text, flags=re.MULTILINE))
 
         aligned_from_rate = int(round(total * rate / 100.0))
         if conc_uniq or conc_multi or disc_uniq:

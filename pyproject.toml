@@ -81,6 +81,7 @@ line-length = 127
 target-version = "py312"
 
 [tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 # Ignore E722 (bare except) for legacy compatibility
 ignore = ["E722"]
 

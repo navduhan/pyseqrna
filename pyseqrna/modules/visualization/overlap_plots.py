@@ -137,9 +137,7 @@ class OverlapPlotsMixin(_MixinBase):
                 logfc_col = f"log2FoldChange({comparison})"
             if logfc_col not in df.columns:
                 logfc_candidates = [
-                    col
-                    for col in df.columns
-                    if str(col).split("(", 1)[0].strip().lower() in {"logfc", "log2foldchange"}
+                    col for col in df.columns if str(col).split("(", 1)[0].strip().lower() in {"logfc", "log2foldchange"}
                 ]
                 if not logfc_candidates:
                     raise VisualizationError(f"logFC column not found in sheet {comparison}")
@@ -176,6 +174,7 @@ class OverlapPlotsMixin(_MixinBase):
         labels_up = self._generate_gene_collection(up_sets)
         labels_down = self._generate_gene_collection(down_sets)
 
+        self._apply_publication_style()
         fig = plt.figure(figsize=figsize, dpi=dpi)
         ax = fig.add_subplot(111, aspect="equal")
         ax.set_axis_off()
@@ -191,14 +190,38 @@ class OverlapPlotsMixin(_MixinBase):
                 (0.644, 0.400, 0.72, 0.45, 40.0),
             ]
             data_points = [
-                (0.85, 0.42), (0.66, 0.72), (0.77, 0.59), (0.32, 0.72), (0.69, 0.30),
-                (0.50, 0.66), (0.65, 0.50), (0.14, 0.42), (0.50, 0.17), (0.30, 0.30),
-                (0.38, 0.25), (0.23, 0.59), (0.63, 0.26), (0.35, 0.50), (0.50, 0.38),
+                (0.85, 0.42),
+                (0.66, 0.72),
+                (0.77, 0.59),
+                (0.32, 0.72),
+                (0.69, 0.30),
+                (0.50, 0.66),
+                (0.65, 0.50),
+                (0.14, 0.42),
+                (0.50, 0.17),
+                (0.30, 0.30),
+                (0.382, 0.258),
+                (0.23, 0.59),
+                (0.612, 0.258),
+                (0.35, 0.50),
+                (0.50, 0.38),
             ]
             label_keys = [
-                "0001", "0010", "0011", "0100", "0101",
-                "0110", "0111", "1000", "1001", "1010",
-                "1011", "1100", "1101", "1110", "1111",
+                "0001",
+                "0010",
+                "0011",
+                "0100",
+                "0101",
+                "0110",
+                "0111",
+                "1000",
+                "1001",
+                "1010",
+                "1011",
+                "1100",
+                "1101",
+                "1110",
+                "1111",
             ]
             legend_points = [
                 (0.13, 0.18, "right", "center"),
@@ -213,8 +236,13 @@ class OverlapPlotsMixin(_MixinBase):
                 (0.500, 0.310, 0.5, 0.5, 0.0),
             ]
             data_points = [
-                (0.50, 0.27), (0.73, 0.65), (0.61, 0.46),
-                (0.27, 0.65), (0.39, 0.46), (0.50, 0.65), (0.50, 0.51),
+                (0.50, 0.27),
+                (0.73, 0.65),
+                (0.61, 0.46),
+                (0.27, 0.65),
+                (0.39, 0.46),
+                (0.50, 0.65),
+                (0.50, 0.51),
             ]
             label_keys = ["001", "010", "011", "100", "101", "110", "111"]
             legend_points = [
@@ -231,17 +259,21 @@ class OverlapPlotsMixin(_MixinBase):
         for ellipse, color in zip(ellipse_points, colors):
             self._insert_ellipse(ax, *ellipse, color)
 
+        pair_dy = 0.025 if n_comparisons == 4 else 0.035
         for (x_coord, y_coord), key in zip(data_points, label_keys):
+            region_fs = (
+                max(fontsize - 2, 9) if (n_comparisons == 4 and key in {"1011", "1101"} and deg_label != "total") else fontsize
+            )
             if deg_label == "total":
                 self._insert_text(
                     ax, x_coord, y_coord, str(len(labels_total.get(key, set()))), fontsize=fontsize, color="#005AB5"
                 )
             else:
                 self._insert_text(
-                    ax, x_coord, y_coord, str(len(labels_up.get(key, set()))), fontsize=fontsize, color="#005AB5"
+                    ax, x_coord, y_coord, str(len(labels_up.get(key, set()))), fontsize=region_fs, color="#005AB5"
                 )
                 self._insert_text(
-                    ax, x_coord, y_coord - 0.035, str(len(labels_down.get(key, set()))), fontsize=fontsize, color="#DC3220"
+                    ax, x_coord, y_coord - pair_dy, str(len(labels_down.get(key, set()))), fontsize=region_fs, color="#DC3220"
                 )
 
         for comparison, (x_coord, y_coord, ha, va) in zip(comparisons, legend_points):
@@ -447,8 +479,8 @@ class OverlapPlotsMixin(_MixinBase):
             ax_bar.set_ylabel("Intersection size")
             ax_bar.set_title(f"Top {id_label} Intersections (top {len(top_items)})", pad=12)
             ax_bar.set_xticks([])
-            self._style_axis(ax_bar)
             ax_bar.spines["bottom"].set_visible(False)
+            self._style_axis(ax_bar)
             for x_coord, count in zip(x_positions, counts):
                 ax_bar.text(x_coord, count, str(int(count)), ha="center", va="bottom", fontsize=7, color="#333333")
 
@@ -482,7 +514,9 @@ class OverlapPlotsMixin(_MixinBase):
                     if is_active:
                         active_rows.append(y_coord)
                 if len(active_rows) > 1:
-                    ax_matrix.plot([x_coord, x_coord], [min(active_rows), max(active_rows)], color=line_color, lw=1.1, zorder=1)
+                    ax_matrix.plot(
+                        [x_coord, x_coord], [min(active_rows), max(active_rows)], color=line_color, lw=1.1, zorder=1
+                    )
 
             ax_matrix.set_yticks(y_positions)
             ax_matrix.set_yticklabels([])
@@ -492,8 +526,8 @@ class OverlapPlotsMixin(_MixinBase):
             ax_matrix.tick_params(axis="x", bottom=False, labelbottom=False)
             ax_matrix.grid(axis="y", color="#ECECEC", linestyle="-", linewidth=0.8)
             ax_matrix.grid(axis="x", visible=False)
-            self._style_axis(ax_matrix)
             ax_matrix.spines["left"].set_visible(False)
+            self._style_axis(ax_matrix)
 
             output_file = self._plot_output_file("Venn_Plots", f"{prefix}UpSet_intersections.png")
             self._save_figure(fig, output_file, tight_layout=False)

@@ -25,7 +25,9 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+import math
+import re
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -59,15 +61,15 @@ class ReportInventoryMixin(_ReportMixinBase):
         try:
             suffix = path.suffix.lower()
             if suffix in {".xlsx", ".xls"}:
-                return pd.read_excel(path)
+                return pd.read_excel(path, dtype=str)
             if suffix == ".csv":
-                return pd.read_csv(path, comment="#")
+                return pd.read_csv(path, comment="#", dtype=str)
             if suffix == ".tsv":
                 try:
-                    return pd.read_csv(path, sep="\t", comment="#")
+                    return pd.read_csv(path, sep="\t", comment="#", dtype=str)
                 except Exception:
-                    return pd.read_csv(path, sep=r"\s+", comment="#")
-            return pd.read_csv(path, sep=r"\s+", comment="#")
+                    return pd.read_csv(path, sep=r"\s+", comment="#", dtype=str)
+            return pd.read_csv(path, sep=r"\s+", comment="#", dtype=str)
         except Exception as exc:
             self._log("warning", f"Could not read sample table for report: {exc}")
             return None
@@ -103,8 +105,18 @@ class ReportInventoryMixin(_ReportMixinBase):
         return files
 
     def _build_previews(self, inventory: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        """Build HTML and Markdown table previews for up to 80 prioritized tabular outputs."""
+        """Build HTML and Markdown table previews for up to 8 key top-level summary tables."""
         previews: Dict[str, Dict[str, Any]] = {}
+        priority_tokens = (
+            "trimming_statistics",
+            "alignment_statistics",
+            "filtered_degs_summary",
+            "filtered_mmgs_summary",
+            "deg_biotype_summary",
+            "raw_counts",
+            "normalized_counts",
+            "gene_master_annotation",
+        )
         preview_candidates = sorted(
             [
                 item
@@ -112,20 +124,382 @@ class ReportInventoryMixin(_ReportMixinBase):
                 if Path(item["path"]).suffix.lower() in TABLE_EXTENSIONS
                 and "logs/" not in item["relative_path"].replace("\\", "/").lower()
                 and not item["name"].lower().endswith((".err", ".out", ".log"))
+                and any(tok in item["name"].lower() for tok in priority_tokens)
             ],
-            key=lambda item: (
-                0 if any(token.lower() in item["name"].lower() for token, _ in FILE_PATTERNS[:18]) else 1,
-                item["stage"],
-                item["relative_path"],
-            ),
+            key=lambda item: (item["stage"], item["relative_path"]),
         )
         for item in preview_candidates:
-            if len(previews) >= 80:
+            if len(previews) >= 8:
                 break
             preview = self._preview_table(Path(item["path"]))
             if preview:
-                previews[item["relative_path"]] = preview
+                previews[item["name"]] = preview
         return previews
+
+    def _read_table_flexible(self, path: Path, nrows: Optional[int] = None) -> Optional[pd.DataFrame]:
+        """Read a CSV, TSV, or Excel summary table into a DataFrame safely."""
+        id_dtypes: Dict[Any, Any] = {
+            "Sample_ID": str,
+            "Sample": str,
+            "Comparisons": str,
+            "Comparison": str,
+            "Group": str,
+        }
+        try:
+            suffix = path.suffix.lower()
+            if suffix in {".xlsx", ".xls"}:
+                return pd.read_excel(path, nrows=nrows, dtype=id_dtypes)
+            if suffix == ".csv":
+                return pd.read_csv(path, nrows=nrows, low_memory=False, dtype=id_dtypes)
+            return pd.read_csv(path, sep="\t", nrows=nrows, low_memory=False, dtype=id_dtypes)
+        except Exception:
+            return None
+
+    _PROB_BOUND_RE = re.compile(r"^(<=|<|>=|>)\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$")
+
+    @classmethod
+    def _parse_probability_cell(cls, val: Any) -> Tuple[bool, int, float, int, str]:
+        """
+        Parse and validate a p-value or FDR cell for both ranking and display.
+
+        Returns:
+            Tuple ``(is_missing, invalid_flag, upper_bound_prob, bound_tie, display_text)``:
+                - ``is_missing``: True when cell is empty/NaN.
+                - ``invalid_flag``: 0 for valid probabilities/bounds in ``[0, 1]``, 1 for invalid entries.
+                - ``upper_bound_prob``: Numeric upper bound used for ascending significance ranking.
+                - ``bound_tie``: ``-1`` for strict ``< x``, ``0`` for exact ``x`` or ``<= x``, ``1`` for ``> x``/``>= x``.
+                - ``display_text``: Formatted string preserving valid documented bounds or flagging ``INVALID (...)``.
+        """
+        if val is None or (not isinstance(val, str) and pd.isna(val)):
+            return True, 1, math.inf, 2, ""
+        if isinstance(val, str):
+            txt = val.strip()
+            if not txt:
+                return True, 1, math.inf, 2, ""
+            bound_match = cls._PROB_BOUND_RE.match(txt)
+            if bound_match:
+                op, num_txt = bound_match.group(1), bound_match.group(2)
+                try:
+                    bval = float(num_txt)
+                except ValueError:
+                    return False, 1, math.inf, 2, f"INVALID ({txt})"
+                if not math.isfinite(bval):
+                    return False, 1, math.inf, 2, f"INVALID ({txt})"
+                if op == "<" and 0.0 < bval <= 1.0:
+                    return False, 0, bval, -1, txt
+                if op == "<=" and 0.0 <= bval <= 1.0:
+                    return False, 0, bval, 0, txt
+                if op == ">" and 0.0 <= bval < 1.0:
+                    return False, 0, 1.0, 1, txt
+                if op == ">=" and 0.0 <= bval <= 1.0:
+                    return False, 0, 1.0, 1, txt
+                return False, 1, math.inf, 2, f"INVALID ({txt})"
+            try:
+                fval = float(txt)
+            except ValueError:
+                return False, 1, math.inf, 2, f"INVALID ({txt})"
+        else:
+            fval = float(val)
+
+        if not math.isfinite(fval) or fval < 0.0 or fval > 1.0:
+            return False, 1, math.inf, 2, f"INVALID ({fval:g})"
+        if fval == 0.0:
+            return False, 0, 0.0, 0, "0.00e+00"
+        if fval < 1e-3:
+            return False, 0, fval, 0, f"{fval:.2e}"
+        return False, 0, fval, 0, f"{fval:.4f}"
+
+    @classmethod
+    def _format_probability_value(cls, val: Any) -> str:
+        """Format a p-value or FDR cell, flagging invalid values outside [0, 1] and preserving documented bounds."""
+        return cls._parse_probability_cell(val)[4]
+
+    def _format_display_dataframe(self, df: pd.DataFrame, float_digits: int = 2) -> pd.DataFrame:
+        """Format numeric columns cleanly for human-readable report presentation."""
+        out = df.copy()
+        for col in out.columns:
+            series = out[col]
+            col_low = str(col).lower()
+            is_pval = any(k in col_low for k in ("fdr", "padj", "pval")) and "log" not in col_low
+            if is_pval:
+                out[col] = [self._format_probability_value(v) for v in series.tolist()]
+            elif pd.api.types.is_integer_dtype(series):
+                out[col] = [f"{int(v):,}" if pd.notna(v) else "" for v in series.tolist()]
+            elif pd.api.types.is_float_dtype(series):
+                formatted: List[str] = []
+                for val in series.tolist():
+                    if pd.isna(val):
+                        formatted.append("")
+                    else:
+                        fval = float(val)
+                        if abs(fval - round(fval)) < 1e-9 and abs(fval) >= 100:
+                            formatted.append(f"{int(round(fval)):,}")
+                        else:
+                            formatted.append(f"{fval:.{float_digits}f}")
+                out[col] = formatted
+        return out
+
+    def _build_quantitative_tables(self, inventory: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """Extract structured scientific summary tables per stage from run outputs on disk."""
+        tables: Dict[str, Dict[str, Any]] = {}
+
+        def _register(
+            key: str,
+            stage: str,
+            title: str,
+            full_df: pd.DataFrame,
+            max_display_rows: Optional[int] = 100,
+        ) -> None:
+            """Store full vs displayed row counts alongside formatted HTML and Markdown previews."""
+            if full_df is None or full_df.empty:
+                return
+            total_rows = int(len(full_df))
+            if max_display_rows is not None and total_rows > max_display_rows:
+                shown_df = full_df.head(max_display_rows).reset_index(drop=True)
+            else:
+                shown_df = full_df.reset_index(drop=True)
+            displayed_rows = int(len(shown_df))
+            disp = self._format_display_dataframe(shown_df)
+            count_note = (
+                f"Showing top {displayed_rows:,} of {total_rows:,} entries"
+                if displayed_rows < total_rows
+                else f"{total_rows:,} {'entry' if total_rows == 1 else 'entries'}"
+            )
+            tables[key] = {
+                "stage": stage,
+                "title": title,
+                "total_rows": total_rows,
+                "displayed_rows": displayed_rows,
+                "rows": total_rows,
+                "count_note": count_note,
+                "html": self._dataframe_to_html(disp),
+                "markdown": self._dataframe_to_markdown(disp),
+                "dataframe": disp,
+            }
+
+        # 1. Trimming statistics (read full summary before display limiting)
+        trim_candidates = [
+            Path(item["path"])
+            for item in inventory
+            if item["name"].lower() in {"trimming_statistics.csv", "trimming_statistics.xlsx", "trimming_statistics.tsv"}
+        ]
+        if trim_candidates:
+            tdf = self._read_table_flexible(sorted(trim_candidates)[0])
+            if tdf is not None and not tdf.empty:
+                rename_trim = {
+                    "Sample_ID": "Sample",
+                    "Raw_Reads": "Raw Reads",
+                    "Trimmed_Reads": "Trimmed Reads",
+                    "Read_Retention_Rate": "Read Retention (%)",
+                    "Base_Retention_Rate": "Base Retention (%)",
+                    "Avg_Raw_Length": "Raw Length (bp)",
+                    "Avg_Trimmed_Length": "Trimmed Length (bp)",
+                }
+                keep_t = [c for c in rename_trim if c in tdf.columns]
+                if keep_t:
+                    _register(
+                        "trimming",
+                        "trimming",
+                        "Per-Sample Read Trimming Summary",
+                        pd.DataFrame(tdf.loc[:, keep_t]).rename(columns=rename_trim),
+                        max_display_rows=100,
+                    )
+
+        # 2. Alignment statistics (read full summary before display limiting)
+        align_candidates = [
+            Path(item["path"])
+            for item in inventory
+            if item["name"].lower() in {"alignment_statistics.csv", "alignment_statistics.tsv", "alignment_statistics.xlsx"}
+        ]
+        if align_candidates:
+            adf = self._read_table_flexible(sorted(align_candidates)[0])
+            if adf is not None and not adf.empty:
+                rename_aln = {
+                    "Sample_ID": "Sample",
+                    "Total_Reads": "Input Reads",
+                    "Trimmed_Reads": "Trimmed Reads",
+                    "Aligned_Reads": "Aligned Reads",
+                    "Alignment_Rate": "Aligned (%)",
+                    "Unique_Reads": "Unique Reads",
+                    "Unique_Rate": "Unique (%)",
+                    "Multi_Reads": "Multi-mapped Reads",
+                    "Multi_Rate": "Multi-mapped (%)",
+                }
+                keep_a = [c for c in rename_aln if c in adf.columns]
+                if keep_a:
+                    _register(
+                        "alignment_stats",
+                        "alignment_stats",
+                        "Per-Sample Genome Alignment Summary",
+                        pd.DataFrame(adf.loc[:, keep_a]).rename(columns=rename_aln),
+                        max_display_rows=100,
+                    )
+
+        # 3. Differential expression summary (read and rank ALL contrasts before display limiting)
+        for key, token, title in (
+            ("differential_deg", "filtered_degs_summary", "Pairwise Differential Expression Summary (Unique Genes)"),
+            ("differential_mmg", "filtered_mmgs_summary", "Pairwise Differential Expression Summary (Multimapped Groups)"),
+        ):
+            cands = [Path(i["path"]) for i in inventory if token in i["name"].lower() and i["extension"] in TABLE_EXTENSIONS]
+            if cands:
+                ddf = self._read_table_flexible(sorted(cands)[0])
+                if ddf is not None and not ddf.empty:
+                    if "Total_DEGs" in ddf.columns:
+                        ddf["Total_DEGs"] = (
+                            pd.Series(pd.to_numeric(pd.Series(ddf["Total_DEGs"]), errors="coerce"), index=ddf.index)
+                            .fillna(0)
+                            .astype(int)
+                        )
+                        ddf = ddf.sort_values("Total_DEGs", ascending=False, kind="mergesort").reset_index(drop=True)
+                    rename_de = {
+                        "Comparisons": "Comparison",
+                        "Total_DEGs": "Total Significant",
+                        "Up_DEGs": "Up-regulated",
+                        "Down_DEGs": "Down-regulated",
+                    }
+                    keep_d = [c for c in rename_de if c in ddf.columns]
+                    if keep_d:
+                        _register(
+                            key,
+                            "differential",
+                            title,
+                            pd.DataFrame(ddf.loc[:, keep_d]).rename(columns=rename_de),
+                            max_display_rows=100,
+                        )
+
+        # 4. DEG Biotype summary (read full biotype summary before aggregation)
+        bio_cands = [Path(i["path"]) for i in inventory if i["name"].lower() == "deg_biotype_summary.tsv"]
+        if bio_cands:
+            bdf = self._read_table_flexible(bio_cands[0])
+            if bdf is not None and {"Biotype", "Up_DEGs", "Down_DEGs", "Total_DEGs"}.issubset(bdf.columns):
+                agg = (
+                    bdf.groupby("Biotype", as_index=False)
+                    .agg(
+                        Contrasts=("Comparison", "nunique"),
+                        Up_DEGs=("Up_DEGs", "sum"),
+                        Down_DEGs=("Down_DEGs", "sum"),
+                        Total_DEGs=("Total_DEGs", "sum"),
+                    )
+                    .sort_values("Total_DEGs", ascending=False, kind="mergesort")
+                    .reset_index(drop=True)
+                )
+                agg = agg.rename(
+                    columns={
+                        "Contrasts": "Active Contrasts",
+                        "Up_DEGs": "Cumulative Up",
+                        "Down_DEGs": "Cumulative Down",
+                        "Total_DEGs": "Cumulative Total",
+                    }
+                )
+                _register("differential_biotype", "differential", "DEG Stratification by Gene Biotype", agg)
+
+        # 5. Top Functional Enrichment Hits across Ontologies & Pathways (read and rank FULL tables first)
+        enrichment_categories = [
+            ("enrichment_go", "gene_ontology", "gene_ontology", "Top Enriched Gene Ontology Terms"),
+            ("enrichment_kegg", "pathway_enrichment", "kegg", "Top Enriched KEGG Pathways"),
+            ("enrichment_reactome", "pathway_enrichment", "reactome", "Top Enriched Reactome Pathways"),
+            ("enrichment_interpro", "gene_ontology", "interpro", "Top Enriched InterPro Domains"),
+            ("enrichment_anatomy", "gene_ontology", "anatomy", "Top Enriched Anatomy / Structure Terms"),
+        ]
+        for key, stage, folder_tok, title in enrichment_categories:
+            summary_cands = [
+                Path(i["path"])
+                for i in inventory
+                if folder_tok in i["relative_path"].lower() and i["name"].lower().endswith("_summary.tsv")
+            ]
+            rows_collected: List[pd.DataFrame] = []
+            if summary_cands:
+                sdf = self._read_table_flexible(sorted(summary_cands)[0])
+                if sdf is not None and not sdf.empty:
+                    sdf_clean = pd.DataFrame(sdf).copy()
+                    if "Group" in sdf_clean.columns:
+                        keep_ora = ~pd.Series(sdf_clean["Group"]).astype(str).str.endswith("_GSEA")
+                        sdf_clean = pd.DataFrame(sdf_clean.loc[keep_ora]).rename(columns={"Group": "Contrast"})
+                    rows_collected.append(sdf_clean)
+            if not rows_collected:
+                cat_files = [
+                    Path(i["path"])
+                    for i in inventory
+                    if folder_tok in i["relative_path"].lower()
+                    and i["extension"] in {".tsv", ".csv"}
+                    and "gsea" not in i["relative_path"].lower()
+                    and not i["name"].lower().endswith("_summary.tsv")
+                    and not i["name"].lower().startswith("mmg_")
+                ]
+                for fpath in cat_files:
+                    edf = self._read_table_flexible(fpath)
+                    if edf is None or edf.empty:
+                        continue
+                    contrast = (
+                        fpath.stem.split("_GO")[0]
+                        .split("_KEGG")[0]
+                        .split("_Reactome")[0]
+                        .split("_InterPro")[0]
+                        .split("_Anatomy")[0]
+                    )
+                    edf = edf.copy()
+                    edf.insert(0, "Contrast", contrast)
+                    rows_collected.append(edf)
+            if rows_collected:
+                merged = pd.concat(rows_collected, ignore_index=True)
+                sort_col = "FDR" if "FDR" in merged.columns else ("Pvalues" if "Pvalues" in merged.columns else None)
+                if sort_col:
+                    parsed_probs = [self._parse_probability_cell(v) for v in merged[sort_col].tolist()]
+                    keep_mask = [not item[0] for item in parsed_probs]
+                    merged = pd.DataFrame(merged.loc[keep_mask]).copy()
+                    kept_probs = [item for item in parsed_probs if not item[0]]
+                    merged["_invalid_prob"] = [item[1] for item in kept_probs]
+                    merged["_sort_prob"] = [item[2] for item in kept_probs]
+                    merged["_bound_tie"] = [item[3] for item in kept_probs]
+                    merged = merged.sort_values(
+                        ["_invalid_prob", "_sort_prob", "_bound_tie"],
+                        ascending=[True, True, True],
+                        kind="mergesort",
+                    )
+                term_candidates = [
+                    c
+                    for c in (
+                        "GO ID",
+                        "GO_ID",
+                        "GO Term",
+                        "GO_Term",
+                        "Ontology",
+                        "Pathway_ID",
+                        "Pathway ID",
+                        "Domain_ID",
+                        "Ontology_ID",
+                        "Description",
+                        "Term",
+                    )
+                    if c in merged.columns
+                ]
+                stat_candidates = [
+                    c
+                    for c in (
+                        "Counts",
+                        "GeneRatio",
+                        "FoldEnrichment",
+                        "FDR",
+                        "Pvalues",
+                        "KEGG_URL",
+                        "Reactome_URL",
+                        "InterPro_URL",
+                        "Ontology_URL",
+                    )
+                    if c in merged.columns
+                ]
+                cols = ["Contrast", *term_candidates, *stat_candidates]
+                cols = list(dict.fromkeys(c for c in cols if c in merged.columns))
+                if len(cols) >= 3 and not merged.empty:
+                    _register(
+                        key,
+                        stage,
+                        title,
+                        pd.DataFrame(merged.loc[:, cols]).reset_index(drop=True),
+                        max_display_rows=15,
+                    )
+
+        return tables
 
     @staticmethod
     def _dataframe_to_html(df: pd.DataFrame) -> str:
@@ -141,8 +515,7 @@ class ReportInventoryMixin(_ReportMixinBase):
         if df.empty:
             return df.to_html(index=False, classes="data-table", border=0)
         has_special = any(
-            c in df.columns
-            for c in ("KEGG_URL", "Reactome_URL", "InterPro_URL", "Ontology_URL", "GO ID", "GO_ID")
+            c in df.columns for c in ("KEGG_URL", "Reactome_URL", "InterPro_URL", "Ontology_URL", "GO ID", "GO_ID")
         )
         if not has_special:
             return df.to_html(index=False, classes="data-table", border=0)
@@ -194,18 +567,38 @@ class ReportInventoryMixin(_ReportMixinBase):
         """Render a DataFrame preview as a Markdown table without failing when ``tabulate`` is absent."""
         if df.shape[1] == 0:
             return ""
+        md_df = df.copy()
+        for col in list(md_df.columns):
+            col_name = str(col)
+            if col_name.endswith("_URL"):
+                compact_links: List[str] = []
+                for raw in md_df[col].tolist():
+                    txt = "" if pd.isna(raw) else str(raw).strip()
+                    if txt.startswith("https://www.kegg.jp/") and "?" in txt:
+                        pid = txt.split("?", 1)[1].split("/", 1)[0].split("&", 1)[0]
+                        label = pid if pid else "KEGG Map"
+                        compact_links.append(f"[{label}]({txt})")
+                    elif txt.startswith(("https://", "http://")):
+                        compact_links.append(f"[Open]({txt})")
+                    else:
+                        compact_links.append(txt)
+                md_df[col] = compact_links
         try:
-            md_text = df.to_markdown(index=False)
+            md_text = md_df.to_markdown(index=False, disable_numparse=True)
             return md_text if isinstance(md_text, str) else ""
-        except ImportError:
-            headers = [str(col).replace("\n", " ").replace("|", "\\|") for col in df.columns]
-            header_line = "| " + " | ".join(headers) + " |"
-            sep_line = "| " + " | ".join(["---"] * len(headers)) + " |"
-            body_lines = []
-            for row in df.fillna("").astype(str).to_numpy().tolist():
-                escaped = [str(cell).replace("\n", " ").replace("|", "\\|") for cell in row]
-                body_lines.append("| " + " | ".join(escaped) + " |")
-            return "\n".join([header_line, sep_line, *body_lines])
+        except (ImportError, TypeError):
+            try:
+                md_text = md_df.to_markdown(index=False)
+                return md_text if isinstance(md_text, str) else ""
+            except ImportError:
+                headers = [str(col).replace("\n", " ").replace("|", "\\|") for col in md_df.columns]
+                header_line = "| " + " | ".join(headers) + " |"
+                sep_line = "| " + " | ".join(["---"] * len(headers)) + " |"
+                body_lines = []
+                for row in md_df.fillna("").astype(str).to_numpy().tolist():
+                    escaped = [str(cell).replace("\n", " ").replace("|", "\\|") for cell in row]
+                    body_lines.append("| " + " | ".join(escaped) + " |")
+                return "\n".join([header_line, sep_line, *body_lines])
 
     def _preview_table(self, path: Path) -> Optional[Dict[str, Any]]:
         """Read the top rows of an Excel, CSV, or TSV file and build HTML/Markdown previews."""
@@ -217,11 +610,7 @@ class ReportInventoryMixin(_ReportMixinBase):
                         return None
                     sheet = xls.sheet_names[0]
                     df = pd.read_excel(xls, sheet_name=sheet, nrows=self.max_preview_rows)
-                    total_rows = (
-                        0
-                        if df.shape[1] == 0
-                        else pd.read_excel(xls, sheet_name=sheet, usecols=[0]).shape[0]
-                    )
+                    total_rows = 0 if df.shape[1] == 0 else pd.read_excel(xls, sheet_name=sheet, usecols=[0]).shape[0]
                     sheet_list = list(xls.sheet_names[:20])
                 return {
                     "sheet": str(sheet),
@@ -269,10 +658,16 @@ class ReportInventoryMixin(_ReportMixinBase):
 
         if "visualization" in top:
             return "visualization"
-        if "gene_ontology" in text or "/go_" in text or text.startswith("go_"):
-            return "gene_ontology"
-        if "kegg" in text or "pathway" in text:
+        if "clustering" in top:
+            return "sample_clustering"
+        if "coexpression" in top:
+            return "coexpression"
+        if "kegg" in text or "reactome" in text or "pathway" in text:
             return "pathway_enrichment"
+        if "gene_ontology" in text or "/go_" in text or text.startswith("go_") or "interpro" in text or "anatomy" in text:
+            return "gene_ontology"
+        if "gene_master_annotation" in text or "deg_biotype" in text:
+            return "differential"
         if "multimapped" in text or "pymmg" in text or "raw_mmg" in text or "/mmg" in text:
             return "multimapped_groups"
         if "transcript_assembly" in text or "stringtie" in text:
@@ -289,7 +684,11 @@ class ReportInventoryMixin(_ReportMixinBase):
             return "trimming"
         if "fastqc_results" in text or "_fastqc.html" in text or "_fastqc.zip" in text:
             return "quality"
-        if "alignment_stats" in text or "alignment_statistics" in text or "_aligned.bam" in text or ".bai" in text:
+        if "alignment_stats" in text or "alignment_statistics" in text:
+            return "alignment_stats"
+        if text.endswith(".bai") or "bam_prep" in text or "_sorted.bam" in text:
+            return "bam_preparation"
+        if "_aligned.bam" in text or "hisat2_results" in text or "star_results" in text:
             return "alignment"
 
         mapping = [
@@ -297,9 +696,9 @@ class ReportInventoryMixin(_ReportMixinBase):
             ("transcript_assembly", "transcript_assembly"),
             ("multimapped", "multimapped_groups"),
             ("normalization", "normalization"),
+            ("clustering", "sample_clustering"),
             ("coexpression", "coexpression"),
             ("clust", "coexpression"),
-            ("clustering", "sample_clustering"),
             ("cluster", "sample_clustering"),
             ("differential", "differential"),
             ("visualization", "visualization"),

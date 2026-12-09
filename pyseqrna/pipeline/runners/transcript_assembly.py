@@ -168,4 +168,5 @@ class TranscriptAssemblyRunner:
                 bam_files[sample_name] = bam_path
         return bam_files
 
+
 __author__ = "Naveen Duhan"

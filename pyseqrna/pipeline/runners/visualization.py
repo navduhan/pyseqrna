@@ -69,12 +69,17 @@ class VisualizationRunner:
             viz_dir = Path(self.ctx.output_dir) / "5.Visualization"
             self.ctx._clean_and_create_directory(viz_dir, "visualization")
 
+            est_contrasts = max(1, len(getattr(self.ctx, "comparisons", None) or [1]))
+            _, viz_slurm_config = self.ctx._get_sample_parallel_resources("visualization", est_contrasts)
+
             # Initialize Visualization module
             visualizer = Visualization(
                 outdir=str(viz_dir),
                 logger=self.ctx.logger.logger,
                 dryrun=self.ctx.dryrun,
                 dry_run_manager=self.ctx.dry_run_manager,
+                slurm=self.ctx.slurm,
+                slurm_config=viz_slurm_config,
             )
 
             ckpt = self.ctx.checkpoint_manager
@@ -131,7 +136,7 @@ class VisualizationRunner:
                 de_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
                 de_tsv = de_dir / "All_gene_expression.tsv"
                 de_xlsx = de_dir / "All_gene_expression.xlsx"
-                de_results_file = str(de_tsv) if (not de_xlsx.exists() and de_tsv.exists()) else str(de_xlsx)
+                de_results_file = str(de_tsv) if de_tsv.exists() else str(de_xlsx)
 
             diffexp_dir = Path(self.ctx.output_dir) / "4.Differential_Expression"
             quantification_dir = Path(self.ctx.output_dir) / "3.Quantification"
@@ -139,16 +144,20 @@ class VisualizationRunner:
             filtered_mmg_file: Optional[str] = None
             mmg_counts_file: Optional[str] = None
             if self.ctx.enable_multimapped_groups:
-                candidate_mmg_de = diffexp_dir / "All_MMG_expression.xlsx"
+                candidate_mmg_de_tsv = diffexp_dir / "All_MMG_expression.tsv"
+                candidate_mmg_de_xlsx = diffexp_dir / "All_MMG_expression.xlsx"
                 candidate_filtered_mmg = diffexp_dir / "Filtered_MMGs.xlsx"
                 candidate_mmg_xlsx = quantification_dir / "Raw_MMGcounts.xlsx"
                 candidate_mmg_tsv = quantification_dir / "Raw_MMGcounts.tsv"
-                mmg_de_results_file = str(candidate_mmg_de) if candidate_mmg_de.exists() else None
+                if candidate_mmg_de_tsv.exists():
+                    mmg_de_results_file = str(candidate_mmg_de_tsv)
+                elif candidate_mmg_de_xlsx.exists():
+                    mmg_de_results_file = str(candidate_mmg_de_xlsx)
                 filtered_mmg_file = str(candidate_filtered_mmg) if candidate_filtered_mmg.exists() else None
-                if candidate_mmg_xlsx.exists():
-                    mmg_counts_file = str(candidate_mmg_xlsx)
-                elif candidate_mmg_tsv.exists():
+                if candidate_mmg_tsv.exists():
                     mmg_counts_file = str(candidate_mmg_tsv)
+                elif candidate_mmg_xlsx.exists():
+                    mmg_counts_file = str(candidate_mmg_xlsx)
 
             venn_comparisons: Optional[List[str]] = None
             if self.ctx.venn_comparisons:
@@ -186,6 +195,11 @@ class VisualizationRunner:
                 transcript_assembly_dir=str(Path(self.ctx.output_dir) / "2.Alignment" / "transcript_assembly"),
                 stringtie_summary_plot=self.ctx.stringtie_summary_plot,
             )
+
+            viz_exec = getattr(visualizer, "command_executor", None)
+            viz_cmds = getattr(viz_exec, "executed_commands", None)
+            if isinstance(viz_cmds, list):
+                self.ctx.dry_run_manager.record_executed_commands(viz_cmds)
 
             self.ctx.logger.info(f"Created visualization directory: {viz_dir}")
 

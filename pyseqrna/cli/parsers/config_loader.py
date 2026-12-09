@@ -124,8 +124,7 @@ def validate_action_choice(
                 return choice
     choices = ", ".join(map(str, action.choices))
     raise SystemExit(
-        f"Invalid value for config key '{key}' in section [{section}] of {config_path}: "
-        f"{value!r}. Allowed values: {choices}"
+        f"Invalid value for config key '{key}' in section [{section}] of {config_path}: {value!r}. Allowed values: {choices}"
     )
 
 

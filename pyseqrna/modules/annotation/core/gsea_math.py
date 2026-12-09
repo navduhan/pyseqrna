@@ -92,9 +92,7 @@ def _extract_ranked_score_series(
                 gene_col = first_col
 
         gene_index = (
-            pd.Index(df_scores[gene_col].astype(str))
-            if gene_col is not None
-            else pd.Index(df_scores.index.astype(str))
+            pd.Index(df_scores[gene_col].astype(str)) if gene_col is not None else pd.Index(df_scores.index.astype(str))
         )
 
         lfc_col = next(

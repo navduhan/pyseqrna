@@ -1,4 +1,5 @@
 # Configuration file for the Sphinx documentation builder.
+import importlib.util
 import os
 import sys
 
@@ -9,15 +10,41 @@ copyright = "2025, Naveen Duhan"
 author = "Naveen Duhan"
 release = "1.0.0"
 
+_HAS_RTD_THEME = importlib.util.find_spec("sphinx_rtd_theme") is not None
+
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
-    "sphinx_rtd_theme",
+    "sphinx.ext.mathjax",
 ]
+if _HAS_RTD_THEME:
+    extensions.append("sphinx_rtd_theme")
 
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
-html_theme = "sphinx_rtd_theme"
+# Render Attributes sections as :ivar: fields so @dataclass fields are not double-indexed
+napoleon_use_ivar = True
+
+# Mock optional runtime libraries only when absent in lightweight doc-build environments
+_OPTIONAL_DOC_DEPS = (
+    "adjustText",
+    "anndata",
+    "docx",
+    "openpyxl",
+    "patsy",
+    "psutil",
+    "pyfastx",
+    "pysam",
+    "rpy2",
+    "scipy",
+    "seaborn",
+    "sklearn",
+    "statsmodels",
+    "tabulate",
+)
+autodoc_mock_imports = [pkg for pkg in _OPTIONAL_DOC_DEPS if importlib.util.find_spec(pkg) is None]
+
+html_theme = "sphinx_rtd_theme" if _HAS_RTD_THEME else "alabaster"
 html_static_path = ["_static"]

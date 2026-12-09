@@ -51,9 +51,7 @@ def test_cauchy_and_normal_lfc_shrinkage_preserve_signal_and_shrink_noise() -> N
     """Verify adaptive Cauchy MAP shrinks low-count noise strongly while preserving true large LFCs."""
     rng = np.random.default_rng(314)
     n_samples = 8
-    meta = pd.DataFrame(
-        {"sample": [f"S{i}" for i in range(n_samples)], "condition": ["WT"] * 4 + ["KO"] * 4}
-    )
+    meta = pd.DataFrame({"sample": [f"S{i}" for i in range(n_samples)], "condition": ["WT"] * 4 + ["KO"] * 4})
     design = build_design_matrix(meta, "~ condition", reference_levels={"condition": "WT"})
     contrast = resolve_contrast(design, "KO-WT")
 

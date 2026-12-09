@@ -132,6 +132,8 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "slurm_cpus_per_task",
     "slurm_memory_per_task",
     "slurm_wait_timeout_hours",
+    "slurm_submit_controller",
+    "slurm_wait_controller",
     "config_file",
     "param_dir",
 )
@@ -290,6 +292,28 @@ class SlurmHelpersMixin:
         stage = stage_name.lower()
         if "fastqc" in stage:
             return 2, 8
+        if any(
+            token in stage
+            for token in (
+                "trimming_stats",
+                "trim_stats",
+                "alignment_stats",
+                "pyfeatcount",
+                "htseq",
+                "pymmg",
+                "multimapped_groups",
+                "annotation",
+                "gene_ontology",
+                "pathway_enrichment",
+                "reactome",
+                "interpro",
+                "anatomy",
+                "visualization",
+            )
+        ):
+            return 2, 8
+        if "featurecounts" in stage:
+            return 4, 16
         if "trim" in stage or "trimmomatic" in stage or "flexbar" in stage:
             return 4, 16
         if "bam_preparation" in stage:
@@ -356,7 +380,9 @@ class SlurmHelpersMixin:
         """Recursively convert NumPy and ``Path`` values into JSON-serializable Python primitives."""
         if isinstance(obj, dict):
             return {
-                (str(key) if not isinstance(key, (str, int, float, bool)) and key is not None else key): self._convert_numpy_for_json(value)
+                (
+                    str(key) if not isinstance(key, (str, int, float, bool)) and key is not None else key
+                ): self._convert_numpy_for_json(value)
                 for key, value in obj.items()
             }
         if isinstance(obj, (list, tuple)):
@@ -405,9 +431,11 @@ class SlurmHelpersMixin:
 
     def _write_run_record(self, success: bool, error: Optional[str] = None) -> Path:
         """Write a structured ``pyseqrna_run_record.json`` file for reproducibility and support."""
-        output_dir = Path(self.output_dir)
+        record_dir_str = getattr(self, "preview_output_dir", self.output_dir) if self.dryrun else self.output_dir
+        output_dir = Path(record_dir_str)
         output_dir.mkdir(parents=True, exist_ok=True)
-        run_record_path = output_dir / "pyseqrna_run_record.json"
+        record_name = "pyseqrna_dry_run_record.json" if self.dryrun else "pyseqrna_run_record.json"
+        run_record_path = output_dir / record_name
 
         payload = {
             "schema_version": 1,

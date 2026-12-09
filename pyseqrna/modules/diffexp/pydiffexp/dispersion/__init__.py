@@ -94,9 +94,7 @@ def create_dispersion_estimator(method: str = "map", **kwargs: Any) -> BaseDispe
         return QuasiLikelihoodDispersionEstimator(**kwargs)
     if key in {"fixed_bcv", "bcv"}:
         return FixedBCVDispersionEstimator(**kwargs)
-    raise DataValidationError(
-        f"Unknown dispersion method '{method}'. Available methods: {list(_CANONICAL_DISPERSIONS)}"
-    )
+    raise DataValidationError(f"Unknown dispersion method '{method}'. Available methods: {list(_CANONICAL_DISPERSIONS)}")
 
 
 def estimate_dispersions(

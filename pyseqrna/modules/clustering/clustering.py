@@ -55,6 +55,8 @@ from scipy.spatial.distance import pdist
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
+from ...utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
+
 
 class ClusteringError(Exception):
     """Custom exception for clustering errors."""
@@ -317,23 +319,41 @@ class ClusteringAnalyzer:
         """Create dendrogram/tree plot for hierarchical clustering."""
         output_file = self.out_dir / f"{prefix}_{axis}_dendrogram.png"
         label_count = len(labels)
-        width = min(max(10.0, label_count * 0.25), 40.0)
-        height = 8.0 if axis == "samples" else min(max(8.0, label_count * 0.04), 40.0)
-        fig, ax = plt.subplots(figsize=(width, height), dpi=300)
-        try:
-            dendrogram(
-                linkage_matrix,
-                labels=labels if label_count <= 150 else None,
-                leaf_rotation=90 if axis == "samples" else 0,
-                ax=ax,
-                color_threshold=None,
-            )
-            ax.set_title(f"{axis.capitalize()} clustering dendrogram")
-            ax.set_ylabel("Distance")
-            fig.tight_layout()
-            fig.savefig(output_file, dpi=300, bbox_inches="tight")
-        finally:
-            plt.close(fig)
+        width = min(max(9.5, label_count * 0.42), 24.0) if axis == "samples" else min(max(10.0, label_count * 0.25), 40.0)
+        height = 5.6 if axis == "samples" else min(max(8.0, label_count * 0.04), 40.0)
+        with plt.rc_context(
+            {
+                **SCIENTIFIC_PUBLICATION_RC,
+                "font.size": 10.5,
+                "axes.labelsize": 11.5,
+                "axes.labelweight": "bold",
+                "axes.titlesize": 13,
+                "axes.titleweight": "bold",
+                "xtick.labelsize": 10,
+                "ytick.labelsize": 10,
+            }
+        ):
+            fig, ax = plt.subplots(figsize=(width, height), dpi=300)
+            try:
+                dendrogram(
+                    linkage_matrix,
+                    labels=labels if label_count <= 150 else None,
+                    leaf_rotation=45 if axis == "samples" else 0,
+                    leaf_font_size=10 if axis == "samples" else 8,
+                    ax=ax,
+                    color_threshold=None,
+                )
+                if axis == "samples":
+                    for lbl in ax.get_xticklabels():
+                        lbl.set_horizontalalignment("right")
+                ax.set_title(f"{axis.capitalize()} clustering dendrogram", pad=14)
+                ax.set_ylabel("Distance")
+                apply_scientific_axis_style(ax)
+                fig.tight_layout()
+                fig.savefig(output_file, dpi=300, bbox_inches="tight")
+                fig.savefig(output_file.with_suffix(".pdf"), bbox_inches="tight")
+            finally:
+                plt.close(fig)
         self._log("info", "Saved %s dendrogram to: %s", axis, output_file)
         return str(output_file)
 
@@ -345,32 +365,48 @@ class ClusteringAnalyzer:
         color_map: str,
         prefix: str,
     ) -> str:
-        """Create clustered heatmap."""
+        """Create clustered heatmap with right-aligned colorbar avoiding dendrogram overlap."""
         output_file = self.out_dir / f"{prefix}_cluster_heatmap.png"
-        sns.set_theme(style="white", context="paper")
-        height = min(max(8.0, matrix.shape[0] * 0.02), 40.0)
-        width = min(max(8.0, matrix.shape[1] * 0.6), 30.0)
+        height = min(max(7.6, matrix.shape[0] * 0.012), 12.5)
+        width = min(max(8.8, matrix.shape[1] * 0.56), 24.0)
         effective_row_cluster = bool(row_cluster and matrix.shape[0] >= 2)
         effective_col_cluster = bool(col_cluster and matrix.shape[1] >= 2)
-        grid = sns.clustermap(
-            matrix,
-            row_cluster=effective_row_cluster,
-            col_cluster=effective_col_cluster,
-            cmap=color_map,
-            center=0,
-            figsize=(width, height),
-            xticklabels=True,
-            yticklabels=matrix.shape[0] <= 120,
-            dendrogram_ratio=(0.12, 0.08),
-            cbar_kws={"label": "Scaled expression"},
-        )
-        try:
-            grid.ax_heatmap.set_xlabel("Samples")
-            grid.ax_heatmap.set_ylabel("Genes")
-            grid.fig.suptitle("Expression Clustering", y=1.02)
-            grid.savefig(output_file, dpi=300, bbox_inches="tight")
-        finally:
-            plt.close(grid.fig)
+        with plt.rc_context(
+            {
+                **SCIENTIFIC_PUBLICATION_RC,
+                "font.size": 10,
+                "axes.labelsize": 11,
+                "axes.labelweight": "bold",
+                "axes.titlesize": 13,
+                "axes.titleweight": "bold",
+                "xtick.labelsize": 9.5,
+                "ytick.labelsize": 8.5,
+            }
+        ):
+            grid = sns.clustermap(
+                matrix,
+                row_cluster=effective_row_cluster,
+                col_cluster=effective_col_cluster,
+                cmap=color_map,
+                center=0,
+                figsize=(width, height),
+                xticklabels=True,
+                yticklabels=matrix.shape[0] <= 120,
+                dendrogram_ratio=(0.12, 0.11),
+                cbar_pos=(1.02, 0.26, 0.024, 0.44),
+                cbar_kws={"label": "Scaled expression (Z-score)"},
+            )
+            try:
+                grid.ax_heatmap.set_xlabel("Sample")
+                grid.ax_heatmap.set_ylabel("Genes")
+                grid.ax_heatmap.tick_params(axis="x", labelrotation=45)
+                for label in grid.ax_heatmap.get_xticklabels():
+                    label.set_horizontalalignment("right")
+                grid.fig.suptitle("Expression clustering", fontsize=14, fontweight="bold", y=1.02)
+                grid.savefig(output_file, dpi=300, bbox_inches="tight")
+                grid.savefig(output_file.with_suffix(".pdf"), bbox_inches="tight")
+            finally:
+                plt.close(grid.fig)
         self._log("info", "Saved clustering heatmap to: %s", output_file)
         return str(output_file)
 

@@ -121,14 +121,7 @@ def nb_loglik(counts: np.ndarray, mu: np.ndarray, dispersions: np.ndarray) -> np
     alpha = np.maximum(np.asarray(dispersions, dtype=np.float64), 1e-12)
     r = (1.0 / alpha)[None, :]
 
-    ll = (
-        gammaln(y + r)
-        - gammaln(r)
-        - gammaln(y + 1.0)
-        + r * (np.log(r) - np.log(r + m))
-        + xlogy(y, m)
-        - xlogy(y, r + m)
-    )
+    ll = gammaln(y + r) - gammaln(r) - gammaln(y + 1.0) + r * (np.log(r) - np.log(r + m)) + xlogy(y, m) - xlogy(y, r + m)
     return np.sum(ll, axis=0)
 
 
@@ -314,9 +307,7 @@ def fit_nb_glm(
                 np.exp(np.clip(off_a[:, bad_pos] + x_mat @ cand_beta[bad_pos].T, -35.0, 35.0)),
                 min_mu,
             )
-            cand_obj[bad_pos] = _penalized_obj(
-                y_a[:, bad_pos], cand_mu[:, bad_pos], alpha_a[bad_pos], cand_beta[bad_pos]
-            )
+            cand_obj[bad_pos] = _penalized_obj(y_a[:, bad_pos], cand_mu[:, bad_pos], alpha_a[bad_pos], cand_beta[bad_pos])
             bad = cand_obj > obj_old[act_idx] + 1e-10
             damping *= 0.5
 

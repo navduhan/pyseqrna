@@ -438,7 +438,12 @@ class GeneAnnotator:
             norm_set = {normalize_gene_id(g, strip_version=False) for g in genes if normalize_gene_id(g, strip_version=False)}
             unver_set = {normalize_gene_id(g, strip_version=True) for g in genes if normalize_gene_id(g, strip_version=True)}
             df = df[
-                df["Gene"].map(lambda g: normalize_gene_id(g, strip_version=False) in norm_set or normalize_gene_id(g, strip_version=True) in unver_set)
+                df["Gene"].map(
+                    lambda g: (
+                        normalize_gene_id(g, strip_version=False) in norm_set
+                        or normalize_gene_id(g, strip_version=True) in unver_set
+                    )
+                )
             ].copy()
 
         if df.empty:

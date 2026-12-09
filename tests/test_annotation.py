@@ -614,7 +614,16 @@ def test_ensembl_xref_gff_master_annotation_biotype_summary_and_deg_filter(tmp_p
         }
     )
     rich_de = annotator.add_descriptions_to_dataframe(de_df, include_rich_metadata=True)
-    for expected_col in ("Name", "Description", "Biotype", "Locus", "Exon_Length_bp", "Isoform_Count", "Entrez_ID", "UniProt_SwissProt"):
+    for expected_col in (
+        "Name",
+        "Description",
+        "Biotype",
+        "Locus",
+        "Exon_Length_bp",
+        "Isoform_Count",
+        "Entrez_ID",
+        "UniProt_SwissProt",
+    ):
         assert expected_col in rich_de.columns
 
     deg_filter = DEGFilter(fdr_threshold=0.05, fold_threshold=2.0, extra_columns=True)
@@ -752,5 +761,6 @@ def test_ensembl_xref_go_evidence_kegg_crosswalk_and_new_enrichers(tmp_path, mon
     assert (cli_out / "6.Functional_Annotation" / "Reactome_Pathway" / "Stress-Ctrl_Reactome.csv").exists()
     assert (cli_out / "6.Functional_Annotation" / "InterPro_Domains" / "Stress-Ctrl_Interpro.csv").exists()
     assert (cli_out / "6.Functional_Annotation" / "Anatomy_Ontology" / "Stress-Ctrl_Anatomy.csv").exists()
+
 
 __author__ = "Naveen Duhan"

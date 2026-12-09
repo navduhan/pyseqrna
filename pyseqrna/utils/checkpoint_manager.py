@@ -109,6 +109,7 @@ class CheckpointManager:
         output_dir: str,
         pipeline_name: str = "pyseqrna",
         logger: Optional[logging.Logger] = None,
+        persist: bool = True,
     ):
         """
         Initialize the CheckpointManager.
@@ -119,6 +120,8 @@ class CheckpointManager:
                 Defaults to "pyseqrna".
             logger (logging.Logger, optional): Logger instance for recording operations.
                 If None, creates a new logger. Defaults to None.
+            persist (bool, optional): Whether checkpoint mutations should be written to disk.
+                Set to ``False`` during dry runs so existing checkpoints are never overwritten.
 
         Raises:
             ValueError: If output_dir is empty or invalid
@@ -139,9 +142,11 @@ class CheckpointManager:
         self.dry_run_completed: bool = False
         self.stage_directories: Dict[str, Path] = {}
         self.is_resumed: bool = False
+        self.persist: bool = bool(persist)
 
-        # Create output directory if it doesn't exist
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Create output directory only when disk persistence is enabled
+        if self.persist:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # Load existing checkpoint if available
         self._load_checkpoint()
@@ -169,7 +174,10 @@ class CheckpointManager:
                 self.is_resumed = False
 
     def save_checkpoint(self) -> None:
-        """Save current checkpoint state to JSON file."""
+        """Save current checkpoint state to JSON file when ``self.persist`` is enabled."""
+        if not self.persist:
+            self.logger.debug("Skipping checkpoint disk write because persist=False (dry-run mode)")
+            return
         try:
             checkpoint_data = {
                 "pipeline_name": self.pipeline_name,
@@ -226,7 +234,7 @@ class CheckpointManager:
                 counter += 1
             stage_dir = self.output_dir / f"{base_name}_{counter}"
 
-        if create:
+        if create and self.persist:
             stage_dir.mkdir(parents=True, exist_ok=True)
             self.logger.info(f"Created directory for stage '{stage}': {stage_dir}")
 
@@ -251,12 +259,16 @@ class CheckpointManager:
 
         self.completed_stages.add(stage)
         if metadata:
-            self.stage_metadata[stage] = {
-                "completion_time": datetime.now().isoformat(),
-                "dry_run": dry_run,
-                **metadata,
-            }
-        self.save_checkpoint()
+            existing = self.stage_metadata.get(stage)
+            has_real_entry = isinstance(existing, dict) and not bool(existing.get("dry_run", False))
+            if not dry_run or not has_real_entry:
+                self.stage_metadata[stage] = {
+                    "completion_time": datetime.now().isoformat(),
+                    "dry_run": dry_run,
+                    **metadata,
+                }
+        if not dry_run:
+            self.save_checkpoint()
         safe_stage = str(stage).replace("\n", "").replace("\r", "")
         self.logger.info(f"Marked stage '{safe_stage}' as complete (dry_run={dry_run})")
 

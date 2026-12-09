@@ -367,9 +367,7 @@ def test_mmg_fasta_metadata_export_and_deg_fasta_subsetting(tmp_path):
     )
     analyzer._load_gene_intervals()
 
-    results_df = pd.DataFrame(
-        [{"MMG": "MMG_1", "Gene": "AT1G01010;AT2G02020", "S1": 250, "S2": 310}]
-    )
+    results_df = pd.DataFrame([{"MMG": "MMG_1", "Gene": "AT1G01010;AT2G02020", "S1": 250, "S2": 310}])
     created = analyzer._export_mmg_sequences_and_metadata(results_df)
     assert len(created) == 5
 
@@ -493,7 +491,7 @@ def test_pyfeatcount_spliced_intron_modes_and_ambiguity(tmp_path):
         _mk_read("r_spliced", 150, [(0, 50), (3, 600), (0, 50)]),
         # 2) Exon-intron overhang read (0-based 180..230): 20 bp in GENE_OUTER exon + 30 bp in intron
         _mk_read("r_overhang", 180, [(0, 50)]),
-    # 3) Partial overlap read (0-based 1170..1220): 30 bp unique to GENE_OV1 + 20 bp in OV1∩OV2
+        # 3) Partial overlap read (0-based 1170..1220): 30 bp unique to GENE_OV1 + 20 bp in OV1∩OV2
         #    -> Ambiguous in Union ({OV1}∪{OV1,OV2}={OV1,OV2}), but uniquely GENE_OV1 in
         #       IntersectionStrict & IntersectionNotEmpty ({OV1}∩{OV1,OV2}={OV1})!
         _mk_read("r_partial_ov", 1170, [(0, 50)]),
@@ -659,9 +657,7 @@ def test_pyfeatcount_exact_parity_against_htseq_count(tmp_path):
 
     pysam = pytest.importorskip("pysam")
     htseq_bin = shutil.which("htseq-count") or (
-        "/Users/naveen.duhan/.local/bin/htseq-count"
-        if Path("/Users/naveen.duhan/.local/bin/htseq-count").is_file()
-        else None
+        "/Users/naveen.duhan/.local/bin/htseq-count" if Path("/Users/naveen.duhan/.local/bin/htseq-count").is_file() else None
     )
     if not htseq_bin:
         pytest.skip("htseq-count executable not installed in environment")

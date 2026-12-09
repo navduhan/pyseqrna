@@ -177,4 +177,5 @@ class BaseTranscriptAssembler(ABC):
     def run(self) -> Dict[str, Any]:
         """Run transcript assembly and return output metadata."""
 
+
 __author__ = "Naveen Duhan"

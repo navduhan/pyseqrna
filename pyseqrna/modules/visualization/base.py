@@ -24,6 +24,7 @@ Functions:
 
 import importlib
 import os
+from pathlib import Path
 import re
 from typing import Any, Callable, Optional, Union
 
@@ -34,6 +35,7 @@ import pandas as pd
 import seaborn as sns
 
 from pyseqrna.utils import DryRunManager, FileManager, LogManager
+from pyseqrna.utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
 
 
 def _fallback_adjust_text(*_args: Any, **_kwargs: Any) -> list[Any]:
@@ -106,10 +108,9 @@ class BaseVisualizer:
             context="paper",
             palette="colorblind",
             rc={
+                **SCIENTIFIC_PUBLICATION_RC,
                 "figure.dpi": 300,
                 "savefig.dpi": 300,
-                "axes.spines.top": False,
-                "axes.spines.right": False,
                 "axes.edgecolor": "#333333",
                 "axes.labelweight": "bold",
                 "axes.titleweight": "bold",
@@ -121,17 +122,19 @@ class BaseVisualizer:
                 "axes.labelsize": 11,
                 "xtick.labelsize": 9,
                 "ytick.labelsize": 9,
-                "legend.frameon": False,
             },
         )
 
     def _style_axis(self, ax: Axes) -> None:
-        """Standardize spine visibility, colors, and background on a matplotlib axis."""
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_color("#4A4A4A")
-        ax.spines["bottom"].set_color("#4A4A4A")
-        ax.tick_params(colors="#333333")
+        """Standardize spine visibility, outward axis gap, tick padding, and background."""
+        apply_scientific_axis_style(
+            ax,
+            spine_offset=8.0,
+            x_pad=4.0,
+            y_pad=5.0,
+            spine_color="#4A4A4A",
+            tick_color="#333333",
+        )
         ax.set_facecolor("white")
 
     def _save_figure(self, fig: Figure, output_file: str, tight_layout: bool = True) -> None:
@@ -174,12 +177,13 @@ class BaseVisualizer:
             prepared = prepared.set_index("Gene")
         return prepared
 
-    def load_data(self, data: Union[str, pd.DataFrame]) -> Optional[pd.DataFrame]:
+    def load_data(self, data: Union[str, Path, pd.DataFrame]) -> Optional[pd.DataFrame]:
         """
         Load tabular data from an Excel/CSV/TSV path or pass through an existing DataFrame.
 
         Args:
-            data: DataFrame instance or path string to an `.xlsx`, `.xls`, `.csv`, `.tsv`, or `.txt` file.
+            data: DataFrame instance or path to an ``.xlsx``, ``.xls``, ``.csv``, ``.tsv``,
+                or ``.txt`` file (including ``.gz``-compressed text tables).
 
         Returns:
             Loaded pandas DataFrame, or None if loading fails.
@@ -189,6 +193,9 @@ class BaseVisualizer:
                 self.logger.error("Data input is None.")
             return None
 
+        if isinstance(data, Path):
+            data = str(data)
+
         if isinstance(data, str):
             try:
                 if not os.path.exists(data):
@@ -196,13 +203,15 @@ class BaseVisualizer:
                         self.logger.error(f"File not found: {data}")
                     return None
 
-                file_ext = os.path.splitext(data)[1].lower()
+                lower_path = data.lower()
+                base_path = lower_path[:-3] if lower_path.endswith(".gz") else lower_path
+                file_ext = os.path.splitext(base_path)[1].lower()
                 if file_ext in [".xlsx", ".xls"]:
                     return pd.read_excel(data)
                 if file_ext == ".csv":
-                    return pd.read_csv(data)
+                    return pd.read_csv(data, low_memory=False)
                 if file_ext in [".tsv", ".txt"]:
-                    return pd.read_csv(data, sep="\t")
+                    return pd.read_csv(data, sep="\t", low_memory=False)
                 if self.logger:
                     self.logger.error("Unsupported file format. Please provide a .xlsx, .csv, .tsv, or .txt file.")
                 return None

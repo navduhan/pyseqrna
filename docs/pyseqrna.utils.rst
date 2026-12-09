@@ -68,6 +68,14 @@ pyseqrna.utils.parameter\_manager module
    :show-inheritance:
    :undoc-members:
 
+pyseqrna.utils.plot\_style module
+---------------------------------
+
+.. automodule:: pyseqrna.utils.plot_style
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pyseqrna.utils.resource\_manager module
 ---------------------------------------
 

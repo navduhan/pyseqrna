@@ -173,10 +173,13 @@ def main():
         if args.species:
             from .utils.supported_species import SupportedSpecies
 
-            species_validator = SupportedSpecies(
-                logger=pyseqrna_logger.logger if pyseqrna_logger is not None else None
-            )
+            species_validator = SupportedSpecies(logger=pyseqrna_logger.logger if pyseqrna_logger is not None else None)
             species_validator.validate_options(args)
+
+        from .cli.slurm_controller import should_submit_slurm_controller, submit_slurm_controller
+
+        if should_submit_slurm_controller(args):
+            sys.exit(submit_slurm_controller(args, sys.argv[1:], logger=pyseqrna_logger))
 
         from .pipeline.pipeline import Pipeline
         from .utils.pipeline_config import PipelineConfig

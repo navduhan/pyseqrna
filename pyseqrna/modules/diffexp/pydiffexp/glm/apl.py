@@ -90,12 +90,7 @@ def cox_reid_apl(
     alpha_exp = np.expand_dims(alpha, axis=-2)
     r_exp = 1.0 / alpha_exp
 
-    ll_terms = (
-        gammaln(y + r_exp)
-        - gammaln(r_exp)
-        - xlogy(y, m + r_exp)
-        - xlog1py(r_exp, alpha_exp * m)
-    )
+    ll_terms = gammaln(y + r_exp) - gammaln(r_exp) - xlogy(y, m + r_exp) - xlog1py(r_exp, alpha_exp * m)
     if weights is not None:
         ll_terms = ll_terms * np.asarray(weights, dtype=np.float64)
     ll_part = np.sum(ll_terms, axis=-2)
@@ -170,12 +165,7 @@ def cox_reid_apl_derivative(
     alpha_exp = np.expand_dims(alpha, axis=-2)
     r_exp = 1.0 / alpha_exp
 
-    dl_dr_terms = (
-        digamma(y + r_exp)
-        - digamma(r_exp)
-        - np.log1p(alpha_exp * m)
-        - (alpha_exp * (y - m)) / (1.0 + alpha_exp * m)
-    )
+    dl_dr_terms = digamma(y + r_exp) - digamma(r_exp) - np.log1p(alpha_exp * m) - (alpha_exp * (y - m)) / (1.0 + alpha_exp * m)
     if weights is not None:
         dl_dr_terms = dl_dr_terms * np.asarray(weights, dtype=np.float64)
 

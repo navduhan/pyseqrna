@@ -362,4 +362,5 @@ def test_top_level_package_import_is_lazy():
     )
     assert proc.returncode == 0, proc.stderr
 
+
 __author__ = "Naveen Duhan"

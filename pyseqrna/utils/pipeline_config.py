@@ -236,6 +236,8 @@ class ExecutionConfig:
     slurm_cpus_per_task: int = 0
     slurm_memory_per_task: int = 0
     slurm_wait_timeout_hours: float = 72.0
+    slurm_submit_controller: bool = True
+    slurm_wait_controller: bool = False
     config_file: Optional[str] = None
     param_dir: Optional[str] = None
 
@@ -424,6 +426,8 @@ class PipelineConfig:
                 slurm_cpus_per_task=getattr(args, "slurm_cpus_per_task", 0),
                 slurm_memory_per_task=getattr(args, "slurm_memory_per_task", 0),
                 slurm_wait_timeout_hours=getattr(args, "slurm_wait_timeout_hours", 72.0),
+                slurm_submit_controller=getattr(args, "slurm_submit_controller", True),
+                slurm_wait_controller=getattr(args, "slurm_wait_controller", False),
                 config_file=getattr(args, "config_file", None),
                 param_dir=getattr(args, "param_dir", None),
             ),

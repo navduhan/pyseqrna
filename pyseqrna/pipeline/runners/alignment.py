@@ -73,13 +73,25 @@ class AlignmentRunner:
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("alignment"):
             stage_metadata = ckpt.get_stage_metadata("alignment")
             completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
-
-            if completed_tool.lower() == aligner_name:
-                # Load alignment results from checkpoint
+            same_tool = completed_tool.lower() == aligner_name
+            if not same_tool:
+                self.ctx.logger.warning(
+                    f"Alignment stage completed with {completed_tool}, but {self.ctx.alignment_tool} requested."
+                )
+            user_choice = self.ctx._ask_user_rerun_stage(
+                "alignment",
+                completed_tool if same_tool else f"{completed_tool} (different tool)",
+                settings_changed=not same_tool,
+            )
+            if user_choice is None:
+                return False
+            if user_choice is False:
                 if stage_metadata and "output_files" in stage_metadata:
                     loaded_align = stage_metadata["output_files"]
                     self.ctx.alignment_results = loaded_align
-                    # Validate results exist
+                    if not same_tool:
+                        self.ctx.logger.warning("Skipping alignment despite tool mismatch.")
+                        return True
                     if isinstance(loaded_align, dict) and self.ctx.validate_stage_results("alignment", loaded_align):
                         self.ctx.logger.info(
                             f"Alignment already completed with {self.ctx.alignment_tool}, loaded and validated results from checkpoint"
@@ -87,18 +99,20 @@ class AlignmentRunner:
                         return True
                     self.ctx.logger.warning("Alignment results missing, will re-run stage")
                     ckpt.mark_stage_incomplete("alignment")
+                    if ckpt.is_stage_complete("bam_preparation"):
+                        ckpt.mark_stage_incomplete("bam_preparation")
                     self.ctx.alignment_results = None
-                    # Fall through and re-run the stage below
+                    self.ctx.prepared_bam_results = None
                 else:
                     self.ctx.logger.info(f"Alignment already completed with {self.ctx.alignment_tool}, skipping")
                     return True
             else:
-                self.ctx.logger.warning(
-                    f"Alignment stage completed with {completed_tool}, but {self.ctx.alignment_tool} requested. Will re-run with {self.ctx.alignment_tool}"
-                )
-                # Mark the stage as incomplete so we can re-run with the new tool
+                self.ctx.logger.info("Re-running read alignment stage")
                 ckpt.mark_stage_incomplete("alignment")
+                if ckpt.is_stage_complete("bam_preparation"):
+                    ckpt.mark_stage_incomplete("bam_preparation")
                 self.ctx.alignment_results = None
+                self.ctx.prepared_bam_results = None
 
         self.ctx.logger.info(f"Starting read alignment with {self.ctx.alignment_tool}")
 
@@ -226,8 +240,11 @@ class AlignmentRunner:
                 self.ctx.logger.info(f"{self.ctx.alignment_tool} alignment completed successfully")
                 self.ctx.logger.info(f"{self.ctx.alignment_tool} results: {len(results)} samples processed")
 
-                # Store alignment results for potential resume
+                # Store alignment results for potential resume and purge stale prepared BAMs
                 self.ctx.alignment_results = results
+                self.ctx.prepared_bam_results = None
+                if not self.ctx.dryrun:
+                    self._purge_stale_prepared_bams((results or {}).keys())
 
                 # Capture SLURM job IDs for dependency chaining
                 if self.ctx.slurm:
@@ -244,8 +261,10 @@ class AlignmentRunner:
                 if isinstance(executed, list):
                     self.ctx.dry_run_manager.record_executed_commands(executed)
 
-                # Mark alignment as complete and save results in checkpoint
+                # Mark alignment as complete and invalidate downstream BAM preparation checkpoint
                 if ckpt is not None:
+                    if ckpt.is_stage_complete("bam_preparation"):
+                        ckpt.mark_stage_incomplete("bam_preparation")
                     ckpt.mark_stage_complete(
                         "alignment",
                         metadata={
@@ -337,9 +356,32 @@ class AlignmentRunner:
             if bam_metadata and "output_files" in bam_metadata:
                 prepared = bam_metadata["output_files"]
                 if not self.ctx.dryrun:
+                    align_meta = (
+                        self.ctx.checkpoint_manager.get_stage_metadata("alignment")
+                        if self.ctx.checkpoint_manager.is_stage_complete("alignment")
+                        else None
+                    )
+                    align_outputs = align_meta.get("output_files", {}) if isinstance(align_meta, dict) else {}
                     for sample_name, sample_info in prepared.items():
                         bam_path = self._extract_bam_path(sample_info)
-                        if not bam_path or not self._prepared_bam_is_current(Path(bam_path), Path(str(bam_path) + ".bai")):
+                        orig_bam = sample_info.get("original_bam") if isinstance(sample_info, dict) else None
+                        current_align_bam = (
+                            self._extract_bam_path(align_outputs.get(sample_name)) if isinstance(align_outputs, dict) else None
+                        )
+                        source_mismatch = bool(
+                            current_align_bam and orig_bam and Path(current_align_bam).resolve() != Path(orig_bam).resolve()
+                        )
+                        source_str = str(current_align_bam or orig_bam or "").strip()
+                        source_ref = Path(source_str) if source_str else None
+                        if (
+                            not bam_path
+                            or source_mismatch
+                            or not self._prepared_bam_is_current(
+                                Path(bam_path),
+                                Path(str(bam_path) + ".bai"),
+                                source_bam=source_ref,
+                            )
+                        ):
                             self.ctx.logger.warning(
                                 f"Prepared BAM checkpoint is stale or incomplete for {sample_name}; BAM preparation will be rerun"
                             )
@@ -351,9 +393,55 @@ class AlignmentRunner:
                 return True
         return False
 
-    def _prepared_bam_is_current(self, bam_file: Path, bai_file: Path) -> bool:
-        """Return True when a BAM and its index exist and the index is current."""
-        return bam_file.exists() and bai_file.exists() and bai_file.stat().st_mtime >= bam_file.stat().st_mtime
+    def _purge_stale_prepared_bams(self, sample_names: Any) -> None:
+        """Remove stale prepared BAM, BAI, and marker files for re-aligned samples."""
+        prep_dir = Path(self.ctx.output_dir) / "2.Alignment" / "bam_preparation"
+        if not prep_dir.is_dir():
+            return
+        for sample_name in sample_names:
+            for stale_file in (
+                prep_dir / f"{sample_name}_sorted.bam",
+                prep_dir / f"{sample_name}_sorted.bam.bai",
+                prep_dir / f"{sample_name}.prepared_bam.path",
+            ):
+                try:
+                    if stale_file.exists():
+                        stale_file.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _read_prepared_bam_marker(marker_file: Path) -> tuple[Optional[Path], Optional[Path]]:
+        """Read ``(prepared_bam_path, source_input_bam_path)`` from a BAM preparation marker file."""
+        try:
+            lines = [ln.strip() for ln in marker_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except OSError:
+            return None, None
+        if not lines:
+            return None, None
+        prepared_path = Path(lines[0])
+        source_path = Path(lines[1]) if len(lines) >= 2 else None
+        return prepared_path, source_path
+
+    def _prepared_bam_is_current(
+        self,
+        bam_file: Path,
+        bai_file: Path,
+        source_bam: Optional[Path] = None,
+    ) -> bool:
+        """Return True when a prepared BAM and its .bai exist and are at least as recent as source_bam."""
+        if not bam_file.exists() or not bai_file.exists():
+            return False
+        bam_mtime_ns = bam_file.stat().st_mtime_ns
+        bai_mtime_ns = bai_file.stat().st_mtime_ns
+        if bai_mtime_ns < bam_mtime_ns:
+            return False
+        if source_bam is not None:
+            if not source_bam.exists():
+                return False
+            if bam_mtime_ns < source_bam.stat().st_mtime_ns:
+                return False
+        return True
 
     def _build_bam_preparation_command(
         self,
@@ -379,13 +467,14 @@ class AlignmentRunner:
             "if samtools view -H \"$INPUT_BAM\" | grep -q 'SO:coordinate'; then\n"
             '  PREPARED_BAM="$INPUT_BAM"\n'
             "else\n"
+            '  rm -f "$OUTPUT_BAM" "${OUTPUT_BAM}.bai"\n'
             f'  samtools sort -@ {int(threads)} -m {sort_memory_gb}G -o "$OUTPUT_BAM" "$INPUT_BAM"\n'
             '  PREPARED_BAM="$OUTPUT_BAM"\n'
             "fi\n"
             'if [ ! -s "${PREPARED_BAM}.bai" ] || [ "${PREPARED_BAM}.bai" -ot "$PREPARED_BAM" ]; then\n'
             f'  samtools index -@ {int(threads)} "$PREPARED_BAM"\n'
             "fi\n"
-            'printf \'%s\\n\' "$PREPARED_BAM" > "$MARKER_FILE"\n'
+            'printf \'%s\\n%s\\n\' "$PREPARED_BAM" "$INPUT_BAM" > "$MARKER_FILE"\n'
         )
 
     def run_bam_preparation(self) -> bool:
@@ -400,10 +489,20 @@ class AlignmentRunner:
             return True
 
         ckpt = self.ctx.checkpoint_manager
+        force_rerun_bam_prep = False
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("bam_preparation"):
-            if self._load_prepared_bams_from_checkpoint():
-                return True
-            ckpt.mark_stage_incomplete("bam_preparation")
+            user_choice = self.ctx._ask_user_rerun_stage("bam_preparation", "samtools")
+            if user_choice is None:
+                return False
+            if user_choice is False:
+                if self._load_prepared_bams_from_checkpoint():
+                    return True
+                ckpt.mark_stage_incomplete("bam_preparation")
+            else:
+                force_rerun_bam_prep = True
+                ckpt.mark_stage_incomplete("bam_preparation")
+                self.ctx.prepared_bam_results = None
+                self.ctx.alignment_results = None
 
         if not self._load_alignment_results_from_checkpoint():
             self.ctx.logger.error("Alignment must be completed before BAM preparation")
@@ -430,6 +529,9 @@ class AlignmentRunner:
         marker_files = {}
         prepared_results = {}
 
+        prev_bam_meta = ckpt.get_stage_metadata("bam_preparation") if ckpt is not None else None
+        prev_bam_outputs = prev_bam_meta.get("output_files", {}) if isinstance(prev_bam_meta, dict) else {}
+
         for sample_name, input_bam in bam_inputs.items():
             prepared_bam = prep_dir / f"{sample_name}_sorted.bam"
             marker_file = prep_dir / f"{sample_name}.prepared_bam.path"
@@ -439,22 +541,45 @@ class AlignmentRunner:
                 self.ctx.logger.error(f"BAM file not found for {sample_name}: {input_bam}")
                 return False
 
-            # Check if marker file exists and the BAM it references is current
+            prev_sample_info = prev_bam_outputs.get(sample_name) if isinstance(prev_bam_outputs, dict) else None
+            ckpt_orig_str = prev_sample_info.get("original_bam") if isinstance(prev_sample_info, dict) else None
+            ckpt_orig_path = Path(ckpt_orig_str) if ckpt_orig_str else None
+
+            # Only reuse a prepared BAM if its recorded provenance matches input_bam AND its mtime >= input_bam
             reused = False
-            if not self.ctx.dryrun and marker_file.exists():
-                try:
-                    reused_path = Path(marker_file.read_text().strip())
-                    if self._prepared_bam_is_current(reused_path, Path(str(reused_path) + ".bai")):
-                        self.ctx.logger.info(f"Using existing prepared BAM for {sample_name}: {reused_path}")
-                        reused = True
-                except Exception:
-                    pass
+            if not force_rerun_bam_prep and not self.ctx.dryrun and marker_file.exists():
+                reused_path, marked_source = self._read_prepared_bam_marker(marker_file)
+                provenance = marked_source or ckpt_orig_path
+                if (
+                    reused_path is not None
+                    and provenance is not None
+                    and provenance.resolve() == input_bam.resolve()
+                    and self._prepared_bam_is_current(
+                        reused_path,
+                        Path(str(reused_path) + ".bai"),
+                        source_bam=input_bam,
+                    )
+                ):
+                    if marked_source is None:
+                        marker_file.write_text(f"{reused_path}\n{input_bam}\n", encoding="utf-8")
+                    self.ctx.logger.info(f"Using existing prepared BAM for {sample_name}: {reused_path}")
+                    reused = True
 
             if reused:
                 continue
 
-            if not self.ctx.dryrun and self._prepared_bam_is_current(prepared_bam, Path(str(prepared_bam) + ".bai")):
-                marker_file.write_text(str(prepared_bam) + "\n")
+            if (
+                not force_rerun_bam_prep
+                and not self.ctx.dryrun
+                and ckpt_orig_path is not None
+                and ckpt_orig_path.resolve() == input_bam.resolve()
+                and self._prepared_bam_is_current(
+                    prepared_bam,
+                    Path(str(prepared_bam) + ".bai"),
+                    source_bam=input_bam,
+                )
+            ):
+                marker_file.write_text(f"{prepared_bam}\n{input_bam}\n", encoding="utf-8")
                 self.ctx.logger.info(f"Using existing prepared BAM for {sample_name}: {prepared_bam}")
             else:
                 commands[sample_name] = self._build_bam_preparation_command(
@@ -506,10 +631,11 @@ class AlignmentRunner:
             if not self.ctx.dryrun:
                 for sample_name, input_bam in bam_inputs.items():
                     marker_file = marker_files[sample_name]
-                    prepared_path = Path(marker_file.read_text().strip()) if marker_file.exists() else input_bam
+                    marked_bam, _ = self._read_prepared_bam_marker(marker_file) if marker_file.exists() else (None, None)
+                    prepared_path = marked_bam if marked_bam is not None else input_bam
                     bai_path = Path(str(prepared_path) + ".bai")
-                    if not self._prepared_bam_is_current(prepared_path, bai_path):
-                        self.ctx.logger.error(f"Prepared BAM or index is missing for {sample_name}: {prepared_path}")
+                    if not self._prepared_bam_is_current(prepared_path, bai_path, source_bam=input_bam):
+                        self.ctx.logger.error(f"Prepared BAM or index is missing or stale for {sample_name}: {prepared_path}")
                         return False
                     prepared_results[sample_name] = {
                         "bam": str(prepared_path),
@@ -545,8 +671,13 @@ class AlignmentRunner:
 
         ckpt = self.ctx.checkpoint_manager
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("alignment_stats"):
-            self.ctx.logger.info("Alignment statistics already completed, skipping")
-            return True
+            user_choice = self.ctx._ask_user_rerun_stage("alignment_stats", str(self.ctx.alignment_stats_source))
+            if user_choice is None:
+                return False
+            if user_choice is False:
+                self.ctx.logger.info("Alignment statistics already completed, skipping")
+                return True
+            ckpt.mark_stage_incomplete("alignment_stats")
 
         if not self._load_prepared_bams_from_checkpoint() and not self._load_alignment_results_from_checkpoint():
             self.ctx.logger.error("Alignment or BAM preparation must be completed before alignment statistics")
@@ -570,6 +701,7 @@ class AlignmentRunner:
                         trimmed_dict[sample_key] = paths
 
             alignment_stats_dir = Path(self.ctx.output_dir) / "2.Alignment" / "alignment_stats"
+            _, align_stats_slurm_config = self.ctx._get_sample_parallel_resources("alignment_stats", len(self.ctx.sample_dict))
             stats_module = AlignmentStats(
                 sample_dict=self.ctx.sample_dict,
                 trimmed_dict=trimmed_dict,
@@ -583,16 +715,20 @@ class AlignmentRunner:
                 dry_run_manager=self.ctx.dry_run_manager,
                 source=self.ctx.alignment_stats_source,
                 alignment_tool=self.ctx.alignment_tool,
+                slurm=self.ctx.slurm,
+                slurm_config=align_stats_slurm_config,
             )
 
             stats_ok = stats_module.run()
+            stats_exec = getattr(stats_module, "command_executor", None)
+            stats_cmds = getattr(stats_exec, "executed_commands", None)
+            if isinstance(stats_cmds, list):
+                self.ctx.dry_run_manager.record_executed_commands(stats_cmds)
             if stats_ok is False:
                 self.ctx.logger.error("Alignment statistics calculation reported failure")
                 return False
             self.ctx.alignment_stats_results = (
-                stats_ok
-                if isinstance(stats_ok, dict)
-                else dict(getattr(stats_module, "sample_stats", {}) or {})
+                stats_ok if isinstance(stats_ok, dict) else dict(getattr(stats_module, "sample_stats", {}) or {})
             )
             summary = stats_module.summarize_results(self.ctx.alignment_stats_results)
             self.ctx.logger.info("Alignment statistics summary:")

@@ -23,7 +23,9 @@ from datetime import datetime
 import json
 import logging
 import multiprocessing
+import os
 from pathlib import Path
+import pickle
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
@@ -32,6 +34,7 @@ import pandas as pd
 from ...utils.command_executor import CommandExecutor
 from ...utils.file_manager import FileManager
 from ...utils.resource_manager import ResourceManager
+from ...utils.slurm_worker import run_python_slurm_tasks
 from .annotation_bins import (
     genes_overlapping_read_binned,
     load_mmg_gene_intervals,
@@ -52,6 +55,31 @@ from .collapsing import (
 from .exceptions import PyMMGError
 from .plots import create_mmg_visualizations
 from .sequences import classify_mmg_locus_structure, export_mmg_sequences_and_metadata
+
+
+def _slurm_count_mmg_sample_worker(
+    sample_name: str,
+    bam_file: str,
+    gene_bins_pickle_path: str,
+    bin_size: int,
+    min_overlap: int,
+    fraction_overlap: float,
+    include_ambiguous_unique: bool,
+    stranded: str,
+) -> Tuple[str, Counter, Dict[str, int]]:
+    """Top-level SLURM array worker counting multimapped gene groups for one sample BAM."""
+    with open(gene_bins_pickle_path, "rb") as handle:
+        gene_bins = pickle.load(handle)
+    return count_mmg_for_bam(
+        sample_name=sample_name,
+        bam_file=bam_file,
+        gene_bins=gene_bins,
+        bin_size=bin_size,
+        min_overlap=min_overlap,
+        fraction_overlap=fraction_overlap,
+        include_ambiguous_unique=include_ambiguous_unique,
+        stranded=stranded,
+    )
 
 
 class PyMMGAnalyzer:
@@ -88,6 +116,8 @@ class PyMMGAnalyzer:
         self.percent_sample = float(percent_sample)
         self.dryrun = dryrun
         self.dry_run_manager = dry_run_manager
+        self.slurm = bool(kwargs.get("slurm", False))
+        self.slurm_config: Dict[str, str] = dict(kwargs.get("slurm_config") or {})
         self.cpu_threads = int(kwargs.get("cpu_threads", kwargs.get("threads", 1)) or 1)
         max_worker_cap = int(kwargs.get("max_workers", 32) or 32)
         self.max_workers = min(max(1, len(self.bam_files)), max(1, self.cpu_threads), max(1, max_worker_cap))
@@ -286,13 +316,71 @@ class PyMMGAnalyzer:
         """Generate 4-panel PNG and PDF diagnostic plots for filtered MMGs."""
         return create_mmg_visualizations(results_df=results_df, out_dir=self.out_dir, logger=self.logger)
 
+    def _count_samples_on_slurm(self) -> Tuple[Dict[str, Counter], Dict[str, Dict[str, int]]]:
+        """Dispatch per-sample MMG BAM counting across SLURM compute nodes (1 sample per array task)."""
+        bins_cache = self.out_dir / f".pymmg_gene_bins_{os.getpid()}.pkl"
+        tmp_bins = self.out_dir / f".pymmg_gene_bins_{os.getpid()}.pkl.tmp"
+        try:
+            with open(tmp_bins, "wb") as handle:
+                pickle.dump(self.gene_bins, handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp_bins, bins_cache)
+
+            tasks = {
+                sample: (
+                    _slurm_count_mmg_sample_worker,
+                    (
+                        sample,
+                        bam_file,
+                        str(bins_cache),
+                        self.bin_size,
+                        self.min_overlap,
+                        self.fraction_overlap,
+                        self.include_ambiguous_unique,
+                        self.stranded,
+                    ),
+                    {},
+                )
+                for sample, bam_file in self.bam_files.items()
+            }
+            worker_results = run_python_slurm_tasks(
+                tasks=tasks,
+                outdir=self.out_dir,
+                tool_name="pymmg",
+                slurm_config=self.slurm_config,
+                command_executor=self.command_executor,
+                logger=self.logger,
+                dry_run_manager=self.dry_run_manager,
+                job_name="pymmg",
+            )
+            group_counts_map: Dict[str, Counter] = {}
+            summaries_map: Dict[str, Dict[str, int]] = {}
+            for sample in self.bam_files:
+                if sample in worker_results:
+                    sample_name, group_counts, sample_summary = worker_results[sample]
+                    group_counts_map[sample_name] = group_counts
+                    summaries_map[sample_name] = sample_summary
+            return group_counts_map, summaries_map
+        finally:
+            for path in (bins_cache, tmp_bins):
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    pass
+
     def analyze_multimapped_groups(self) -> pd.DataFrame:
-        """Run BAM MMG counting (parallel or sequential), subgroup collapsing, and filtering."""
+        """Run BAM MMG counting (SLURM array, parallel local, or sequential), subgroup collapsing, and filtering."""
         try:
             log_file = self.out_dir / "pymmg_analysis.log"
             if not self.dryrun:
                 self._create_mmg_log(log_file)
             else:
+                if self.slurm and self.dry_run_manager is not None:
+                    self.dry_run_manager.simulate_command_execution(
+                        stage_name="pymmg",
+                        commands={s: f"python -m pyseqrna.utils.slurm_worker [pymmg:{s}]" for s in self.bam_files},
+                        execution_type="slurm",
+                    )
                 self.logger.info("DRYRUN: Would count multimapped groups directly from BAM files")
                 return pd.DataFrame()
 
@@ -303,13 +391,16 @@ class PyMMGAnalyzer:
             sample_group_counts: Dict[str, Counter] = {}
             self.sample_summaries = {}
 
-            use_multiprocess = (
-                self.max_workers > 1
-                and not is_mocked_callable(self._count_sample_groups)
-                and not is_mocked_callable(self._genes_overlapping_read)
+            not_mocked = not is_mocked_callable(self._count_sample_groups) and not is_mocked_callable(
+                self._genes_overlapping_read
             )
-
-            if use_multiprocess:
+            if self.slurm and self.bam_files and not_mocked:
+                self.logger.info(
+                    "Submitting PyMMG per-sample BAM counting across SLURM (%d sample task(s))",
+                    len(self.bam_files),
+                )
+                sample_group_counts, self.sample_summaries = self._count_samples_on_slurm()
+            elif self.max_workers > 1 and not_mocked:
                 init_args = (
                     self.gene_bins,
                     self.bin_size,
@@ -428,9 +519,7 @@ class PyMMGAnalyzer:
                             "MMG": str(row["MMG"]),
                             "Gene": str(row["Gene"]),
                             "Group_Size": len(self._normalize_group_key(str(row["Gene"]))),
-                            "Group_Class": self._classify_mmg_locus_structure(
-                                self._normalize_group_key(str(row["Gene"]))
-                            )[0],
+                            "Group_Class": self._classify_mmg_locus_structure(self._normalize_group_key(str(row["Gene"])))[0],
                         }
                         for _, row in results_df.iterrows()
                     ]
@@ -438,9 +527,7 @@ class PyMMGAnalyzer:
 
             class_counts: Dict[str, int] = {}
             if not self.metadata_df.empty and "Group_Class" in self.metadata_df.columns:
-                class_counts = {
-                    str(k): int(v) for k, v in self.metadata_df["Group_Class"].value_counts().to_dict().items()
-                }
+                class_counts = {str(k): int(v) for k, v in self.metadata_df["Group_Class"].value_counts().to_dict().items()}
 
             summary_stats = {
                 "total_groups": len(results_df) if not results_df.empty else 0,

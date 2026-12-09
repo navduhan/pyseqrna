@@ -100,9 +100,7 @@ class Bowtie2Aligner(BaseAligner):
         """
         try:
             # Check for Bowtie2 index files (using decompressed genome copy name)
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_files = [
                 self.index_dir / f"{genome_base}.1.bt2",
                 self.index_dir / f"{genome_base}.2.bt2",
@@ -208,9 +206,7 @@ class Bowtie2Aligner(BaseAligner):
             commands = {}
             results = {}
 
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_prefix = str(self.index_dir / genome_base)
 
             for sample_id, file_paths in target.items():

@@ -293,9 +293,7 @@ def test_modern_cli_help_has_no_double_negatives_or_duplicate_aliases():
     # Standalone diffexp parser supports --no-add-gene-names
     de_parser = am.create_diffexp_parser()
     assert "--no-add-gene-names" in de_parser.format_help()
-    de_args = de_parser.parse_args(
-        ["--counts", "raw.tsv", "--sample-info", "meta.tsv", "--no-add-gene-names"]
-    )
+    de_args = de_parser.parse_args(["--counts", "raw.tsv", "--sample-info", "meta.tsv", "--no-add-gene-names"])
     assert de_args.add_gene_names is False
 
 

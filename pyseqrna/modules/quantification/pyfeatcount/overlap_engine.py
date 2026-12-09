@@ -24,7 +24,7 @@ import numpy as np
 
 from ..base import QuantificationError
 from .models import BIN_SIZE, SUMMARY_KEYS, OverlapMode
-from .multimap_em import run_em_rescue
+from .multimap_em import round_counts_preserving_total, run_em_rescue
 
 pysam: Any = None
 try:
@@ -301,42 +301,13 @@ def quantify_bam_single_pass(
 
     pending_mates: Dict[str, List[Tuple[str, str, int, int]]] = {}
     pending_nh: Dict[str, int] = {}
+    pending_has_nh: Dict[str, bool] = {}
     pending_mapq: Dict[str, int] = {}
     multimap_genes: Dict[str, Set[str]] = defaultdict(set)
+    nhless_primaries: Dict[str, Tuple[Set[str], bool, int]] = {}
 
-    def _score_primary_fragment(
-        raw_blocks: List[Tuple[str, str, int, int]],
-        nh_val: int,
-        frag_mapq: int,
-        qname: Optional[str] = None,
-    ) -> None:
-        """Assign or classify one assembled primary read or paired-end fragment."""
-        if strict_mode:
-            if nh_val > 1 and eff_mm_mode == "none":
-                summary["Unassigned_MultiMapping"] += 1
-                return
-            if nh_val == 1 and frag_mapq < min_mapping_quality:
-                summary["Unassigned_LowQual"] += 1
-                return
-
-        merged_blocks = merge_stranded_blocks(raw_blocks)
-        matched_genes, wrong_strand_only = resolve_blocks_to_genes(
-            merged_blocks=merged_blocks,
-            chrom_bins=chrom_bins,
-            chrom_alias=chrom_alias,
-            overlap_mode=overlap_mode,
-            min_overlap=min_overlap,
-            fraction_overlap=fraction_overlap,
-            bin_size=bin_size,
-        )
-
-        if nh_val > 1 and eff_mm_mode in ("fractional", "em") and qname is not None:
-            if matched_genes:
-                multimap_genes[qname].update(matched_genes)
-            else:
-                multimap_genes.setdefault(qname, set())
-            return
-
+    def _assign_unique_genes(matched_genes: Set[str], wrong_strand_only: bool) -> None:
+        """Record count and summary assignment for a single-locus primary fragment."""
         if not matched_genes:
             if wrong_strand_only:
                 summary["Unassigned_WrongStrand"] += 1
@@ -364,6 +335,50 @@ def quantify_bam_single_pass(
             summary["Assigned"] += 1
         else:
             summary["Unassigned_Ambiguity"] += 1
+
+    def _score_primary_fragment(
+        raw_blocks: List[Tuple[str, str, int, int]],
+        nh_val: int,
+        frag_mapq: int,
+        qname: Optional[str] = None,
+        has_nh: bool = True,
+    ) -> None:
+        """Assign or classify one assembled primary read or paired-end fragment."""
+        can_defer_nhless = bool(not has_nh and nh_val <= 1 and eff_mm_mode in ("fractional", "em") and qname is not None)
+        if strict_mode and not can_defer_nhless:
+            if nh_val > 1 and eff_mm_mode == "none":
+                summary["Unassigned_MultiMapping"] += 1
+                return
+            if nh_val == 1 and frag_mapq < min_mapping_quality:
+                summary["Unassigned_LowQual"] += 1
+                return
+
+        merged_blocks = merge_stranded_blocks(raw_blocks)
+        matched_genes, wrong_strand_only = resolve_blocks_to_genes(
+            merged_blocks=merged_blocks,
+            chrom_bins=chrom_bins,
+            chrom_alias=chrom_alias,
+            overlap_mode=overlap_mode,
+            min_overlap=min_overlap,
+            fraction_overlap=fraction_overlap,
+            bin_size=bin_size,
+        )
+
+        if nh_val > 1 and eff_mm_mode in ("fractional", "em") and qname is not None:
+            if matched_genes:
+                multimap_genes[qname].update(matched_genes)
+            else:
+                multimap_genes.setdefault(qname, set())
+            return
+
+        if can_defer_nhless and qname is not None:
+            if qname in multimap_genes:
+                multimap_genes[qname].update(matched_genes)
+            else:
+                nhless_primaries[qname] = (matched_genes, wrong_strand_only, frag_mapq)
+            return
+
+        _assign_unique_genes(matched_genes, wrong_strand_only)
 
     with pysam.AlignmentFile(bam_file, "rb") as bam:
         for read in bam:
@@ -393,8 +408,11 @@ def quantify_bam_single_pass(
                 if eff_mm_mode == "all":
                     for gid in sec_genes:
                         counts[gid] += 1.0
-                elif eff_mm_mode in ("fractional", "em") and sec_genes and read.query_name:
-                    multimap_genes[read.query_name].update(sec_genes)
+                elif eff_mm_mode in ("fractional", "em") and read.query_name:
+                    if sec_genes:
+                        multimap_genes[read.query_name].update(sec_genes)
+                    else:
+                        multimap_genes.setdefault(read.query_name, set())
                 continue
 
             if read.is_unmapped or not read.reference_name:
@@ -404,34 +422,68 @@ def quantify_bam_single_pass(
                 continue
 
             qname = read.query_name or ""
-            nh_val = int(read.get_tag("NH")) if read.has_tag("NH") else 1
+            has_nh = bool(read.has_tag("NH"))
+            nh_val = int(read.get_tag("NH")) if has_nh else 1
             if nh_val <= 1 and eff_mm_mode in ("fractional", "em") and qname and qname in multimap_genes:
                 nh_val = 2
             tx_strand = infer_expected_tx_strand(read, eff_stranded)
             r_blocks = [(read.reference_name, tx_strand, s0, e0) for s0, e0 in read.get_blocks() if e0 > s0]
 
             if not read.is_paired or read.mate_is_unmapped or not qname:
-                _score_primary_fragment(r_blocks, nh_val, int(read.mapping_quality), qname=qname or None)
+                _score_primary_fragment(
+                    r_blocks,
+                    nh_val,
+                    int(read.mapping_quality),
+                    qname=qname or None,
+                    has_nh=has_nh,
+                )
                 continue
 
             prev_blocks = pending_mates.pop(qname, None)
             if prev_blocks is None:
                 pending_mates[qname] = r_blocks
                 pending_nh[qname] = nh_val
+                pending_has_nh[qname] = has_nh
                 pending_mapq[qname] = int(read.mapping_quality)
             else:
                 mate_nh = max(nh_val, pending_nh.pop(qname, 1))
+                mate_has_nh = bool(has_nh or pending_has_nh.pop(qname, False))
+                if mate_nh <= 1 and eff_mm_mode in ("fractional", "em") and qname in multimap_genes:
+                    mate_nh = 2
                 mate_mapq = min(int(read.mapping_quality), pending_mapq.pop(qname, int(read.mapping_quality)))
-                _score_primary_fragment(prev_blocks + r_blocks, mate_nh, mate_mapq, qname=qname)
+                _score_primary_fragment(
+                    prev_blocks + r_blocks,
+                    mate_nh,
+                    mate_mapq,
+                    qname=qname,
+                    has_nh=mate_has_nh,
+                )
 
     for qname, leftover_blocks in pending_mates.items():
+        leftover_nh = pending_nh.get(qname, 1)
+        if leftover_nh <= 1 and eff_mm_mode in ("fractional", "em") and qname in multimap_genes:
+            leftover_nh = 2
         _score_primary_fragment(
             leftover_blocks,
-            pending_nh.get(qname, 1),
+            leftover_nh,
             pending_mapq.get(qname, 0),
             qname=qname,
+            has_nh=pending_has_nh.get(qname, False),
         )
     pending_mates.clear()
+    pending_nh.clear()
+    pending_has_nh.clear()
+    pending_mapq.clear()
+
+    if nhless_primaries:
+        for qname, (p_genes, p_wrong_strand, p_mapq) in nhless_primaries.items():
+            if qname in multimap_genes:
+                multimap_genes[qname].update(p_genes)
+            elif strict_mode and p_mapq < min_mapping_quality:
+                summary["Unassigned_LowQual"] += 1
+            else:
+                _assign_unique_genes(p_genes, p_wrong_strand)
+        nhless_primaries.clear()
 
     if eff_mm_mode in ("fractional", "em") and multimap_genes:
         for _qname, gset in multimap_genes.items():
@@ -452,7 +504,7 @@ def quantify_bam_single_pass(
     if eff_mm_mode == "em" and equiv_classes:
         int_counts = run_em_rescue(counts, equiv_classes, gene_lengths)
     else:
-        int_counts = {gid: int(round(val)) for gid, val in counts.items()}
+        int_counts = round_counts_preserving_total(counts)
 
     denom = sum(
         summary[k]

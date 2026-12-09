@@ -455,9 +455,7 @@ def _pairwise_factor_vector(design: DesignSpec, factor: str, numerator: str, den
         )
     levels = design.factor_levels[factor]
     if numerator not in levels or denominator not in levels:
-        raise DesignMatrixError(
-            f"Levels ('{numerator}', '{denominator}') not found in factor '{factor}' levels {levels}"
-        )
+        raise DesignMatrixError(f"Levels ('{numerator}', '{denominator}') not found in factor '{factor}' levels {levels}")
     if numerator == denominator:
         raise DesignMatrixError(f"Contrast numerator and denominator cannot be identical ('{numerator}')")
 

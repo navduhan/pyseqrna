@@ -101,9 +101,7 @@ class Hisat2Aligner(BaseAligner):
         """
         try:
             # Check for HISAT2 index files (base name without extension)
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_files = [
                 self.index_dir / f"{genome_base}.1.ht2",
                 self.index_dir / f"{genome_base}.2.ht2",
@@ -218,9 +216,7 @@ class Hisat2Aligner(BaseAligner):
             commands = {}
             results = {}
 
-            genome_base = self.file_manager.extract_name_without_extension(
-                os.path.basename(self._genome_index_path())
-            )
+            genome_base = self.file_manager.extract_name_without_extension(os.path.basename(self._genome_index_path()))
             index_prefix = str(self.index_dir / genome_base)
 
             for sample_id, file_paths in target.items():

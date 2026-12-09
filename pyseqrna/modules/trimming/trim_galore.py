@@ -37,7 +37,7 @@ Classes / Functions / Exceptions:
 
 import shutil
 import subprocess
-from typing import Any, List, Tuple, Union
+from typing import Any, Dict, List, Tuple, Union
 from pathlib import Path
 
 from .base import ReadTrimmer, TrimmingError
@@ -56,6 +56,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
         """Initialize TrimGalore trimmer with tool-specific attributes."""
         self.name = "trim_galore"
         self.has_fastqc = True  # Trim Galore has built-in FastQC support
+        self._pre_run_snapshot: Dict[str, Dict[str, Tuple[int, int, int]]] = {}
 
         super().__init__(**kwargs)
 
@@ -160,6 +161,19 @@ class TrimGaloreTrimmer(ReadTrimmer):
                     # Replace with the recommended --cores parameter
                     trim_galore_config[key] = f"--cores {resolved_threads}"
 
+    def _effective_cores(self) -> int:
+        """
+        Translate allocated per-sample OS thread budget into Trim Galore ``--cores``.
+
+        Trim Galore's ``--cores N`` multiplies across ``cutadapt`` and ``pigz`` streams
+        (``actual OS threads ~= 3 * N + 3`` for paired-end reads) and is capped at ``8``.
+        For a 24-thread sample budget, ``(24 - 3) // 3 = 7`` utilizes all ~24 OS threads.
+        """
+        budget = max(1, int(self.cpu_threads or 1))
+        if budget < 5:
+            return 1
+        return min(8, max(2, (budget - 3) // 3))
+
     def _get_trimmer_command(self) -> str:
         """
         Get the command for Trim Galore.
@@ -233,12 +247,27 @@ class TrimGaloreTrimmer(ReadTrimmer):
         # Build Trim Galore arguments from config
         trim_galore_args = []
 
-        # Track if cores/threads parameter is already included
+        # Track if cores/threads or compression parameters are already included
         has_cores_param = False
+        has_gzip_param = False
+        has_dont_gzip_param = False
+
+        effective_cores = self._effective_cores()
 
         # Process other arguments
         for key, value in trim_galore_config.items():
-            arg_parts = split_option(value)
+            raw_val = "" if value is None else str(value).strip()
+            if raw_val.upper() == "NA":
+                continue
+            if str(key).startswith("-"):
+                if not raw_val:
+                    arg_parts = split_option(str(key))
+                elif raw_val.startswith("-"):
+                    arg_parts = split_option(raw_val)
+                else:
+                    arg_parts = split_option(f"{key} {raw_val}")
+            else:
+                arg_parts = split_option(raw_val)
             if not arg_parts:
                 continue
             arg_key = arg_parts[0]
@@ -248,18 +277,27 @@ class TrimGaloreTrimmer(ReadTrimmer):
                 self.logger.debug(f"Skipping output parameter from config: {value}")
                 continue
 
-            # Cores/threads are resolved from the run-level --threads setting
+            if arg_key == "--gzip":
+                has_gzip_param = True
+            elif arg_key == "--dont_gzip":
+                has_dont_gzip_param = True
+
+            # Cores/threads are translated from the per-sample thread budget
             if arg_key in {"--cores", "-cores", "-j", "--threads"}:
                 has_cores_param = True
-                trim_galore_args.extend(["--cores", str(self.cpu_threads)])
+                trim_galore_args.extend(["--cores", str(effective_cores)])
                 continue
 
             trim_galore_args.extend(arg_parts)
 
         # Add cores parameter if not already included in config
         if not has_cores_param:
-            trim_galore_args.extend(["--cores", str(self.cpu_threads)])
-            self.logger.debug(f"Adding cores parameter: --cores {self.cpu_threads}")
+            trim_galore_args.extend(["--cores", str(effective_cores)])
+            self.logger.debug(f"Adding cores parameter: --cores {effective_cores}")
+
+        # Request gzipped output by default unless --dont_gzip was explicitly requested
+        if not has_gzip_param and not has_dont_gzip_param:
+            trim_galore_args.append("--gzip")
 
         # Build final command
         command_parts = [self.executable_path]
@@ -276,11 +314,7 @@ class TrimGaloreTrimmer(ReadTrimmer):
                 raise TrimmingError(f"Paired-end mode requires 2 read files, but only {len(reads)} provided for {sample_name}")
             command_parts.append("--paired")
 
-        # Add FastQC option if available
-        if self.has_fastqc and not any(arg.startswith("--fastqc") for arg in trim_galore_args):
-            command_parts.append("--fastqc")
-
-        # Add other Trim Galore arguments
+        # Add other Trim Galore arguments (post-trim FastQC is handled by Stage 3 quality_trim)
         command_parts.extend(trim_galore_args)
 
         # Add input file paths
@@ -310,9 +344,25 @@ class TrimGaloreTrimmer(ReadTrimmer):
             return True
         return super().validate_output_files(output_files)
 
+    def _uses_dont_gzip(self) -> bool:
+        """
+        Check whether ``--dont_gzip`` is configured under ``[trim_galore]``.
+
+        Returns:
+            bool: True when uncompressed trimmed output was explicitly requested.
+        """
+        trim_galore_config = self.trim_galore_config.get("trim_galore", {})
+        for key, value in trim_galore_config.items():
+            raw_val = "" if value is None else str(value).strip()
+            if raw_val.upper() == "NA":
+                continue
+            if str(key).strip() == "--dont_gzip" or "--dont_gzip" in split_option(raw_val):
+                return True
+        return False
+
     def prepare_output_file(self, sample_name: str) -> Union[str, Tuple[str, str]]:
         """
-        Override base method to return the actual trimmed file path(s).
+        Override base method to return the expected trimmed file path(s).
 
         Args:
             sample_name: Name of the sample
@@ -320,28 +370,108 @@ class TrimGaloreTrimmer(ReadTrimmer):
         Returns:
             Path (single-end) or ``(R1, R2)`` tuple (paired-end) to the trimmed file(s) for the sample.
         """
-        # Use the quality and trimming directory created by pipeline
         quality_trim_dir = Path(self.out_dir) / "1.Quality_and_trimming"
         output_dir = quality_trim_dir / f"{self.name}_results"
 
-        # Create tool-specific directory if it doesn't exist
         if not self.dryrun:
             output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Use sample name for trimmed file naming instead of original filename
-        # This ensures consistent naming with sample replication names (M1A, M1B, etc.)
-
-        # Trim Galore naming convention: adds "_trimmed" before the extension for single-end
-        # For paired-end, it adds "_val_1" and "_val_2" before the extension
+        ext = "fq" if self._uses_dont_gzip() else "fq.gz"
         if self.paired:
-            # For paired-end, we need to handle both R1 and R2
-            trimmed_file_r1 = output_dir / f"{sample_name}_val_1.fq.gz"
-            trimmed_file_r2 = output_dir / f"{sample_name}_val_2.fq.gz"
+            trimmed_file_r1 = output_dir / f"{sample_name}_val_1.{ext}"
+            trimmed_file_r2 = output_dir / f"{sample_name}_val_2.{ext}"
             return (str(trimmed_file_r1), str(trimmed_file_r2))
-        else:
-            # For single-end
-            trimmed_file = output_dir / f"{sample_name}_trimmed.fq.gz"
-            return str(trimmed_file)
+        trimmed_file = output_dir / f"{sample_name}_trimmed.{ext}"
+        return str(trimmed_file)
+
+    def _candidate_extensions(self) -> Tuple[str, ...]:
+        """Return candidate trimmed FASTQ suffixes ordered by configuration preference."""
+        return ("fq", "fq.gz", "fastq", "fastq.gz") if self._uses_dont_gzip() else ("fq.gz", "fq", "fastq.gz", "fastq")
+
+    @staticmethod
+    def _file_signature(path: Path) -> Tuple[int, int, int]:
+        """Return ``(st_mtime_ns, st_ctime_ns, st_size)`` signature for staleness detection."""
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+    def _before_execute_commands(self, sample_names: List[str]) -> None:
+        """Snapshot pre-existing trimmed FASTQ candidates so reruns never pick untouched stale files."""
+        output_dir = Path(self.out_dir) / "1.Quality_and_trimming" / f"{self.name}_results"
+        self._pre_run_snapshot.clear()
+        for sample_name in sample_names:
+            snap: Dict[str, Tuple[int, int, int]] = {}
+            if output_dir.is_dir():
+                for ext in ("fq.gz", "fq", "fastq.gz", "fastq"):
+                    for candidate in (
+                        output_dir / f"{sample_name}_val_1.{ext}",
+                        output_dir / f"{sample_name}_val_2.{ext}",
+                        output_dir / f"{sample_name}_trimmed.{ext}",
+                    ):
+                        if candidate.is_file():
+                            snap[str(candidate)] = self._file_signature(candidate)
+            self._pre_run_snapshot[sample_name] = snap
+
+    def resolve_output_file(
+        self,
+        sample_name: str,
+        expected: Union[str, Tuple[str, str]],
+    ) -> Union[str, Tuple[str, str]]:
+        """
+        Resolve actual trimmed FASTQ file(s) on disk across Perl and Rust Trim Galore versions.
+
+        Rust Trim Galore 2.4+ (or ``--dont_gzip``) may emit ``.fq`` instead of ``.fq.gz``
+        when given uncompressed ``.fastq`` inputs. Prefers freshly created or updated outputs
+        from the active run (and newest modification timestamps across candidate extensions)
+        so reruns never return stale FASTQs from an earlier run.
+
+        Args:
+            sample_name: Sample identifier passed to ``--basename``.
+            expected: Initial predicted output file path(s).
+
+        Returns:
+            Resolved output path (single-end) or ``(R1, R2)`` tuple (paired-end).
+        """
+        output_dir = Path(self.out_dir) / "1.Quality_and_trimming" / f"{self.name}_results"
+        exts = self._candidate_extensions()
+        has_snapshot = sample_name in self._pre_run_snapshot
+        snap = self._pre_run_snapshot.get(sample_name, {})
+
+        if self.paired:
+            paired_candidates: List[Tuple[int, int, Tuple[str, str], bool]] = []
+            for idx, ext in enumerate(exts):
+                r1 = output_dir / f"{sample_name}_val_1.{ext}"
+                r2 = output_dir / f"{sample_name}_val_2.{ext}"
+                if r1.is_file() and r2.is_file():
+                    sig1 = self._file_signature(r1)
+                    sig2 = self._file_signature(r2)
+                    if sig1[2] > 0 and sig2[2] > 0:
+                        fresh = (snap.get(str(r1)) != sig1) and (snap.get(str(r2)) != sig2)
+                        paired_candidates.append((idx, min(sig1[0], sig2[0]), (str(r1), str(r2)), fresh))
+            if has_snapshot:
+                fresh_pairs = [c for c in paired_candidates if c[3]]
+                if fresh_pairs:
+                    return min(fresh_pairs, key=lambda c: (-c[1], c[0]))[2]
+                return ("", "") if snap else expected
+            if paired_candidates:
+                return min(paired_candidates, key=lambda c: (-c[1], c[0]))[2]
+            return expected
+
+        single_candidates: List[Tuple[int, int, str, bool]] = []
+        for idx, ext in enumerate(exts):
+            single = output_dir / f"{sample_name}_trimmed.{ext}"
+            if single.is_file():
+                sig = self._file_signature(single)
+                if sig[2] > 0:
+                    fresh = snap.get(str(single)) != sig
+                    single_candidates.append((idx, sig[0], str(single), fresh))
+        if has_snapshot:
+            fresh_singles = [c for c in single_candidates if c[3]]
+            if fresh_singles:
+                return min(fresh_singles, key=lambda c: (-c[1], c[0]))[2]
+            return "" if snap else expected
+        if single_candidates:
+            return min(single_candidates, key=lambda c: (-c[1], c[0]))[2]
+        return expected
 
 
 __author__ = "Naveen Duhan"

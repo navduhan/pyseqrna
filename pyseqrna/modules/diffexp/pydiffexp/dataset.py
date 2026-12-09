@@ -235,9 +235,7 @@ class DiffExpDataset:
                     raise DataValidationError(f"Samples from metadata missing in count rows: {missing}")
                 cdf = cdf.loc[target_samples]
             else:
-                raise DataValidationError(
-                    "Could not align sample_metadata sample IDs with either rows or columns of counts"
-                )
+                raise DataValidationError("Could not align sample_metadata sample IDs with either rows or columns of counts")
 
             resolved_samples = cdf.index.astype(str).tolist()
             resolved_genes = cdf.columns.astype(str).tolist()
@@ -256,9 +254,7 @@ class DiffExpDataset:
                 )
             resolved_samples = list(sample_names) if sample_names is not None else target_samples
             resolved_genes = (
-                [str(g) for g in gene_names]
-                if gene_names is not None
-                else [f"Gene_{i}" for i in range(count_array.shape[1])]
+                [str(g) for g in gene_names] if gene_names is not None else [f"Gene_{i}" for i in range(count_array.shape[1])]
             )
             if len(resolved_genes) != count_array.shape[1]:
                 raise DataValidationError("Length of gene_names must match gene dimension of counts")
