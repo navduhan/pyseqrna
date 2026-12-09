@@ -1,0 +1,53 @@
+name: Sync Fork Organization URLs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rewrite-org-urls:
+    if: github.repository == 'usubioinfo/pyseqrna'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Rewrite upstream repository links to usubioinfo/pyseqrna
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          targets = [
+              pathlib.Path("README.md"),
+              pathlib.Path("pyproject.toml"),
+              pathlib.Path("pyseqrna/__version__.py"),
+          ]
+          changed = False
+          for path in targets:
+              if path.is_file():
+                  original = path.read_text(encoding="utf-8")
+                  updated = original.replace("navduhan/pyseqrna", "usubioinfo/pyseqrna")
+                  if updated != original:
+                      path.write_text(updated, encoding="utf-8")
+                      changed = True
+
+          if changed:
+              print("Updated repository links to usubioinfo/pyseqrna")
+          else:
+              print("Repository links already point to usubioinfo/pyseqrna")
+          PY
+
+      - name: Commit updated usubioinfo links if changed
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md pyproject.toml pyseqrna/__version__.py
+            git commit -m "Pin repository links to usubioinfo/pyseqrna [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

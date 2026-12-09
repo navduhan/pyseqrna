@@ -46,7 +46,8 @@ def print_pyseqrna_banner():
            ----------------------------------------------------------
                                 PySeqRNA {__version__}
                 Written by Naveen Duhan ({__email__}),
-               Kaundal Bioinformatics Lab, Utah State University,
+     Kaundal Artificial Intelligence & Advanced Bioinformatics Lab (KAABiL),
+                           Utah State University,
             Released under the terms of GNU General Public License v3
            ----------------------------------------------------------
 

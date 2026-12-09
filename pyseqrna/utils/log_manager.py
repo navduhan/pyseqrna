@@ -308,7 +308,8 @@ class LogManager:
                 "           ----------------------------------------------------------                 \n"
                 f"                                PySeqRNA {PYSEQRNA_VERSION}                                          \n"
                 f"                Written by Naveen Duhan ({PYSEQRNA_EMAIL}),                   \n"
-                "               Kaundal Bioinformatics Lab, Utah State University,                     \n"
+                "     Kaundal Artificial Intelligence & Advanced Bioinformatics Lab (KAABiL),          \n"
+                "                           Utah State University,                                     \n"
                 "            Released under the terms of GNU General Public License v3                 \n"
                 "           -----------------------------------------------------------                \n"
             )
