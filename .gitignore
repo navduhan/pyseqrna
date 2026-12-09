@@ -25,3 +25,7 @@ pySeqRNA_results/
 pyseqrna_*_run/
 *_checkpoint.json
 pyseqrna_run_record.json
+
+# Local IDE directories
+.idea/
+.vscode/
