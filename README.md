@@ -1,10 +1,10 @@
 # PySeqRNA: Python-native gene and gene-group quantification, differential expression, and assembly-aware annotation for bulk RNA-seq
 
-[![PySeqRNA](https://img.shields.io/badge/PySeqRNA-1.0.0-2f6f73.svg)](https://github.com/navduhan/pyseqrna)
+[![PySeqRNA](https://img.shields.io/badge/PySeqRNA-1.0.0-2f6f73.svg)](https://github.com/usubioinfo/pyseqrna)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-green.svg)](#license)
-[![Tests](https://github.com/navduhan/pyseqrna/actions/workflows/tests.yml/badge.svg)](https://github.com/navduhan/pyseqrna/actions/workflows/tests.yml)
-[![Lint](https://github.com/navduhan/pyseqrna/actions/workflows/lint.yml/badge.svg)](https://github.com/navduhan/pyseqrna/actions/workflows/lint.yml)
+[![Tests](https://github.com/usubioinfo/pyseqrna/actions/workflows/tests.yml/badge.svg)](https://github.com/usubioinfo/pyseqrna/actions/workflows/tests.yml)
+[![Lint](https://github.com/usubioinfo/pyseqrna/actions/workflows/lint.yml/badge.svg)](https://github.com/usubioinfo/pyseqrna/actions/workflows/lint.yml)
 
 PySeqRNA is a production-oriented RNA-seq analysis pipeline for moving from raw reads to interpretable biological results. Version 1.0.0 restructures the project around modular pipeline stages, INI-driven configuration, checkpoint-aware resume, local and SLURM execution, multimapped gene-group analysis, built-in differential expression, visualization, functional annotation, and report generation.
 
@@ -24,7 +24,7 @@ PySeqRNA is a production-oriented RNA-seq analysis pipeline for moving from raw 
 PySeqRNA requires Python 3.10 or newer.
 
 ```bash
-git clone git@github.com:navduhan/pyseqrna.git
+git clone https://github.com/usubioinfo/pyseqrna.git
 cd pyseqrna
 pip install -e .
 ```

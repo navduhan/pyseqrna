@@ -48,8 +48,8 @@ test = ["pytest", "pytest-cov"]
 docs = ["sphinx", "sphinx-rtd-theme"]
 
 [project.urls]
-Homepage = "https://github.com/navduhan/pyseqrna"
-Repository = "https://github.com/navduhan/pyseqrna"
+Homepage = "https://github.com/usubioinfo/pyseqrna"
+Repository = "https://github.com/usubioinfo/pyseqrna"
 
 [project.scripts]
 pyseqrna = "pyseqrna.__main__:main"
