@@ -124,7 +124,7 @@ class PyFeatCountQuantifier(BaseQuantifier):
         elif "stranded" in section:
             self.stranded = self._normalize_stranded(section["stranded"])
         else:
-            self.stranded = "no"
+            self.stranded = "auto"
 
         if multi_mapping_mode is not None:
             self.multi_mapping_mode = self._normalize_mm_mode(multi_mapping_mode)

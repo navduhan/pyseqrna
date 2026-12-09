@@ -118,7 +118,7 @@ def create_pyfeatcount_parser() -> argparse.ArgumentParser:
         "--stranded",
         choices=["no", "yes", "reverse", "auto"],
         default=None,
-        help="Library strandedness ('no', 'yes', 'reverse', or 'auto') [default: pyfeatcount.ini (no)]",
+        help="Library strandedness ('no', 'yes', 'reverse', or 'auto') [default: pyfeatcount.ini (auto)]",
     )
     opt.add_argument("-q", "--min-mapq", type=int, default=None, help="Minimum MAPQ threshold [default: 10]")
     opt.add_argument("--min-overlap", type=int, default=None, help="Minimum overlapping bases [default: 1]")

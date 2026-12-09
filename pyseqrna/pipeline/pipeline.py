@@ -242,7 +242,7 @@ class Pipeline(
         cluster_no_log: bool = False,
         cluster_no_heatmap: bool = False,
         cluster_cmap: str = "vlag",
-        run_coexpression: bool = True,
+        run_coexpression: bool = False,
         coexpression_tool: str = "pycoexpression",
         coexpression_tightness: Optional[float] = None,
         coexpression_k_values: Optional[str] = None,

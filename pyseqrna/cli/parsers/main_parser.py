@@ -426,8 +426,8 @@ class MainParserMixin:
             "--run-coexpression",
             dest="run_coexpression",
             action=_BOOL_OPT,
-            default=True,
-            help="Disable gene co-expression analysis [enabled by default]",
+            default=False,
+            help="Run gene co-expression analysis [default: %(default)s]",
         )
         cx.add_argument(
             "--coexpression-tool",

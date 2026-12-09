@@ -121,8 +121,9 @@ class PyDiffExpWrapper(BaseDiffExp):
         self.tool_name = "pydiffexp"
 
         self.logger.info(
-            "PyDiffExp initialized (normalization=%s, dispersion=%s, test=%s, shrinkage=%s, subset=%s)",
+            "PyDiffExp initialized (normalization=%s, abundance=%s, dispersion=%s, test=%s, shrinkage=%s, subset=%s)",
             self.diffexp_normalization,
+            self.diffexp_abundance,
             self.diffexp_dispersion,
             self.diffexp_test,
             self.diffexp_shrinkage or "none",
@@ -196,6 +197,7 @@ class PyDiffExpWrapper(BaseDiffExp):
             design=self.design_formula,
             preset=base_preset,
             normalization=self.diffexp_normalization,
+            abundance=self.diffexp_abundance,
             dispersion=eff_disp,
             test=eff_test,
             lfc_shrink=self.diffexp_shrinkage,
@@ -216,6 +218,14 @@ class PyDiffExpWrapper(BaseDiffExp):
             df = df.rename(columns={"AveLogCPM": "logCPM"})
         if self.gene_column != "Gene" and "Gene" in df.columns:
             df = df.rename(columns={"Gene": self.gene_column})
+        if self.diffexp_abundance == "ave_log_cpm" and "logCPM" in df.columns and "baseMean" in df.columns:
+            cols = list(df.columns)
+            bm_idx = cols.index("baseMean")
+            lc_idx = cols.index("logCPM")
+            if lc_idx > bm_idx:
+                cols.pop(lc_idx)
+                cols.insert(bm_idx, "logCPM")
+                df = df.loc[:, cols]
         if res.shrunk_log2_fc is not None:
             df["unshrunk_logFC"] = res.log2_fc
         if res.s_value is not None:

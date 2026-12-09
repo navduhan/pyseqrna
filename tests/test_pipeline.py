@@ -297,4 +297,92 @@ def test_modern_cli_help_has_no_double_negatives_or_duplicate_aliases():
     assert de_args.add_gene_names is False
 
 
+def test_modern_help_formatter_strips_python310_312_boolean_optional_suffix():
+    """Simulate Python 3.10-3.12 BooleanOptionalAction appending ' (default: %(default)s)' to help."""
+    import argparse
+    from pyseqrna.cli.formatter import ModernHelpFormatter
+
+    parser = argparse.ArgumentParser(prog="pyseqrna", formatter_class=ModernHelpFormatter)
+    act_false = parser.add_argument(
+        "--paired",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable paired-end mode [default: %(default)s]",
+    )
+    act_true = parser.add_argument(
+        "--quality-trim",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Disable FastQC on trimmed reads [enabled by default]",
+    )
+    # Emulate Python 3.10-3.12 BooleanOptionalAction.__init__ behavior even on Python 3.13+
+    if act_false.help and " (default: %(default)s)" not in act_false.help:
+        act_false.help += " (default: %(default)s)"
+    if act_true.help and " (default: %(default)s)" not in act_true.help:
+        act_true.help += " (default: %(default)s)"
+
+    rendered = parser.format_help()
+    assert "[default: False]" not in rendered
+    assert "(default: False)" not in rendered
+    assert "(default: True)" not in rendered
+
+
+def test_harmonized_defaults_and_diffexp_abundance_wiring(tmp_path):
+    """Verify harmonized defaults (stranded=auto, run_coexpression=False, shrinkage=none) and diffexp_abundance."""
+    import numpy as np
+    import pandas as pd
+    from pyseqrna.modules.diffexp.pydiffexp_wrapper import PyDiffExpWrapper
+    from pyseqrna.modules.quantification.pyfeatcount.quantifier import PyFeatCountQuantifier
+    from pyseqrna.utils.pipeline_config import PipelineConfig
+
+    am = ArgumentManager()
+    parsed = am.parser.parse_args(["samples.tsv", "reads", "genome.fa", "genes.gtf"])
+    cfg = PipelineConfig.from_namespace(parsed)
+    assert cfg.clustering_coexp.run_coexpression is False
+    assert cfg.diffexp.diffexp_shrinkage == "none"
+
+    root_ini = os.path.join(os.path.dirname(os.path.dirname(__file__)), "input_file.ini")
+    ini_defaults = am._read_run_config(root_ini)
+    assert ini_defaults["run_coexpression"] is False
+    assert ini_defaults["diffexp_shrinkage"] == "none"
+
+    gff = tmp_path / "mini.gff3"
+    gff.write_text("chr1\tsrc\texon\t1\t100\t.\t+\t.\tParent=tx1;gene_id=G1\n", encoding="utf-8")
+    dummy_bam = tmp_path / "S1.bam"
+    dummy_bam.write_bytes(b"BAM\x01")
+    q = PyFeatCountQuantifier(
+        bam_dict={"S1": str(dummy_bam)},
+        annotation_file=str(gff),
+        out_dir=str(tmp_path / "qout"),
+        dryrun=True,
+    )
+    assert q.stranded == "auto"
+
+    rng = np.random.default_rng(42)
+    counts = pd.DataFrame(
+        {
+            "Gene": [f"G{i:02d}" for i in range(1, 21)],
+            "C1": rng.poisson(60, 20),
+            "C2": rng.poisson(62, 20),
+            "C3": rng.poisson(58, 20),
+            "T1": rng.poisson(120, 20),
+            "T2": rng.poisson(118, 20),
+            "T3": rng.poisson(124, 20),
+        }
+    )
+    meta = pd.DataFrame({"sample": ["C1", "C2", "C3", "T1", "T2", "T3"], "condition": ["Control"] * 3 + ["Treated"] * 3})
+    wrapper = PyDiffExpWrapper(
+        count_matrix_file=counts,
+        sample_info_file=meta,
+        comparisons=["Treated-Control"],
+        out_dir=str(tmp_path / "de_out"),
+        add_gene_names=False,
+        diffexp_abundance="ave_log_cpm",
+    )
+    model = wrapper._build_and_fit_model(counts, meta)
+    assert model.abundance_method == "ave_log_cpm"
+    df_out = wrapper._format_contrast_df(model, "Treated-Control")
+    assert df_out.columns.get_loc("logCPM") < df_out.columns.get_loc("baseMean")
+
+
 __author__ = "Naveen Duhan"

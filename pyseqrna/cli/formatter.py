@@ -139,8 +139,14 @@ class ModernHelpFormatter(argparse.RawDescriptionHelpFormatter):
     def _expand_help(self, action: argparse.Action) -> str:
         """Append ``(choices: ...)`` cleanly in the description when choices were compacted."""
         rendered = super()._expand_help(action)
-        if action.nargs == 0 and action.default is False and rendered.endswith(" [default: False]"):
-            rendered = rendered[: -len(" [default: False]")]
+        if isinstance(action, argparse.BooleanOptionalAction) and action.default in (True, False):
+            dup_suffix = f" (default: {action.default})"
+            if rendered.endswith(dup_suffix):
+                rendered = rendered[: -len(dup_suffix)]
+        if action.nargs == 0 and action.default is False:
+            for suffix in (" [default: False]", " (default: False)"):
+                if rendered.endswith(suffix):
+                    rendered = rendered[: -len(suffix)]
         if action.choices is not None and action.metavar is None:
             raw_joined = ",".join(str(c) for c in action.choices)
             if len(raw_joined) > 14 and "choices:" not in rendered.lower():

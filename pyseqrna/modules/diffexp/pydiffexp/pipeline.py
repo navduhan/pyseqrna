@@ -136,6 +136,8 @@ class DiffExpModel:
             `'tmm_tagwise_lrt'`, `'sparse_map_lrt'`, or `'tmmwsp_ql_ftest'`). Any explicit keyword
             below overrides the preset default.
         normalization: Optional override for normalization method.
+        abundance: Mean abundance summary covariate used for abundance-based independent
+            filtering (`'base_mean'` or `'ave_log_cpm'`, default `'base_mean'`).
         dispersion: Optional override for dispersion method.
         test: Optional override for hypothesis test method.
         lfc_shrink: Optional override for fold-change shrinkage (`'cauchy'`, `'normal'`, or `None`).
@@ -159,6 +161,7 @@ class DiffExpModel:
         reference_levels: Optional[Dict[str, str]] = None,
         preset: str = "median_map_wald",
         normalization: Optional[str] = None,
+        abundance: str = "base_mean",
         dispersion: Optional[str] = None,
         test: Optional[str] = None,
         lfc_shrink: Optional[str] = "_UNSET_",
@@ -185,10 +188,15 @@ class DiffExpModel:
             raise DataValidationError(f"Unknown preset '{preset}'. Available presets: {available_presets()}")
         base_cfg = WORKFLOW_PRESETS[p_key]
 
+        ab_key = str(abundance or "base_mean").strip().lower()
+        if ab_key not in {"base_mean", "ave_log_cpm"}:
+            raise DataValidationError(f"Unknown abundance metric '{abundance}'. Expected 'base_mean' or 'ave_log_cpm'.")
+
         self.preset = p_key
         self.design_formula = design
         self.reference_levels = dict(reference_levels or {})
         self.normalization_method: str = normalization or base_cfg["normalization"]
+        self.abundance_method: str = ab_key
         self.dispersion_method: str = dispersion or base_cfg["dispersion"]
         self.test_method: str = test or base_cfg["test"]
         self.lfc_shrink_method: Optional[str] = base_cfg["lfc_shrink"] if lfc_shrink == "_UNSET_" else lfc_shrink
@@ -441,9 +449,10 @@ class DiffExpModel:
         p_method = self.padj_method if padj_method is None else str(padj_method)
 
         if use_if:
+            filter_stat = res.ave_log_cpm if self.abundance_method == "ave_log_cpm" else res.base_mean
             padj_vec, _, _ = independent_filtering(
                 res.p_value,
-                res.base_mean,
+                filter_stat,
                 alpha=target_alpha,
                 method=p_method,
             )

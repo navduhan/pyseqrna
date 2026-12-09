@@ -129,7 +129,7 @@ class ClusteringCoexpressionConfig:
     cluster_no_log: bool = False
     cluster_no_heatmap: bool = False
     cluster_cmap: str = "vlag"
-    run_coexpression: bool = True
+    run_coexpression: bool = False
     coexpression_tool: str = "pycoexpression"
     coexpression_tightness: Optional[float] = None
     coexpression_k_values: Optional[str] = None
@@ -335,7 +335,7 @@ class PipelineConfig:
                 cluster_no_log=getattr(args, "cluster_no_log", False),
                 cluster_no_heatmap=getattr(args, "cluster_no_heatmap", False),
                 cluster_cmap=getattr(args, "cluster_cmap", "vlag"),
-                run_coexpression=getattr(args, "run_coexpression", True),
+                run_coexpression=getattr(args, "run_coexpression", False),
                 coexpression_tool=getattr(args, "coexpression_tool", "pycoexpression"),
                 coexpression_tightness=getattr(args, "coexpression_tightness", None),
                 coexpression_k_values=getattr(args, "coexpression_k_values", None),
