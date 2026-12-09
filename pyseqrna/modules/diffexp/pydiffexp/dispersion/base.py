@@ -118,57 +118,87 @@ class DispersionResult:
 def fit_parametric_trend(
     means: np.ndarray,
     dispersions: np.ndarray,
-    max_iter: int = 15,
+    max_iter: int = 11,
     tol: float = 1e-6,
 ) -> Tuple[Callable[[np.ndarray], np.ndarray], Dict[str, Any]]:
     """Fit parametric Gamma-family dispersion trend $\\alpha(\\mu) = a_0 + a_1 / \\mu$ via IRLS.
 
     Iteratively fits an identity-link Gamma GLM (`Var(y) = mu^2`, so IRLS weights are $1 / \\hat{\\alpha}^2$)
-    while excluding extreme residual outliers ($\\alpha / \\hat{\\alpha} \\notin [10^{-4}, 15]$) per step
-    (Love, Huber & Anders, 2014).
+    with step-halving feasibility protection while excluding extreme residual outliers
+    ($\\alpha / \\hat{\\alpha} \\notin (10^{-4}, 15)$) prior to each outer step (Love, Huber & Anders, 2014).
 
     Args:
         means: Positive mean expression values of shape (n_valid,).
         dispersions: Positive gene-wise dispersion estimates of shape (n_valid,).
-        max_iter: Maximum outlier-trimmed IRLS outer iterations.
-        tol: Relative parameter change convergence threshold.
+        max_iter: Maximum outlier-trimmed IRLS outer iterations (default 11, matching `iter <= 10`).
+        tol: Sum-of-squared log-parameter change convergence threshold.
 
     Returns:
-        Tuple `(trend_fn, {'a0': asympt_disp, 'a1': extra_pois})`.
+        Tuple `(trend_fn, {'fit_type': 'parametric', 'a0': asympt_disp, 'a1': extra_pois})`.
 
     Raises:
-        RuntimeError: If Gamma IRLS yields non-positive coefficients.
+        RuntimeError: If Gamma IRLS fails to converge or yields non-positive coefficients.
     """
-    m = np.asarray(means, dtype=np.float64)
+    m = np.maximum(np.asarray(means, dtype=np.float64), 1e-8)
     y = np.asarray(dispersions, dtype=np.float64)
-    coefs = np.array([max(float(np.median(y)), 1e-4), 1.0], dtype=np.float64)
-    keep = np.ones(m.size, dtype=bool)
+    coefs = np.array([0.1, 1.0], dtype=np.float64)
+    outer_converged = False
 
     for _ in range(max_iter):
-        if np.sum(keep) < 4:
+        pred_all = coefs[0] + coefs[1] / m
+        ratios = y / np.maximum(pred_all, 1e-15)
+        keep = (ratios > 1e-4) & (ratios < 15.0)
+        if int(np.sum(keep)) < 4:
             raise RuntimeError("Insufficient inlier genes for parametric dispersion trend")
-        x_sub = np.column_stack([np.ones(np.sum(keep)), 1.0 / np.maximum(m[keep], 1e-8)])
-        y_sub = y[keep]
+
+        x_sub = np.column_stack([np.ones(int(np.sum(keep)), dtype=np.float64), 1.0 / m[keep]])
+        y_sub = np.maximum(y[keep], 1e-15)
         old_coefs = coefs.copy()
 
-        # Inner Gamma identity-link IRLS steps
-        for _inner in range(10):
-            pred = x_sub @ coefs
-            if np.any(pred <= 0):
-                raise RuntimeError("Non-positive fitted values in parametric Gamma trend")
-            w = 1.0 / (pred**2)
+        # Inner Gamma(link="identity") IRLS with glm.fit step-halving and deviance convergence
+        beta_in = coefs.copy()
+        eta = x_sub @ beta_in
+        if np.any(eta <= 0.0):
+            beta_in = np.array([max(float(np.median(y_sub)), 1e-4), 1e-3], dtype=np.float64)
+            eta = x_sub @ beta_in
+        dev_prev = float(2.0 * np.sum((y_sub - eta) / eta - np.log(y_sub / eta)))
+        inner_converged = False
+
+        for _inner in range(25):
+            w = 1.0 / (eta**2)
             xtwx = x_sub.T @ (x_sub * w[:, None])
             xtwy = x_sub.T @ (w * y_sub)
-            coefs_cand = np.linalg.solve(xtwx + 1e-12 * np.eye(2), xtwy)
-            if np.any(coefs_cand <= 1e-10):
-                raise RuntimeError("Parametric dispersion coefficients became non-positive")
-            coefs = coefs_cand
+            try:
+                beta_cand = np.linalg.solve(xtwx, xtwy)
+            except np.linalg.LinAlgError:
+                beta_cand = np.linalg.lstsq(xtwx, xtwy, rcond=None)[0]
 
-        fitted_all = coefs[0] + coefs[1] / np.maximum(m, 1e-8)
-        ratios = y / fitted_all
-        keep = (ratios > 1e-4) & (ratios < 15.0)
-        if float(np.sum(np.log(coefs / old_coefs) ** 2)) < tol:
+            eta_cand = x_sub @ beta_cand
+            halvings = 0
+            while np.any(eta_cand <= 0.0) and halvings < 20:
+                beta_cand = 0.5 * (beta_cand + beta_in)
+                eta_cand = x_sub @ beta_cand
+                halvings += 1
+            if np.any(eta_cand <= 0.0):
+                raise RuntimeError("Non-positive fitted values in parametric Gamma trend")
+
+            dev_new = float(2.0 * np.sum((y_sub - eta_cand) / eta_cand - np.log(y_sub / eta_cand)))
+            beta_in = beta_cand
+            eta = eta_cand
+            if abs(dev_new - dev_prev) / (0.1 + abs(dev_new)) < 1e-8:
+                inner_converged = True
+                break
+            dev_prev = dev_new
+
+        coefs = beta_in
+        if not np.all(np.isfinite(coefs)) or np.any(coefs <= 0.0):
+            raise RuntimeError("Parametric dispersion coefficients became non-positive")
+        if inner_converged and float(np.sum(np.log(coefs / old_coefs) ** 2)) < tol:
+            outer_converged = True
             break
+
+    if not outer_converged:
+        raise RuntimeError("Parametric dispersion trend did not converge")
 
     a0, a1 = float(coefs[0]), float(coefs[1])
 

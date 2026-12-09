@@ -33,6 +33,7 @@ import pandas as pd
 
 from pyseqrna.modules.diffexp.pydiffexp import DiffExpDataset, build_design_matrix, fit_diffexp, normalize_counts
 from pyseqrna.modules.diffexp.pydiffexp.dispersion import estimate_dispersions
+from pyseqrna.modules.diffexp.pydiffexp.dispersion.base import fit_parametric_trend
 from pyseqrna.modules.diffexp.pydiffexp.dispersion.quasi_likelihood import squeeze_var
 from pyseqrna.modules.diffexp.pydiffexp.testing import run_contrast_test
 
@@ -182,3 +183,35 @@ def test_squeeze_var_small_df_moment_matching_and_structural_zero_df_propagation
     assert qlf_res.padj[0] < 0.05
     # Pure-null background genes (1..149) at n=2 per group should yield zero or near-zero false discoveries
     assert int(np.sum(qlf_res.padj[1:] < 0.05)) <= 2
+
+
+def test_parametric_dispersion_trend_with_outliers_and_small_df_kl_prior() -> None:
+    """Verify outlier-pretrimmed parametric Gamma IRLS and small-df KL-divergence MAP prior variance."""
+    rng = np.random.default_rng(20261210)
+    means = np.exp(rng.uniform(np.log(10.0), np.log(2000.0), size=1500))
+    true_a0, true_a1 = 0.09, 0.55
+    disps = (true_a0 + true_a1 / means) * np.exp(rng.normal(0.0, 0.35, size=1500))
+    # Inject extreme upper-tail dispersion outliers that would derail un-pretrimmed first-step IRLS
+    disps[:35] = rng.uniform(6.0, 12.0, size=35)
+
+    trend_fn, params = fit_parametric_trend(means, disps)
+    assert params["fit_type"] == "parametric"
+    assert 0.06 <= params["a0"] <= 0.13
+    assert 0.25 <= params["a1"] <= 0.95
+    assert np.all(trend_fn(np.array([10.0, 100.0, 1000.0])) > 0.0)
+
+    # Verify n=2 vs n=2 (df_residual = 2 <= 3) MAP estimation executes KL deconvolution cleanly
+    meta = pd.DataFrame({"sample": ["C1", "C2", "T1", "T2"], "condition": ["Ctrl", "Ctrl", "Trt", "Trt"]})
+    base_m = np.exp(rng.uniform(np.log(20.0), np.log(600.0), size=200))
+    alpha_g = (0.08 + 0.5 / base_m) * np.exp(rng.normal(0.0, 0.7, size=200))
+    r_p = (1.0 / alpha_g)[None, :]
+    mu_mat = np.broadcast_to(base_m[None, :], (4, 200))
+    counts = rng.negative_binomial(r_p, r_p / (r_p + mu_mat)).astype(float)
+    counts[:, 0] = [30.0, 35.0, 220.0, 240.0]
+
+    ds = DiffExpDataset(counts=counts, sample_metadata=meta)
+    model = fit_diffexp(ds, design="~ condition", reference_levels={"condition": "Ctrl"}, preset="median_map_wald")
+    assert model.dispersion_result_.prior_var is not None
+    assert model.dispersion_result_.prior_var >= 0.25
+    res = model.results("Trt-Ctrl")
+    assert res.padj[0] < 0.05

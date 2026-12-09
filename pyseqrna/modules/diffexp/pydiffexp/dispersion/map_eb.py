@@ -255,6 +255,7 @@ class MAPDispersionEstimator(BaseDispersionEstimator):
         alpha_trend = np.clip(trend_fn(bmean_nz), self.min_disp, max_disp)
 
         # Step 3: Empirical Bayes log-dispersion prior variance & outlier detection
+        log_resid = np.empty(0, dtype=np.float64)
         if np.sum(above_floor) >= 3:
             log_resid = np.log(alpha_gw[above_floor]) - np.log(alpha_trend[above_floor])
             mad_sd = float(median_abs_deviation(log_resid, scale=_NORMAL_MAD_SCALE, nan_policy="omit"))
@@ -267,6 +268,36 @@ class MAPDispersionEstimator(BaseDispersionEstimator):
 
         if self.prior_var is not None:
             prior_sigmasq = self.prior_var
+        elif 1 <= design.df_residual <= 3 and log_resid.size >= 10:
+            # Small-df (m - p <= 3) KL-divergence chi-squared deconvolution (Love, Huber & Anders, 2014)
+            brks = np.linspace(-10.0, 10.0, 41)
+            obs_in = log_resid[(log_resid > -10.0) & (log_resid < 10.0)]
+            if obs_in.size >= 10:
+                obs_hist, _ = np.histogram(obs_in, bins=brks, density=True)
+                rng_kl = np.random.default_rng(2)
+                base_chi = np.log(rng_kl.chisquare(df=float(design.df_residual), size=10000)) - np.log(
+                    float(design.df_residual)
+                )
+                z_norm = rng_kl.standard_normal(10000)
+                var_grid = np.linspace(0.0, 8.0, 200)
+                kls = np.empty(var_grid.size, dtype=np.float64)
+                obs_pos = obs_hist[obs_hist > 0.0]
+                min_obs = float(np.min(obs_pos)) if obs_pos.size > 0 else 1e-8
+                for gi, v_cand in enumerate(var_grid):
+                    sim = base_chi + np.sqrt(v_cand) * z_norm
+                    sim_in = sim[(sim > -10.0) & (sim < 10.0)]
+                    sim_hist, _ = np.histogram(sim_in, bins=brks, density=True)
+                    sim_pos = sim_hist[sim_hist > 0.0]
+                    small = min(min_obs, float(np.min(sim_pos))) if sim_pos.size > 0 else min_obs
+                    kls[gi] = float(np.sum(obs_hist * (np.log(obs_hist + small) - np.log(sim_hist + small))))
+                # Smooth KL curve with 9-point triangular moving window before taking argmin
+                kern = np.array([1, 2, 3, 4, 5, 4, 3, 2, 1], dtype=np.float64)
+                kern /= np.sum(kern)
+                kl_smooth = np.convolve(np.pad(kls, (4, 4), mode="edge"), kern, mode="valid")
+                prior_sigmasq = max(float(var_grid[int(np.argmin(kl_smooth))]), 0.25)
+            else:
+                sampling_var = float(polygamma(1, max(0.5, design.df_residual / 2.0)))
+                prior_sigmasq = max(obs_var - sampling_var, 0.25)
         else:
             sampling_var = float(polygamma(1, max(0.5, design.df_residual / 2.0)))
             prior_sigmasq = max(obs_var - sampling_var, 0.25)
