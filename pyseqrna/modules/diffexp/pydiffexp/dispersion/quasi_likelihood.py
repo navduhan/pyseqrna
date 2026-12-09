@@ -41,24 +41,21 @@ References:
 
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Tuple, Union
 
 import numpy as np
 from scipy.optimize import brentq
 from scipy.special import digamma, polygamma
-from scipy.stats import median_abs_deviation
 
 from ..dataset import DiffExpDataset
 from ..design import DesignSpec
 from ..exceptions import DataValidationError, DesignMatrixError
 from ..glm import fit_nb_glm
 from ..normalization.base import NormalizationResult
-from .base import BaseDispersionEstimator, DispersionResult, fit_local_lowess_trend
+from .base import BaseDispersionEstimator, DispersionResult
 from .profile_apl import ProfileAPLDispersionEstimator
 
 __author__ = "Naveen Duhan"
-
-_NORMAL_MAD_SCALE = 0.6744897501960817  # norm.ppf(0.75), equivalent to scale='normal'
 
 
 def _invert_trigamma(target: float) -> float:
@@ -87,63 +84,124 @@ def _invert_trigamma(target: float) -> float:
     return float(root[0]) if isinstance(root, tuple) else float(root)
 
 
+def _natural_cubic_spline_basis(x: np.ndarray, knots_all: np.ndarray) -> np.ndarray:
+    """Construct natural cubic regression spline basis with intercept matching R `splines::ns`.
+
+    Uses the Hastie, Tibshirani & Friedman (2009, Eq. 5.4-5.5) truncated-power natural spline
+    representation over ordered boundary and interior knots `knots_all` (`K >= 2` knots yields
+    `1 + (K - 1) = K` basis columns including the constant intercept, linear beyond boundary knots).
+    """
+    xv = np.asarray(x, dtype=np.float64)
+    k = len(knots_all)
+    if k < 2:
+        return np.column_stack([np.ones_like(xv), xv])
+    cols = [np.ones_like(xv), xv]
+    xi_km1 = knots_all[-2]
+    xi_k = knots_all[-1]
+    denom_last = max(xi_k - xi_km1, 1e-12)
+
+    def _d_func(knot_j: float) -> np.ndarray:
+        t1 = np.maximum(0.0, xv - knot_j) ** 3
+        t2 = np.maximum(0.0, xv - xi_k) ** 3
+        return (t1 - t2) / max(xi_k - knot_j, 1e-12)
+
+    if k > 2:
+        d_km1 = (np.maximum(0.0, xv - xi_km1) ** 3 - np.maximum(0.0, xv - xi_k) ** 3) / denom_last
+        for j in range(k - 2):
+            cols.append(_d_func(float(knots_all[j])) - d_km1)
+    return np.column_stack(cols)
+
+
 def squeeze_var(
     s2: np.ndarray,
-    df_residual: int,
+    df_residual: Union[int, float, np.ndarray],
     covariate: np.ndarray | None = None,
     robust_winsor_tail: Tuple[float, float] = (0.05, 0.10),
 ) -> Tuple[np.ndarray, np.ndarray, float]:
     """Shrink gene-level residual variances $s_j^2$ via Smyth (2004) Empirical Bayes F-moderation.
 
-    Models $s_j^2 \\mid \\sigma_j^2 \\sim \\sigma_j^2 \\chi^2_d / d$ with scaled inverse-$\\chi^2$ prior
-    on $\\sigma_j^2$, estimating prior degrees of freedom $d_0$ and bias-corrected prior scale
-    $s_{0j}^2$ from log-variance residuals via exact digamma/trigamma moment equations.
+    Implements the exact `limma::fitFDist` / `squeezeVar` log-F moment matching algorithm
+    (Smyth, 2004; Lun, Chen & Smyth, 2016; Lun & Smyth, 2017), supporting per-gene residual
+    degrees of freedom `df_residual` (including zero-df genes from structural all-zero groups)
+    and natural cubic regression spline trend estimation across `covariate`.
 
     Args:
         s2: Non-negative residual variance / quasi-dispersion estimates of shape `(n_valid,)`.
-        df_residual: Residual degrees of freedom $d = N - K \\ge 1$.
+        df_residual: Scalar or per-gene array of residual degrees of freedom $d_j \\ge 0$.
         covariate: Optional abundance covariate (e.g., `ave_log_cpm`) for trended prior scale $s_{0j}^2$.
-        robust_winsor_tail: Lower and upper tail quantiles Winsorized when estimating excess log-variance.
+        robust_winsor_tail: Retained for API compatibility.
 
     Returns:
         Tuple `(s2_post, s2_prior, df_prior)`.
     """
-    d = float(max(1, df_residual))
-    s2_floored = np.maximum(np.asarray(s2, dtype=np.float64), 1e-8)
-    z = np.log(s2_floored)
+    del robust_winsor_tail
+    s2_arr = np.asarray(s2, dtype=np.float64)
+    n = s2_arr.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64), 0.0
 
-    # Expected mean and variance of log(chi^2_d / d)
-    e_log_chisq = float(digamma(d / 2.0) - np.log(d / 2.0))
-    v_log_chisq = float(polygamma(1, d / 2.0))
+    df_arr = np.broadcast_to(np.asarray(df_residual, dtype=np.float64), s2_arr.shape).copy()
+    ok = np.isfinite(s2_arr) & (s2_arr > -1e-15) & np.isfinite(df_arr) & (df_arr > 1e-15)
+    nok = int(np.sum(ok))
+    if nok <= 1:
+        s2_clean = np.maximum(np.where(np.isfinite(s2_arr), s2_arr, 1.0), 1e-8)
+        return s2_clean.copy(), s2_clean.copy(), 0.0
 
-    if covariate is not None and s2_floored.size >= 12:
-        # Fit smooth LOWESS trend on exp(z) vs shifted positive covariate
-        cov_arr = np.asarray(covariate, dtype=np.float64)
-        shifted_cov = np.exp(cov_arr - np.min(cov_arr)) + 1.0
-        trend_fn, _ = fit_local_lowess_trend(shifted_cov, np.exp(z), span=0.45, n_knots=48)
-        z_trend = np.log(np.maximum(trend_fn(shifted_cov), 1e-8))
+    x_ok = np.maximum(s2_arr[ok], 0.0)
+    med_x = float(np.median(x_ok))
+    if med_x <= 0.0:
+        med_x = 1.0
+    x_ok = np.maximum(x_ok, 1e-5 * med_x)
+    df_ok = df_arr[ok]
+
+    z_ok = np.log(x_ok)
+    e_ok = z_ok + (np.log(df_ok / 2.0) - digamma(df_ok / 2.0))
+
+    use_cov = False
+    cov_clean = np.empty(0, dtype=np.float64)
+    if covariate is not None:
+        cov_raw = np.asarray(covariate, dtype=np.float64)
+        fin_c = np.isfinite(cov_raw)
+        cov_clean = cov_raw.copy()
+        if not np.all(fin_c) and np.any(fin_c):
+            c_min, c_max = float(np.min(cov_raw[fin_c])), float(np.max(cov_raw[fin_c]))
+            cov_clean[cov_raw == -np.inf] = c_min - 1.0
+            cov_clean[cov_raw == np.inf] = c_max + 1.0
+        splinedf = 1 + int(nok >= 3) + int(nok >= 6) + int(nok >= 30)
+        splinedf = min(splinedf, int(np.unique(cov_clean[ok]).size))
+        use_cov = splinedf >= 2
+
+    if use_cov:
+        cov_ok = cov_clean[ok]
+        # splinedf degrees of freedom (excluding intercept) -> splinedf + 1 knots total
+        probs = np.linspace(0.0, 1.0, splinedf + 1)
+        knots = np.unique(np.quantile(cov_ok, probs))
+        if knots.size >= 2:
+            b_ok = _natural_cubic_spline_basis(cov_ok, knots)
+            coef, _, rank, _ = np.linalg.lstsq(b_ok, e_ok, rcond=None)
+            b_all = _natural_cubic_spline_basis(cov_clean, knots)
+            emean_all = b_all @ coef
+            resid_ok = e_ok - (b_ok @ coef)
+            evar = float(np.sum(resid_ok**2)) / float(max(1, nok - int(rank)))
+        else:
+            emean_all = np.full(n, float(np.mean(e_ok)), dtype=np.float64)
+            evar = float(np.sum((e_ok - np.mean(e_ok)) ** 2)) / float(max(1, nok - 1))
     else:
-        z_trend = np.full_like(z, float(np.median(z)))
+        mean_e = float(np.mean(e_ok))
+        emean_all = np.full(n, mean_e, dtype=np.float64)
+        evar = float(np.sum((e_ok - mean_e) ** 2)) / float(max(1, nok - 1))
 
-    resid = z - z_trend
-    lo_q, hi_q = np.quantile(resid, [robust_winsor_tail[0], 1.0 - robust_winsor_tail[1]])
-    resid_win = np.clip(resid, lo_q, hi_q)
-    mad_sd = float(median_abs_deviation(resid, scale=_NORMAL_MAD_SCALE, nan_policy="omit"))
-    emp_var = max(float(np.var(resid_win, ddof=1)) if resid.size > 1 else 0.0, 0.5 * (mad_sd**2))
-
-    excess_trigamma = emp_var - v_log_chisq
-    if excess_trigamma <= 1e-6:
-        # Essentially homogeneous quasi-dispersions: strong shrinkage (d0 = 1e4 finite cap for F-dist stability)
-        d0 = 1e4
+    excess_trigamma = evar - float(np.mean(polygamma(1, df_ok / 2.0)))
+    if excess_trigamma > 1e-7:
+        d0 = min(1e6, 2.0 * _invert_trigamma(excess_trigamma))
+        s2_prior = np.exp(emean_all + (digamma(d0 / 2.0) - np.log(d0 / 2.0)))
     else:
-        d0 = min(1e4, 2.0 * _invert_trigamma(excess_trigamma))
+        d0 = 1e6
+        s2_prior = np.exp(emean_all) if use_cov else np.full(n, float(np.mean(x_ok)), dtype=np.float64)
 
-    # Digamma bias correction for log(s0^2): E[z] = log(s0^2) + e_log_chisq - (digamma(d0/2) - log(d0/2))
-    e_prior_term = float(digamma(d0 / 2.0) - np.log(d0 / 2.0))
-    mean_shift = float(np.mean(resid_win)) - e_log_chisq + e_prior_term
-    s2_prior = np.exp(z_trend + mean_shift)
-
-    s2_post = (d0 * s2_prior + d * s2_floored) / (d0 + d)
+    df_nonneg = np.where(np.isfinite(df_arr) & (df_arr > 0.0), df_arr, 0.0)
+    s2_nonneg = np.where(np.isfinite(s2_arr) & (s2_arr > 0.0), s2_arr, 0.0)
+    s2_post = (d0 * s2_prior + df_nonneg * s2_nonneg) / np.maximum(d0 + df_nonneg, 1e-12)
     return s2_post, s2_prior, float(d0)
 
 
@@ -239,18 +297,23 @@ class QuasiLikelihoodDispersionEstimator(BaseDispersionEstimator):
         # Adjust per-gene residual degrees of freedom for structural all-zero fitted groups
         # (Lun & Smyth, 2017, Nucleic Acids Research, 45(15), e139).
         df_eff = np.full(v_idx.size, float(design.df_residual), dtype=np.float64)
-        has_dead = np.any(glm_fit.mu <= 2e-4, axis=0)
+        zerofit = (glm_fit.mu <= 2e-4) & (counts[:, v_idx] < 1e-4)
+        has_dead = np.any(zerofit, axis=0)
         if np.any(has_dead):
             for local_g in np.flatnonzero(has_dead):
-                alive = glm_fit.mu[:, local_g] > 2e-4
+                alive = ~zerofit[:, local_g]
                 n_alive = int(np.sum(alive))
-                if n_alive > 0:
+                if n_alive == 0:
+                    df_eff[local_g] = 0.0
+                else:
                     rk = int(np.linalg.matrix_rank(design.matrix[alive, :]))
-                    df_eff[local_g] = float(max(1, n_alive - rk))
-        s2_raw = glm_fit.deviance / df_eff
+                    df_eff[local_g] = float(max(0, n_alive - rk))
+        s2_raw = np.where(df_eff > 0.0, glm_fit.deviance / np.maximum(df_eff, 1.0), 0.0)
         cov_vec = normalization.ave_log_cpm[v_idx] if self.abundance_trend else None
-        s2_post, s2_prior, df_prior = squeeze_var(s2_raw, design.df_residual, covariate=cov_vec)
+        s2_post, s2_prior, df_prior = squeeze_var(s2_raw, df_eff, covariate=cov_vec)
 
+        df_res_full = np.full(n_genes, float(design.df_residual), dtype=np.float64)
+        df_res_full[v_idx] = df_eff
         s2_raw_full[v_idx] = s2_raw
         s2_prior_full[v_idx] = s2_prior
         s2_post_full[v_idx] = s2_post
@@ -266,6 +329,7 @@ class QuasiLikelihoodDispersionEstimator(BaseDispersionEstimator):
             ql_s2_post=s2_post_full,
             ql_df_prior=df_prior,
             ql_df_residual=design.df_residual,
+            ql_df_residual_vec=df_res_full,
             trend_params=nb_trend_res.trend_params,
         )
 

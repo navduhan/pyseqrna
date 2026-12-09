@@ -149,11 +149,14 @@ class TreatTester(BaseHypothesisTester):
             ql_df_p = float(dispersion.ql_df_prior)
             s2_scale = np.sqrt(np.where(np.isfinite(ql_s2_arr), np.maximum(ql_s2_arr, 1e-8), 1.0))
             se = se * s2_scale
-            df_tot = float(design.df_residual) + ql_df_p
-            df_denom: Optional[np.ndarray] = np.full(dataset.n_genes, df_tot, dtype=np.float64)
+            df_res_arr = (
+                np.asarray(dispersion.ql_df_residual_vec, dtype=np.float64)
+                if dispersion.ql_df_residual_vec is not None and len(dispersion.ql_df_residual_vec) == dataset.n_genes
+                else np.full(dataset.n_genes, float(design.df_residual), dtype=np.float64)
+            )
+            df_denom: Optional[np.ndarray] = np.maximum(df_res_arr + ql_df_p, 1e-6)
         else:
             use_ql_t = False
-            df_tot = float("inf")
             df_denom = None
 
         n_genes = dataset.n_genes
@@ -171,13 +174,13 @@ class TreatTester(BaseHypothesisTester):
         stat[valid] = np.sign(lfc[valid]) * np.maximum(0.0, t_minus)
 
         if tau == 0.0:
-            if use_ql_t:
-                pval[valid] = 2.0 * t_dist.sf(abs_lfc / se_v, df=df_tot)
+            if use_ql_t and df_denom is not None:
+                pval[valid] = 2.0 * t_dist.sf(abs_lfc / se_v, df=df_denom[valid])
             else:
                 pval[valid] = 2.0 * norm.sf(abs_lfc / se_v)
         else:
-            if use_ql_t:
-                p_raw = t_dist.sf(t_minus, df=df_tot) + t_dist.sf(t_plus, df=df_tot)
+            if use_ql_t and df_denom is not None:
+                p_raw = t_dist.sf(t_minus, df=df_denom[valid]) + t_dist.sf(t_plus, df=df_denom[valid])
             else:
                 p_raw = norm.sf(t_minus) + norm.sf(t_plus)
             pval[valid] = np.clip(p_raw, 0.0, 1.0)

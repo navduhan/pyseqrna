@@ -85,6 +85,40 @@ def cox_reid_apl(
     m = np.maximum(np.asarray(mu, dtype=np.float64), 1e-12)
     x_mat = np.asarray(design, dtype=np.float64)
 
+    # Bound 3D (n_grid, n_samples, chunk) working memory to <= ~32 MB across arbitrarily large cohorts
+    if theta.ndim == 2 and y.ndim == 2 and theta.shape[0] * y.shape[0] * y.shape[1] > 4_000_000 and y.shape[1] > 256:
+        n_grid_dim, n_genes_total = theta.shape[0], y.shape[1]
+        chunk = max(256, min(2048, 4_000_000 // max(1, n_grid_dim * y.shape[0])))
+        if chunk < n_genes_total:
+            out = np.empty((n_grid_dim, n_genes_total), dtype=np.float64)
+            p_arr = (
+                np.asarray(prior_mean_log_alpha, dtype=np.float64)
+                if (use_prior and prior_mean_log_alpha is not None)
+                else None
+            )
+            w_arr = np.asarray(weights, dtype=np.float64) if weights is not None else None
+            for start in range(0, n_genes_total, chunk):
+                end = min(start + chunk, n_genes_total)
+                th_c = theta if theta.shape[1] == 1 else theta[:, start:end]
+                p_c = (
+                    (p_arr if p_arr.ndim == 0 or p_arr.shape[-1] == 1 else p_arr[..., start:end])
+                    if p_arr is not None
+                    else None
+                )
+                w_c = w_arr[:, start:end] if w_arr is not None else None
+                out[:, start:end] = cox_reid_apl(
+                    log_alpha=th_c,
+                    counts=y[:, start:end],
+                    mu=m[:, start:end],
+                    design=x_mat,
+                    prior_mean_log_alpha=p_c,
+                    prior_var_log_alpha=prior_var_log_alpha,
+                    use_prior=use_prior,
+                    use_cox_reid=use_cox_reid,
+                    weights=w_c,
+                )
+            return out
+
     alpha = np.exp(np.clip(theta, -35.0, 20.0))
     # Expand sample axis at -2: shape (..., n_samples, n_genes)
     alpha_exp = np.expand_dims(alpha, axis=-2)
@@ -160,6 +194,40 @@ def cox_reid_apl_derivative(
     y = np.asarray(counts, dtype=np.float64)
     m = np.maximum(np.asarray(mu, dtype=np.float64), 1e-12)
     x_mat = np.asarray(design, dtype=np.float64)
+
+    # Bound 3D (n_grid, n_samples, chunk) working memory to <= ~32 MB across arbitrarily large cohorts
+    if theta.ndim == 2 and y.ndim == 2 and theta.shape[0] * y.shape[0] * y.shape[1] > 4_000_000 and y.shape[1] > 256:
+        n_grid_dim, n_genes_total = theta.shape[0], y.shape[1]
+        chunk = max(256, min(2048, 4_000_000 // max(1, n_grid_dim * y.shape[0])))
+        if chunk < n_genes_total:
+            out = np.empty((n_grid_dim, n_genes_total), dtype=np.float64)
+            p_arr = (
+                np.asarray(prior_mean_log_alpha, dtype=np.float64)
+                if (use_prior and prior_mean_log_alpha is not None)
+                else None
+            )
+            w_arr = np.asarray(weights, dtype=np.float64) if weights is not None else None
+            for start in range(0, n_genes_total, chunk):
+                end = min(start + chunk, n_genes_total)
+                th_c = theta if theta.shape[1] == 1 else theta[:, start:end]
+                p_c = (
+                    (p_arr if p_arr.ndim == 0 or p_arr.shape[-1] == 1 else p_arr[..., start:end])
+                    if p_arr is not None
+                    else None
+                )
+                w_c = w_arr[:, start:end] if w_arr is not None else None
+                out[:, start:end] = cox_reid_apl_derivative(
+                    log_alpha=th_c,
+                    counts=y[:, start:end],
+                    mu=m[:, start:end],
+                    design=x_mat,
+                    prior_mean_log_alpha=p_c,
+                    prior_var_log_alpha=prior_var_log_alpha,
+                    use_prior=use_prior,
+                    use_cox_reid=use_cox_reid,
+                    weights=w_c,
+                )
+            return out
 
     alpha = np.exp(np.clip(theta, -35.0, 20.0))
     alpha_exp = np.expand_dims(alpha, axis=-2)

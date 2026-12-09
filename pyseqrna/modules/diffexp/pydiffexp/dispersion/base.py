@@ -88,6 +88,7 @@ class DispersionResult:
     ql_s2_post: Optional[np.ndarray] = None
     ql_df_prior: Optional[float] = None
     ql_df_residual: Optional[int] = None
+    ql_df_residual_vec: Optional[np.ndarray] = None
     trend_params: Dict[str, Any] = field(default_factory=dict)
 
     def to_gene_dataframe(self, gene_names: Optional[list[str]] = None) -> pd.DataFrame:

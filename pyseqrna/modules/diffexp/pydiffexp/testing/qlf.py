@@ -130,14 +130,32 @@ class QLFTester(BaseHypothesisTester):
         if dispersion.ql_s2_post is not None and dispersion.ql_df_prior is not None:
             s2_post = dispersion.ql_s2_post
             df_prior = float(dispersion.ql_df_prior)
+            df_res_vec = (
+                np.asarray(dispersion.ql_df_residual_vec, dtype=np.float64)
+                if dispersion.ql_df_residual_vec is not None and len(dispersion.ql_df_residual_vec) == n_genes
+                else np.full(n_genes, float(design.df_residual), dtype=np.float64)
+            )
         else:
             s2_post = np.full(n_genes, np.nan, dtype=np.float64)
+            df_res_vec = np.full(n_genes, float(design.df_residual), dtype=np.float64)
             v_mask = np.isfinite(fit_full.deviance)
             v_idx = np.flatnonzero(v_mask)
             if v_idx.size > 0:
-                s2_raw = fit_full.deviance[v_idx] / float(design.df_residual)
-                s2_sq, _, df_prior = squeeze_var(s2_raw, design.df_residual, covariate=normalization.ave_log_cpm[v_idx])
+                zerofit = (fit_full.mu[:, v_idx] <= 2e-4) & (dataset.counts[:, v_idx] < 1e-4)
+                df_eff = np.full(v_idx.size, float(design.df_residual), dtype=np.float64)
+                if np.any(zerofit):
+                    for lg in np.flatnonzero(np.any(zerofit, axis=0)):
+                        alive = ~zerofit[:, lg]
+                        n_alive = int(np.sum(alive))
+                        df_eff[lg] = (
+                            0.0
+                            if n_alive == 0
+                            else float(max(0, n_alive - int(np.linalg.matrix_rank(design.matrix[alive, :]))))
+                        )
+                s2_raw = np.where(df_eff > 0.0, fit_full.deviance[v_idx] / np.maximum(df_eff, 1.0), 0.0)
+                s2_sq, _, df_prior = squeeze_var(s2_raw, df_eff, covariate=normalization.ave_log_cpm[v_idx])
                 s2_post[v_idx] = s2_sq
+                df_res_vec[v_idx] = df_eff
             else:
                 df_prior = 0.0
 
@@ -180,14 +198,14 @@ class QLFTester(BaseHypothesisTester):
 
         se = se * np.sqrt(np.where(np.isfinite(s2_post), np.maximum(s2_post, 1e-8), 1.0))
 
-        df_total = float(design.df_residual) + df_prior
+        df_total_vec = np.maximum(df_res_vec + df_prior, 1e-6)
         f_stat = np.full(n_genes, np.nan, dtype=np.float64)
         pval = np.full(n_genes, np.nan, dtype=np.float64)
 
         valid = np.isfinite(fit_full.deviance) & np.isfinite(fit_null.deviance) & np.isfinite(s2_post) & (s2_post > 0)
         lr_dev = np.maximum(0.0, fit_null.deviance[valid] - fit_full.deviance[valid])
         f_stat[valid] = (lr_dev / float(max(1, df_test))) / s2_post[valid]
-        pval[valid] = f_dist.sf(f_stat[valid], dfn=max(1, df_test), dfd=df_total)
+        pval[valid] = f_dist.sf(f_stat[valid], dfn=max(1, df_test), dfd=df_total_vec[valid])
 
         all_zero_global = np.sum(dataset.counts, axis=0) == 0.0
         if self.reduced_formula is None:
@@ -211,5 +229,5 @@ class QLFTester(BaseHypothesisTester):
             padj=bh_fdr_adjust(pval),
             cooks_outlier=np.zeros(n_genes, dtype=bool),
             df_test=max(1, df_test),
-            df_denom=np.full(n_genes, df_total, dtype=np.float64),
+            df_denom=df_total_vec,
         )

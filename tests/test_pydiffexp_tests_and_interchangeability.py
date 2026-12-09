@@ -31,8 +31,9 @@ Classes / Functions / Exceptions:
 import numpy as np
 import pandas as pd
 
-from pyseqrna.modules.diffexp.pydiffexp import DiffExpDataset, build_design_matrix, normalize_counts
+from pyseqrna.modules.diffexp.pydiffexp import DiffExpDataset, build_design_matrix, fit_diffexp, normalize_counts
 from pyseqrna.modules.diffexp.pydiffexp.dispersion import estimate_dispersions
+from pyseqrna.modules.diffexp.pydiffexp.dispersion.quasi_likelihood import squeeze_var
 from pyseqrna.modules.diffexp.pydiffexp.testing import run_contrast_test
 
 __author__ = "Naveen Duhan"
@@ -137,3 +138,47 @@ def test_cooks_outlier_masking_and_large_cohort_replacement() -> None:
     res_l = run_contrast_test(ds_large, des_large, norm_l, disp_l, "KO-WT", method="wald", cooks_cutoff=True)
     assert np.isfinite(res_l.p_value[0])
     assert res_l.p_value[0] > 0.1
+
+
+def test_squeeze_var_small_df_moment_matching_and_structural_zero_df_propagation() -> None:
+    """Verify squeeze_var recovers true finite df_prior at df_residual=2 and propagates zero-group df_eff."""
+    rng = np.random.default_rng(202612)
+    n_genes = 4000
+    true_d0 = 6.0
+    true_s0 = 1.25
+    df_res = 2.0  # n=2 per group in a two-group design -> df_residual = 2
+
+    # Under Smyth (2004), s_j^2 | sigma_j^2 ~ s_0^2 * F(df_res, d0) marginally
+    f_draws = rng.f(dfnum=df_res, dfden=true_d0, size=n_genes)
+    s2_sim = true_s0 * f_draws
+    cov = rng.uniform(-1.0, 8.0, size=n_genes)
+
+    s2_post, s2_prior, d0_hat = squeeze_var(s2_sim, df_residual=df_res, covariate=cov)
+    # Without biased Winsorization against unwinsorized trigamma(d/2), d0_hat must recover true_d0 closely
+    assert 4.5 <= d0_hat <= 8.0, f"Expected d0_hat near {true_d0}, got {d0_hat}"
+    assert 1.05 <= float(np.median(s2_prior)) <= 1.45
+    assert np.all(np.isfinite(s2_post)) and np.all(s2_post > 0.0)
+
+    # Structural all-zero group in n=2 vs n=2: gene 0 has [0, 0] in WT and [120, 140] in KO
+    # Lun & Smyth (2017): WT group is structurally zero -> only 2 alive samples with rank-1 subdesign -> df_eff = 1
+    meta = pd.DataFrame({"sample": ["W1", "W2", "K1", "K2"], "condition": ["WT", "WT", "KO", "KO"]})
+    counts = rng.negative_binomial(10.0, 10.0 / (10.0 + 80.0), size=(4, 150)).astype(float)
+    counts[0, 0] = 0.0
+    counts[1, 0] = 0.0
+    counts[2, 0] = 120.0
+    counts[3, 0] = 140.0
+
+    ds = DiffExpDataset(counts=counts, sample_metadata=meta)
+    model = fit_diffexp(ds, design="~ condition", reference_levels={"condition": "WT"}, preset="tmm_ql_ftest")
+    assert model.dispersion_result_.ql_df_residual_vec is not None
+    assert model.dispersion_result_.ql_df_residual_vec[0] == 1.0
+    assert model.dispersion_result_.ql_df_residual_vec[1] == 2.0
+
+    qlf_res = model.results("KO-WT", test="qlf")
+    treat_res = model.results("KO-WT", test="treat", lfc_threshold=0.585)
+    assert qlf_res.df_denom is not None and treat_res.df_denom is not None
+    assert np.isclose(qlf_res.df_denom[1] - qlf_res.df_denom[0], 1.0)
+    assert np.isclose(treat_res.df_denom[1] - treat_res.df_denom[0], 1.0)
+    assert qlf_res.padj[0] < 0.05
+    # Pure-null background genes (1..149) at n=2 per group should yield zero or near-zero false discoveries
+    assert int(np.sum(qlf_res.padj[1:] < 0.05)) <= 2
