@@ -378,6 +378,17 @@ class PyFeatCountQuantifier(BaseQuantifier):
                 100.0 * float(summary_meta.get("Sense_Fraction", 0.5)),
                 100.0 * float(summary_meta.get("Antisense_Fraction", 0.5)),
             )
+        missing_ann = int(summary_meta.get("Annotation_Contigs_Missing_In_BAM", 0) or 0)
+        unann_bam = int(summary_meta.get("BAM_Contigs_Unannotated", 0) or 0)
+        if missing_ann > 0 or unann_bam > 0:
+            self.logger.warning(
+                "Sample %s partially overlapping assembly contigs: %d shared annotated contigs, "
+                "%d annotation contigs absent from BAM @SQ, %d BAM @SQ contigs without annotated features",
+                safe_sid,
+                int(summary_meta.get("Shared_Contigs", 0) or 0),
+                missing_ann,
+                unann_bam,
+            )
         return gene_counts, summary_meta
 
     def _process_sample(self, sample_id: str, bam_file: str) -> Dict[str, int]:

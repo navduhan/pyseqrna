@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -463,21 +464,63 @@ class SlurmHelpersMixin:
             "dirty": dirty,
         }
 
+    def _record_reused_stage(self, stage_name: str, metadata: Optional[Dict[str, Any]]) -> None:
+        """Record the stored settings and provenance of a checkpoint-reused stage for run-record auditing."""
+        reused = getattr(self, "_reused_stages", None)
+        if not isinstance(reused, dict):
+            reused = {}
+            setattr(self, "_reused_stages", reused)
+        meta = metadata or {}
+        reused[stage_name] = {
+            "tool": meta.get("tool") or meta.get("method"),
+            "completion_time": meta.get("completion_time"),
+            "settings_fingerprint": meta.get("settings_fingerprint"),
+            "output_file": meta.get("output_file"),
+        }
+
+    def _collect_stage_provenance(self) -> Dict[str, Any]:
+        """Extract recorded provenance and settings fingerprints across completed checkpoint stages."""
+        ckpt = getattr(self, "checkpoint_manager", None)
+        if ckpt is None:
+            return {}
+        reused = getattr(self, "_reused_stages", None) or {}
+        provenance: Dict[str, Any] = {}
+        for stage_name, meta in (ckpt.stage_metadata or {}).items():
+            if not isinstance(meta, dict):
+                continue
+            provenance[stage_name] = {
+                "tool": meta.get("tool") or meta.get("method"),
+                "completion_time": meta.get("completion_time"),
+                "settings_fingerprint": meta.get("settings_fingerprint"),
+                "output_file": meta.get("output_file"),
+                "reused_in_current_attempt": stage_name in reused,
+            }
+        return provenance
+
     def _write_run_record(self, success: bool, error: Optional[str] = None) -> Path:
-        """Write a structured ``pyseqrna_run_record.json`` file for reproducibility and support."""
+        """Write ``pyseqrna_run_record.json`` and an immutable per-attempt record under ``run_records/``."""
         record_dir_str = getattr(self, "preview_output_dir", self.output_dir) if self.dryrun else self.output_dir
         output_dir = Path(record_dir_str)
         output_dir.mkdir(parents=True, exist_ok=True)
         record_name = "pyseqrna_dry_run_record.json" if self.dryrun else "pyseqrna_run_record.json"
         run_record_path = output_dir / record_name
+        now_dt = datetime.now()
+        attempt_id = f"{now_dt.strftime('%Y%m%dT%H%M%S_%f')}_pid{os.getpid()}"
+        attempt_record_path: Optional[Path] = None
+        if not self.dryrun:
+            history_dir = output_dir / "run_records"
+            history_dir.mkdir(parents=True, exist_ok=True)
+            attempt_record_path = history_dir / f"pyseqrna_run_record_{attempt_id}.json"
 
         payload = {
             "schema_version": 1,
             "pipeline": "pyseqrna",
             "pyseqrna_version": __version__,
+            "attempt_id": attempt_id,
+            "attempt_record_file": str(attempt_record_path) if attempt_record_path is not None else None,
             "success": bool(success),
             "error": error,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": now_dt.isoformat(),
             "platform": {
                 "system": platform.system(),
                 "release": platform.release(),
@@ -513,14 +556,16 @@ class SlurmHelpersMixin:
                 "diffexp": self.diffexp_tool,
             },
             "effective_settings": self._report_config(),
+            "reused_stages": getattr(self, "_reused_stages", {}) or {},
+            "stage_provenance": self._collect_stage_provenance(),
             "completed_stages": self.checkpoint_manager.get_completed_stages() if self.checkpoint_manager else [],
             "executed_operations": self.dry_run_manager.executed_operations if self.dry_run_manager else [],
         }
 
-        run_record_path.write_text(
-            json.dumps(self._convert_numpy_for_json(payload), indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        serialized = json.dumps(self._convert_numpy_for_json(payload), indent=2, sort_keys=True)
+        if attempt_record_path is not None:
+            attempt_record_path.write_text(serialized, encoding="utf-8")
+        run_record_path.write_text(serialized, encoding="utf-8")
         self.logger.info(f"Wrote structured run record: {run_record_path}")
         return run_record_path
 

@@ -299,6 +299,9 @@ class CheckpointManager:
             self.completed_stages.discard(stage_name)
             self.stage_metadata.pop(stage_name, None)
             self.stage_directories.pop(stage_name, None)  # Remove directory mapping
+        if any(s in {"differential", "gene_ontology", "pathway_enrichment"} for s in stages_to_clear):
+            for extra_substage in ("reactome_pathway", "interpro_domains", "anatomy_ontology"):
+                self.stage_metadata.pop(extra_substage, None)
         self.save_checkpoint()
         self.logger.info(f"Marked stage '{stage}' as incomplete")
         if len(stages_to_clear) > 1:

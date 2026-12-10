@@ -43,7 +43,14 @@ Common external tools include FastQC, Trim Galore, Trimmomatic, Flexbar, STAR, H
 
 ## Quick Start
 
-The repository ships with a self-contained 6-sample paired-end Quick Start dataset under `examples/quickstart/` (3 `Control` vs. 3 `Treated` replicates across 15 two-exon genes, with `GENE01` and `GENE02` simulated 4-fold up-regulated and `GENE03` simulated 4-fold down-regulated) wired directly into `input_file.ini` (`slurm = False`):
+The repository ships with a self-contained 6-sample paired-end Quick Start dataset under `examples/quickstart/` (3 `Control` vs. 3 `Treated` replicates across 15 two-exon genes, with `GENE01` and `GENE02` simulated 4-fold up-regulated and `GENE03` simulated 4-fold down-regulated) wired directly into `input_file.ini` (`slurm = False`). If you installed `pyseqrna` from a wheel rather than a repository checkout, clone the repository first so `input_file.ini` and `examples/quickstart/` are present in your working directory:
+
+```bash
+git clone https://github.com/usubioinfo/pyseqrna.git
+cd pyseqrna
+```
+
+Then run the dry-run preview or the full Quick Start workflow:
 
 ```bash
 # Inspect planned stages and commands without running external aligners

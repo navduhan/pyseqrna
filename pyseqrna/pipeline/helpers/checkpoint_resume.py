@@ -114,10 +114,14 @@ class CheckpointResumeMixin:
         if resume_stage == "all":
             return True
         if resume_stage not in PIPELINE_STAGE_NAMES:
-            self.logger.error(f"Invalid resume stage: '{resume_stage}'. Valid stages: all, {', '.join(PIPELINE_STAGE_NAMES)}")
+            err_msg = f"Invalid resume stage: '{resume_stage}'. Valid stages: all, {', '.join(PIPELINE_STAGE_NAMES)}"
+            setattr(self, "_last_setup_error", err_msg)
+            self.logger.error(err_msg)
             return False
         if self.checkpoint_manager is None:
-            self.logger.error("Checkpoint manager is not initialized")
+            err_msg = "Checkpoint manager is not initialized"
+            setattr(self, "_last_setup_error", err_msg)
+            self.logger.error(err_msg)
             return False
         ckpt = self.checkpoint_manager
 
@@ -183,15 +187,17 @@ class CheckpointResumeMixin:
                     invalid_stages.append(stage)
 
         if missing_stages and not self.dryrun:
-            self.logger.error(f"Cannot resume from '{resume_stage}'. Missing completed stages: {missing_stages}")
+            err_msg = f"Cannot resume from '{resume_stage}'. Missing completed stages: {missing_stages}"
+            setattr(self, "_last_setup_error", err_msg)
+            self.logger.error(err_msg)
             return False
         if missing_stages:
             self.logger.info(f"DRYRUN: Would require completed stages before '{resume_stage}': {missing_stages}")
 
         if invalid_stages and not self.dryrun:
-            self.logger.error(
-                f"Cannot resume from '{resume_stage}'. Upstream stage outputs are missing or invalid: {invalid_stages}"
-            )
+            err_msg = f"Cannot resume from '{resume_stage}'. Upstream stage outputs are missing or invalid: {invalid_stages}"
+            setattr(self, "_last_setup_error", err_msg)
+            self.logger.error(err_msg)
             return False
         if invalid_stages:
             self.logger.info(f"DRYRUN: Would require valid upstream outputs before '{resume_stage}': {invalid_stages}")

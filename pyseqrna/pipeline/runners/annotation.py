@@ -87,22 +87,55 @@ class AnnotationRunner:
         """
         self.ctx = pipeline_context
 
+    def _annotation_settings_fingerprint(self, stage_name: str) -> Dict[str, Any]:
+        """Return a deterministic settings and upstream-DE fingerprint for an annotation substage."""
+        ckpt = self.ctx.checkpoint_manager
+        diff_meta = ckpt.get_stage_metadata("differential") if ckpt is not None else None
+        return {
+            "stage": stage_name,
+            "species": getattr(self.ctx, "species", None),
+            "organism_type": getattr(self.ctx, "organism_type", None),
+            "source": str(getattr(self.ctx, "source", "") or "").lower(),
+            "ensembl_assembly": getattr(self.ctx, "ensembl_assembly", None),
+            "ensembl_version": getattr(self.ctx, "ensembl_version", "default"),
+            "xref_file": str(Path(self.ctx.xref_file).resolve()) if getattr(self.ctx, "xref_file", None) else None,
+            "gmt_file": str(Path(self.ctx.gmt_file).resolve()) if getattr(self.ctx, "gmt_file", None) else None,
+            "gaf_file": str(Path(self.ctx.gaf_file).resolve()) if getattr(self.ctx, "gaf_file", None) else None,
+            "go_obo_file": str(Path(self.ctx.go_obo_file).resolve()) if getattr(self.ctx, "go_obo_file", None) else None,
+            "go_pvalue_threshold": getattr(self.ctx, "go_pvalue_threshold", 0.05),
+            "kegg_pvalue_threshold": getattr(self.ctx, "kegg_pvalue_threshold", 0.05),
+            "go_fdr_threshold": getattr(self.ctx, "go_fdr_threshold", 0.05),
+            "kegg_fdr_threshold": getattr(self.ctx, "kegg_fdr_threshold", 0.05),
+            "go_evidence": str(getattr(self.ctx, "go_evidence", "all") or "all").lower(),
+            "go_test_method": str(getattr(self.ctx, "go_test_method", "hypergeom") or "hypergeom").lower(),
+            "go_simplify": getattr(self.ctx, "go_simplify", None),
+            "enrichment_direction": str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower(),
+            "run_gsea": bool(getattr(self.ctx, "run_gsea", False)),
+            "min_geneset_size": int(getattr(self.ctx, "min_geneset_size", 5)),
+            "max_geneset_size": int(getattr(self.ctx, "max_geneset_size", 500)),
+            "enrich_coexpression": bool(getattr(self.ctx, "enrich_coexpression", False)),
+            "enrich_mmg": bool(getattr(self.ctx, "enrich_mmg", False)),
+            "upstream_differential_time": (diff_meta or {}).get("completion_time"),
+        }
+
     def _is_annotation_substage_complete(self, stage_name: str) -> bool:
         """
         Check whether a functional annotation substage has valid, non-stale checkpoint state.
 
         Supports both first-class ``CheckpointManager`` stages (``gene_ontology``,
         ``pathway_enrichment``) and extended xref enrichment substages (``reactome_pathway``,
-        ``interpro_domains``, ``anatomy_ontology``) without raising ``ValueError`` if those
-        substages are not registered in ``CheckpointManager.stages``.
+        ``interpro_domains``, ``anatomy_ontology``), verifying settings and upstream DE stamps.
         """
         ckpt = self.ctx.checkpoint_manager
         if ckpt is None:
             return False
         if stage_name in ckpt.stages:
-            return ckpt.is_stage_complete(stage_name) and bool(ckpt.get_stage_metadata(stage_name))
+            if not ckpt.is_stage_complete(stage_name):
+                return False
+            sub_meta = ckpt.get_stage_metadata(stage_name)
+        else:
+            sub_meta = ckpt.stage_metadata.get(stage_name)
 
-        sub_meta = ckpt.stage_metadata.get(stage_name)
         if not isinstance(sub_meta, dict) or not sub_meta:
             return False
         if "differential" in ckpt.stages and not ckpt.is_stage_complete("differential"):
@@ -112,7 +145,24 @@ class AnnotationRunner:
         sub_time = sub_meta.get("completion_time")
         if diff_time and sub_time and str(sub_time) < str(diff_time):
             return False
-        return True
+
+        stored_fp = sub_meta.get("settings_fingerprint")
+        current_fp = self._annotation_settings_fingerprint(stage_name)
+        settings_changed = isinstance(stored_fp, dict) and any(
+            stored_fp.get(k) != current_fp.get(k) for k in stored_fp if k != "upstream_differential_time" or diff_time
+        )
+        if not hasattr(self.ctx, "_ask_user_rerun_stage"):
+            return not settings_changed
+        choice = self.ctx._ask_user_rerun_stage(stage_name, stage_name, settings_changed=settings_changed)
+        if choice is False:
+            if hasattr(self.ctx, "_record_reused_stage"):
+                self.ctx._record_reused_stage(stage_name, sub_meta)
+            return True
+        if stage_name in ckpt.stages:
+            ckpt.mark_stage_incomplete(stage_name, cascade=False)
+        else:
+            ckpt.stage_metadata.pop(stage_name, None)
+        return False
 
     def _mark_annotation_substage_complete(
         self,
@@ -130,7 +180,11 @@ class AnnotationRunner:
         ckpt = self.ctx.checkpoint_manager
         if ckpt is None:
             return
-        clean_metadata: Dict[str, Any] = self.ctx._convert_numpy_for_json(metadata)
+        metadata_with_fp = {
+            "settings_fingerprint": self._annotation_settings_fingerprint(stage_name),
+            **metadata,
+        }
+        clean_metadata: Dict[str, Any] = self.ctx._convert_numpy_for_json(metadata_with_fp)
         if stage_name in ckpt.stages:
             ckpt.mark_stage_complete(stage_name, metadata=clean_metadata, dry_run=dry_run)
         else:
@@ -178,10 +232,18 @@ class AnnotationRunner:
             return None, {}, {}
 
         gene_col = df["Gene"].astype(str).str.strip()
-        universe = gene_col[gene_col != ""].drop_duplicates().tolist()
+        all_non_empty_genes = gene_col[gene_col != ""].drop_duplicates().tolist()
 
         ranks_by_comp: Dict[str, pd.Series] = {}
         dirs_by_comp: Dict[str, Dict[str, str]] = {}
+        universes_by_comp: Dict[str, List[str]] = {}
+
+        ckpt = getattr(self.ctx, "checkpoint_manager", None)
+        diff_meta = (
+            ckpt.get_stage_metadata("differential") if ckpt is not None and hasattr(ckpt, "get_stage_metadata") else None
+        ) or {}
+        saved_tool = str(diff_meta.get("tool") or "").lower()
+        saved_test = str(diff_meta.get("diffexp_test") or "").lower()
 
         # Identify comparison suffixes from logFC(...) columns
         comparisons: List[str] = []
@@ -205,10 +267,52 @@ class AnnotationRunner:
                 (f"{prefix}({comp})" for prefix in ("pvalue", "PValue", "P.Value") if f"{prefix}({comp})" in df.columns),
                 None,
             )
+            fdr_col = next(
+                (f"{prefix}({comp})" for prefix in ("FDR", "padj", "adj.P.Val") if f"{prefix}({comp})" in df.columns),
+                None,
+            )
+            bm_col = f"baseMean({comp})" if f"baseMean({comp})" in df.columns else None
 
             lfc_arr: Optional[np.ndarray] = (
                 np.asarray(pd.to_numeric(df[lfc_col], errors="coerce"), dtype=float) if lfc_col in df.columns else None
             )
+            pval_arr: Optional[np.ndarray] = (
+                np.asarray(pd.to_numeric(df[pval_col], errors="coerce"), dtype=float) if pval_col else None
+            )
+            fdr_arr: Optional[np.ndarray] = (
+                np.asarray(pd.to_numeric(df[fdr_col], errors="coerce"), dtype=float) if fdr_col else None
+            )
+            bm_arr: Optional[np.ndarray] = (
+                np.asarray(pd.to_numeric(df[bm_col], errors="coerce"), dtype=float) if bm_col else None
+            )
+
+            # Define the contrast's ORA background strictly from expressed & tested features eligible for DEG calling
+            if fdr_arr is not None and bool(np.any(np.isfinite(fdr_arr))):
+                comp_elig = non_empty_gene_mask & np.isfinite(fdr_arr)
+                if lfc_arr is not None:
+                    comp_elig = comp_elig & np.isfinite(lfc_arr)
+            elif pval_arr is not None and bool(np.any(np.isfinite(pval_arr))):
+                comp_elig = non_empty_gene_mask & np.isfinite(pval_arr)
+                if lfc_arr is not None:
+                    comp_elig = comp_elig & np.isfinite(lfc_arr)
+            elif fdr_col is not None or pval_col is not None:
+                has_any_stat = bool(
+                    stat_col and stat_col in df.columns and np.any(np.isfinite(pd.to_numeric(df[stat_col], errors="coerce")))
+                )
+                if not has_any_stat and lfc_arr is not None and bool(np.any(np.isfinite(lfc_arr))):
+                    comp_elig = non_empty_gene_mask & np.isfinite(lfc_arr)
+                else:
+                    comp_elig = np.zeros(len(df), dtype=bool)
+            elif lfc_arr is not None and bool(np.any(np.isfinite(lfc_arr))):
+                comp_elig = non_empty_gene_mask & np.isfinite(lfc_arr)
+            else:
+                comp_elig = non_empty_gene_mask.copy()
+
+            if bm_arr is not None and bool(np.any(np.isfinite(bm_arr))):
+                comp_elig = comp_elig & np.isfinite(bm_arr) & (bm_arr > 0.0)
+
+            universes_by_comp[comp] = pd.Series(gene_names_list)[comp_elig].drop_duplicates().tolist()
+
             if lfc_arr is not None:
                 dir_map: Dict[str, str] = {}
                 for g_raw, lfc_v in zip(gene_names_list, lfc_arr.tolist()):
@@ -232,19 +336,22 @@ class AnnotationRunner:
                         unshrunk_arr,
                     )
 
-                is_unsigned_stat = stat_col.startswith(("F(", "LR(")) or (
-                    str(getattr(self.ctx, "diffexp_tool", "")).lower() == "pydiffexp"
-                    and str(getattr(self.ctx, "diffexp_test", "")).lower() in {"qlf", "lrt"}
-                )
-                if not is_unsigned_stat and sign_lfc_arr is not None:
-                    neg_lfc_mask = (
-                        np.isfinite(sign_lfc_arr)
-                        & np.isfinite(stat_arr)
-                        & (sign_lfc_arr < -1e-12)
-                        & (np.abs(stat_arr) > 1e-12)
-                    )
-                    if bool(np.any(neg_lfc_mask)) and bool(np.all(stat_arr[neg_lfc_mask] > 0.0)):
+                # Never reinterpret a column containing negative statistics (e.g. saved Wald z/t) as unsigned F/LR,
+                # and consult saved differential checkpoint metadata rather than current CLI flags.
+                has_negative_stat = bool(np.any(np.isfinite(stat_arr) & (stat_arr < -1e-12)))
+                is_unsigned_stat = False
+                if not has_negative_stat:
+                    if stat_col.startswith(("F(", "LR(")) or (saved_tool == "pydiffexp" and saved_test in {"qlf", "lrt"}):
                         is_unsigned_stat = True
+                    elif sign_lfc_arr is not None:
+                        neg_lfc_mask = (
+                            np.isfinite(sign_lfc_arr)
+                            & np.isfinite(stat_arr)
+                            & (sign_lfc_arr < -1e-12)
+                            & (np.abs(stat_arr) > 1e-12)
+                        )
+                        if bool(np.any(neg_lfc_mask)) and bool(np.all(stat_arr[neg_lfc_mask] > 0.0)):
+                            is_unsigned_stat = True
 
                 if is_unsigned_stat and sign_lfc_arr is not None:
                     rank_arr = np.sign(sign_lfc_arr) * np.sqrt(np.maximum(stat_arr, 0.0))
@@ -255,14 +362,54 @@ class AnnotationRunner:
                 if bool(np.any(keep)):
                     kept_genes = [g for g, k in zip(gene_names_list, keep.tolist()) if k]
                     ranks_by_comp[comp] = pd.Series(rank_arr[keep], index=kept_genes, dtype=float)
-            elif lfc_arr is not None and pval_col and pval_col in df.columns:
-                p_raw = np.asarray(pd.to_numeric(df[pval_col], errors="coerce"), dtype=float)
-                p_clipped = np.clip(p_raw, 1e-300, 1.0)
+            elif lfc_arr is not None and pval_arr is not None:
+                p_clipped = np.clip(pval_arr, 1e-300, 1.0)
                 signed_arr = -np.log10(p_clipped) * np.sign(lfc_arr)
                 keep = non_empty_gene_mask & np.isfinite(signed_arr)
                 if bool(np.any(keep)):
                     kept_genes = [g for g, k in zip(gene_names_list, keep.tolist()) if k]
                     ranks_by_comp[comp] = pd.Series(signed_arr[keep], index=kept_genes, dtype=float)
+
+        if universes_by_comp:
+            seen_u: set[str] = set()
+            universe: List[str] = []
+            for comp_u in universes_by_comp.values():
+                for gid in comp_u:
+                    if gid not in seen_u:
+                        seen_u.add(gid)
+                        universe.append(gid)
+        else:
+            universe = all_non_empty_genes
+
+        mmg_members: List[str] = []
+        mmg_tsv = diffexp_dir / "All_MMG_expression.tsv"
+        mmg_xlsx = diffexp_dir / "All_MMG_expression.xlsx"
+        try:
+            df_mmg = (
+                pd.read_csv(mmg_tsv, sep="\t", low_memory=False)
+                if mmg_tsv.is_file()
+                else (pd.read_excel(mmg_xlsx) if mmg_xlsx.is_file() else None)
+            )
+            if df_mmg is not None and not df_mmg.empty and "Gene" in df_mmg.columns:
+                for raw_members in df_mmg["Gene"].dropna().astype(str):
+                    for tok in raw_members.replace("|", ";").split(";"):
+                        clean_tok = tok.strip()
+                        if clean_tok:
+                            mmg_members.append(clean_tok)
+        except Exception:
+            pass
+
+        self._last_universes_by_comp: Dict[str, List[str]] = universes_by_comp
+        if mmg_members:
+            mmg_set = set(universe)
+            mmg_universe = list(universe)
+            for tok in mmg_members:
+                if tok not in mmg_set:
+                    mmg_set.add(tok)
+                    mmg_universe.append(tok)
+            self._last_mmg_universe: Optional[List[str]] = mmg_universe
+        else:
+            self._last_mmg_universe = universe
 
         return universe, ranks_by_comp, dirs_by_comp
 
@@ -448,6 +595,13 @@ class AnnotationRunner:
                 return True
 
             universe, ranks_by_comp, _ = self._load_de_universe_and_ranks(diffexp_dir)
+            universes_by_comp = getattr(self, "_last_universes_by_comp", {})
+            mmg_universe = getattr(self, "_last_mmg_universe", universe)
+            universe_payload: Dict[str, Any] = {
+                "__default__": universe,
+                "__mmg__": mmg_universe,
+                **universes_by_comp,
+            }
             direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
             fdr_cutoff = float(getattr(self.ctx, "go_fdr_threshold", 0.05))
             min_gs = int(getattr(self.ctx, "min_geneset_size", 5))
@@ -511,7 +665,7 @@ class AnnotationRunner:
                                 gsea_shards[idx],
                                 coexp_shards[idx],
                                 mmg_shards[idx],
-                                universe,
+                                universe_payload,
                                 direction_mode,
                                 self.ctx.go_pvalue_threshold,
                                 fdr_cutoff,
@@ -545,6 +699,7 @@ class AnnotationRunner:
 
                 for deg_file in deg_files:
                     comp_stem = deg_file.stem
+                    comp_universe = universes_by_comp.get(comp_stem, universe)
                     comp_had_hit = False
                     try:
                         if direction_mode in {"all", "both"}:
@@ -552,7 +707,7 @@ class AnnotationRunner:
                                 file=str(deg_file),
                                 pvalueCutoff=self.ctx.go_pvalue_threshold,
                                 fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
+                                background_genes=comp_universe,
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 simplify_cutoff=simplify_cutoff,
@@ -577,7 +732,7 @@ class AnnotationRunner:
                                     file=str(up_file),
                                     pvalueCutoff=self.ctx.go_pvalue_threshold,
                                     fdrCutoff=fdr_cutoff,
-                                    background_genes=universe,
+                                    background_genes=comp_universe,
                                     minGSSize=min_gs,
                                     maxGSSize=max_gs,
                                     simplify_cutoff=simplify_cutoff,
@@ -597,7 +752,7 @@ class AnnotationRunner:
                                     file=str(down_file),
                                     pvalueCutoff=self.ctx.go_pvalue_threshold,
                                     fdrCutoff=fdr_cutoff,
-                                    background_genes=universe,
+                                    background_genes=comp_universe,
                                     minGSSize=min_gs,
                                     maxGSSize=max_gs,
                                     simplify_cutoff=simplify_cutoff,
@@ -666,7 +821,7 @@ class AnnotationRunner:
                             file=str(mmg_file),
                             pvalueCutoff=self.ctx.go_pvalue_threshold,
                             fdrCutoff=fdr_cutoff,
-                            background_genes=universe,
+                            background_genes=mmg_universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
                             simplify_cutoff=simplify_cutoff,
@@ -689,6 +844,8 @@ class AnnotationRunner:
                     "summary_files": summary_files,
                     "species": self.ctx.species,
                     "organism_type": go_analyzer.organism_type,
+                    "ora_universe_rule": "per_contrast_tested_eligible_genes",
+                    "ora_universe_sizes": {k: len(v) for k, v in universes_by_comp.items()},
                     "provenance": go_analyzer.provenance,
                 },
                 dry_run=self.ctx.dryrun,
@@ -758,6 +915,13 @@ class AnnotationRunner:
                 return True
 
             universe, ranks_by_comp, dirs_by_comp = self._load_de_universe_and_ranks(diffexp_dir)
+            universes_by_comp = getattr(self, "_last_universes_by_comp", {})
+            mmg_universe = getattr(self, "_last_mmg_universe", universe)
+            universe_payload = {
+                "__default__": universe,
+                "__mmg__": mmg_universe,
+                **universes_by_comp,
+            }
             direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
             fdr_cutoff = float(getattr(self.ctx, "kegg_fdr_threshold", 0.05))
             min_gs = int(getattr(self.ctx, "min_geneset_size", 5))
@@ -820,7 +984,7 @@ class AnnotationRunner:
                                     for p in deg_shards[idx]
                                     if Path(p).stem in dirs_by_comp
                                 },
-                                universe,
+                                universe_payload,
                                 direction_mode,
                                 self.ctx.kegg_pvalue_threshold,
                                 fdr_cutoff,
@@ -852,6 +1016,7 @@ class AnnotationRunner:
 
                 for deg_file in deg_files:
                     comp_stem = deg_file.stem
+                    comp_universe = universes_by_comp.get(comp_stem, universe)
                     comp_dirs = dirs_by_comp.get(comp_stem)
                     comp_had_hit = False
                     try:
@@ -860,7 +1025,7 @@ class AnnotationRunner:
                                 file=str(deg_file),
                                 pvalueCutoff=self.ctx.kegg_pvalue_threshold,
                                 fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
+                                background_genes=comp_universe,
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 gene_directions=comp_dirs,
@@ -884,7 +1049,7 @@ class AnnotationRunner:
                                     file=str(up_file),
                                     pvalueCutoff=self.ctx.kegg_pvalue_threshold,
                                     fdrCutoff=fdr_cutoff,
-                                    background_genes=universe,
+                                    background_genes=comp_universe,
                                     minGSSize=min_gs,
                                     maxGSSize=max_gs,
                                     gene_directions=comp_dirs,
@@ -903,7 +1068,7 @@ class AnnotationRunner:
                                     file=str(down_file),
                                     pvalueCutoff=self.ctx.kegg_pvalue_threshold,
                                     fdrCutoff=fdr_cutoff,
-                                    background_genes=universe,
+                                    background_genes=comp_universe,
                                     minGSSize=min_gs,
                                     maxGSSize=max_gs,
                                     gene_directions=comp_dirs,
@@ -969,7 +1134,7 @@ class AnnotationRunner:
                             file=str(mmg_file),
                             pvalueCutoff=self.ctx.kegg_pvalue_threshold,
                             fdrCutoff=fdr_cutoff,
-                            background_genes=universe,
+                            background_genes=mmg_universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
                             outdir=str(pathway_dir / "mmg"),
@@ -991,6 +1156,8 @@ class AnnotationRunner:
                     "species": self.ctx.species,
                     "kegg_species": pathway_analyzer.kegg_species,
                     "organism_type": pathway_analyzer.type,
+                    "ora_universe_rule": "per_contrast_tested_eligible_genes",
+                    "ora_universe_sizes": {k: len(v) for k, v in universes_by_comp.items()},
                     "provenance": pathway_analyzer.provenance,
                 },
                 dry_run=self.ctx.dryrun,
@@ -1031,6 +1198,11 @@ class AnnotationRunner:
                 return True
 
             universe, ranks_by_comp, _ = self._load_de_universe_and_ranks(diffexp_dir)
+            universes_by_comp = getattr(self, "_last_universes_by_comp", {})
+            universe_payload = {
+                "__default__": universe,
+                **universes_by_comp,
+            }
             direction_mode = str(getattr(self.ctx, "enrichment_direction", "both") or "both").lower()
             fdr_cutoff = float(getattr(self.ctx, "go_fdr_threshold", 0.05))
             pval_cutoff = float(getattr(self.ctx, "go_pvalue_threshold", 0.05))
@@ -1085,7 +1257,7 @@ class AnnotationRunner:
                                 str(out_dir),
                                 deg_shards[idx],
                                 gsea_shards[idx],
-                                universe,
+                                universe_payload,
                                 direction_mode,
                                 pval_cutoff,
                                 fdr_cutoff,
@@ -1117,13 +1289,14 @@ class AnnotationRunner:
 
                 for deg_file in deg_files:
                     comp_stem = deg_file.stem
+                    comp_universe = universes_by_comp.get(comp_stem, universe)
                     hit = False
                     if direction_mode in {"all", "both"}:
                         res = enricher.enrich(
                             file=str(deg_file),
                             pvalueCutoff=pval_cutoff,
                             fdrCutoff=fdr_cutoff,
-                            background_genes=universe,
+                            background_genes=comp_universe,
                             minGSSize=min_gs,
                             maxGSSize=max_gs,
                             outdir=str(out_dir),
@@ -1143,7 +1316,7 @@ class AnnotationRunner:
                                 file=str(up_file),
                                 pvalueCutoff=pval_cutoff,
                                 fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
+                                background_genes=comp_universe,
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 plotType="dotplot",
@@ -1159,7 +1332,7 @@ class AnnotationRunner:
                                 file=str(down_file),
                                 pvalueCutoff=pval_cutoff,
                                 fdrCutoff=fdr_cutoff,
-                                background_genes=universe,
+                                background_genes=comp_universe,
                                 minGSSize=min_gs,
                                 maxGSSize=max_gs,
                                 plotType="dotplot",
@@ -1202,6 +1375,8 @@ class AnnotationRunner:
                     "total_deg_files": len(deg_files),
                     "output_directory": str(out_dir),
                     "summary_files": summary_files,
+                    "ora_universe_rule": "per_contrast_tested_eligible_genes",
+                    "ora_universe_sizes": {k: len(v) for k, v in universes_by_comp.items()},
                     "provenance": enricher.provenance,
                 },
                 dry_run=self.ctx.dryrun,

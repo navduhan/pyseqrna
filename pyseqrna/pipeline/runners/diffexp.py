@@ -77,6 +77,19 @@ class DifferentialExpressionRunner:
                     and stored_settings.get("diffexp_dispersion") == self.ctx.diffexp_dispersion
                     and stored_settings.get("diffexp_test") == self.ctx.diffexp_test
                     and stored_settings.get("diffexp_shrinkage", "none") == getattr(self.ctx, "diffexp_shrinkage", "none")
+                    and bool(stored_settings.get("diffexp_filter_by_expr", False))
+                    == bool(getattr(self.ctx, "diffexp_filter_by_expr", False))
+                )
+            q_meta = ckpt.get_stage_metadata("quantification")
+            m_meta = ckpt.get_stage_metadata("multimapped_groups")
+            upstream_matches = True
+            if stored_settings.get("upstream_quantification_time") and isinstance(q_meta, dict):
+                upstream_matches = upstream_matches and (
+                    stored_settings.get("upstream_quantification_time") == q_meta.get("completion_time")
+                )
+            if stored_settings.get("upstream_mmg_time") and isinstance(m_meta, dict):
+                upstream_matches = upstream_matches and (
+                    stored_settings.get("upstream_mmg_time") == m_meta.get("completion_time")
                 )
             # Thresholds and subsetting change the filtered DEG tables, so they are part of the
             # settings fingerprint too. Keys missing from older checkpoints are not compared.
@@ -98,7 +111,9 @@ class DifferentialExpressionRunner:
                 for key, value in requested_settings.items()
                 if stored_settings.get(key) is not None
             )
-            tool_matches = completed_tool.lower() == diffexp_tool_name and component_matches and threshold_matches
+            tool_matches = (
+                completed_tool.lower() == diffexp_tool_name and component_matches and threshold_matches and upstream_matches
+            )
 
             if tool_matches:
                 # Ask user if they want to re-run or skip
@@ -107,6 +122,8 @@ class DifferentialExpressionRunner:
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("differential", stored_settings)
                     # Load differential expression results from checkpoint
                     if "output_file" in stored_settings:
                         self.ctx.differential_expression_results = stored_settings["output_file"]
@@ -134,6 +151,8 @@ class DifferentialExpressionRunner:
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("differential", stored_settings)
                     if "output_file" in stored_settings:
                         self.ctx.differential_expression_results = stored_settings["output_file"]
                     self.ctx.logger.warning("User chose to skip despite tool mismatch. This may cause issues.")
@@ -294,6 +313,8 @@ class DifferentialExpressionRunner:
                         "error": "File not found",
                     }
 
+            q_meta_now = ckpt.get_stage_metadata("quantification") if ckpt is not None else None
+            m_meta_now = ckpt.get_stage_metadata("multimapped_groups") if ckpt is not None else None
             # Enhanced metadata with comprehensive information
             metadata = {
                 "tool": diffexp_tool_name,
@@ -303,6 +324,8 @@ class DifferentialExpressionRunner:
                 "diffexp_test": self.ctx.diffexp_test,
                 "diffexp_shrinkage": getattr(self.ctx, "diffexp_shrinkage", "none"),
                 "diffexp_filter_by_expr": getattr(self.ctx, "diffexp_filter_by_expr", False),
+                "upstream_quantification_time": (q_meta_now or {}).get("completion_time"),
+                "upstream_mmg_time": (m_meta_now or {}).get("completion_time"),
                 "output_file": main_output_file,
                 "output_files": output_files,
                 "detailed_output_files": detailed_output_files,

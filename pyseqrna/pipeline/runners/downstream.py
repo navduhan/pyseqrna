@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict
 
 from ...modules.clustering import ClusteringAnalyzer
 from ...modules.coexpression import PyCoexpression
@@ -81,6 +81,41 @@ class DownstreamRunner:
             self.ctx.logger.info("Skipping co-expression analysis as requested")
             return True
 
+        ckpt = getattr(self.ctx, "checkpoint_manager", None)
+        norm_meta = (
+            ckpt.get_stage_metadata("normalization") if ckpt is not None and hasattr(ckpt, "get_stage_metadata") else None
+        )
+        coexp_fp: Dict[str, Any] = {
+            "tool": str(getattr(self.ctx, "coexpression_tool", "pycoexpression") or "pycoexpression").lower(),
+            "tightness": getattr(self.ctx, "coexpression_tightness", None),
+            "k_values": getattr(self.ctx, "coexpression_k_values", None),
+            "outlier": getattr(self.ctx, "coexpression_outlier", None),
+            "cluster_size": getattr(self.ctx, "coexpression_cluster_size", None),
+            "replicates": getattr(self.ctx, "coexpression_replicates", None),
+            "preprocessing": getattr(self.ctx, "coexpression_preprocessing", None),
+            "upstream_normalization_time": (norm_meta or {}).get("completion_time"),
+        }
+        if (
+            getattr(self.ctx, "resume", "all") != "all"
+            and ckpt is not None
+            and hasattr(ckpt, "is_stage_complete")
+            and ckpt.is_stage_complete("coexpression")
+        ):
+            stage_meta = ckpt.get_stage_metadata("coexpression") or {}
+            stored_fp = stage_meta.get("settings_fingerprint")
+            settings_changed = isinstance(stored_fp, dict) and stored_fp != coexp_fp
+            choice = self.ctx._ask_user_rerun_stage(
+                "coexpression", self.ctx.coexpression_tool, settings_changed=settings_changed
+            )
+            if choice is None:
+                return False
+            if choice is False:
+                if hasattr(self.ctx, "_record_reused_stage"):
+                    self.ctx._record_reused_stage("coexpression", stage_meta)
+                self.ctx.logger.info("Co-expression analysis already completed, skipping")
+                return True
+            ckpt.mark_stage_incomplete("coexpression")
+
         try:
             if str(self.ctx.coexpression_tool).lower() != "pycoexpression":
                 self.ctx.logger.error(f"Unsupported co-expression tool: {self.ctx.coexpression_tool}")
@@ -114,6 +149,7 @@ class DownstreamRunner:
 
             metadata = {
                 "tool": self.ctx.coexpression_tool,
+                "settings_fingerprint": coexp_fp,
                 "input_file": str(normalized_file),
                 "output_directory": str(coexpression_dir),
                 "command": result.get("command"),
@@ -139,6 +175,44 @@ class DownstreamRunner:
         if not self.ctx.run_clustering:
             self.ctx.logger.info("Skipping sample clustering as requested")
             return True
+
+        ckpt = getattr(self.ctx, "checkpoint_manager", None)
+        norm_meta = (
+            ckpt.get_stage_metadata("normalization") if ckpt is not None and hasattr(ckpt, "get_stage_metadata") else None
+        )
+        cluster_fp: Dict[str, Any] = {
+            "cluster_target": getattr(self.ctx, "cluster_target", None),
+            "cluster_method": getattr(self.ctx, "cluster_method", None),
+            "cluster_count": getattr(self.ctx, "cluster_count", None),
+            "cluster_metric": getattr(self.ctx, "cluster_metric", None),
+            "cluster_linkage": getattr(self.ctx, "cluster_linkage", None),
+            "cluster_top_variable": getattr(self.ctx, "cluster_top_variable", None),
+            "cluster_no_log": getattr(self.ctx, "cluster_no_log", None),
+            "cluster_scale": getattr(self.ctx, "cluster_scale", None),
+            "cluster_no_heatmap": getattr(self.ctx, "cluster_no_heatmap", None),
+            "cluster_cmap": getattr(self.ctx, "cluster_cmap", None),
+            "upstream_normalization_time": (norm_meta or {}).get("completion_time"),
+        }
+        if (
+            getattr(self.ctx, "resume", "all") != "all"
+            and ckpt is not None
+            and hasattr(ckpt, "is_stage_complete")
+            and ckpt.is_stage_complete("sample_clustering")
+        ):
+            stage_meta = ckpt.get_stage_metadata("sample_clustering") or {}
+            stored_fp = stage_meta.get("settings_fingerprint")
+            settings_changed = isinstance(stored_fp, dict) and stored_fp != cluster_fp
+            choice = self.ctx._ask_user_rerun_stage(
+                "sample_clustering", str(self.ctx.cluster_method), settings_changed=settings_changed
+            )
+            if choice is None:
+                return False
+            if choice is False:
+                if hasattr(self.ctx, "_record_reused_stage"):
+                    self.ctx._record_reused_stage("sample_clustering", stage_meta)
+                self.ctx.logger.info("Sample clustering already completed, skipping")
+                return True
+            ckpt.mark_stage_incomplete("sample_clustering")
 
         try:
             clustering_dir = Path(self.ctx.output_dir) / "5.Clustering"
@@ -174,6 +248,7 @@ class DownstreamRunner:
 
             outputs = result.get("outputs", {})
             metadata = {
+                "settings_fingerprint": cluster_fp,
                 "input_file": str(normalized_file),
                 "output_directory": str(clustering_dir),
                 "outputs": outputs,

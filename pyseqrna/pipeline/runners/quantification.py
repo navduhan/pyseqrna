@@ -61,6 +61,81 @@ class QuantificationRunner:
         """
         self.ctx = pipeline_context
 
+    @staticmethod
+    def _fingerprint_matches(stored_fp: Any, current_fp: Dict[str, Any]) -> bool:
+        """Compare a stored checkpoint settings fingerprint against the current stage fingerprint."""
+        if not isinstance(stored_fp, dict):
+            return False
+        for key, cur_val in current_fp.items():
+            if key not in stored_fp:
+                if key.startswith("upstream_"):
+                    continue
+                return False
+            st_val = stored_fp.get(key)
+            if isinstance(cur_val, float) and isinstance(st_val, (int, float)):
+                if abs(float(st_val) - cur_val) >= 1e-12:
+                    return False
+            elif st_val != cur_val:
+                return False
+        return True
+
+    def _mmg_settings_fingerprint(self) -> Dict[str, Any]:
+        """Return settings and upstream-alignment fingerprint for PyMMG quantification."""
+        ckpt = self.ctx.checkpoint_manager
+        bam_meta = ckpt.get_stage_metadata("bam_preparation") if ckpt is not None else None
+        aln_meta = ckpt.get_stage_metadata("alignment") if ckpt is not None else None
+        return {
+            "tool": "pymmg",
+            "feature_file": str(Path(self.ctx.feature_file).resolve()) if self.ctx.feature_file else None,
+            "reference_genome": str(Path(self.ctx.reference_genome).resolve()) if self.ctx.reference_genome else None,
+            "mmg_feature": str(self.ctx.mmg_feature),
+            "mmg_min_count": int(self.ctx.mmg_min_count),
+            "mmg_percent_sample": float(self.ctx.mmg_percent_sample),
+            "mmg_stranded": str(getattr(self.ctx, "mmg_stranded", "no") or "no").lower(),
+            "mmg_min_overlap": int(self.ctx.mmg_min_overlap),
+            "mmg_fraction_overlap": float(self.ctx.mmg_fraction_overlap),
+            "mmg_include_ambiguous_unique": bool(self.ctx.mmg_include_ambiguous_unique),
+            "mmg_collapse_contained_groups": bool(self.ctx.mmg_collapse_contained_groups),
+            "upstream_bam_time": (bam_meta or {}).get("completion_time") or (aln_meta or {}).get("completion_time"),
+        }
+
+    def _quantification_settings_fingerprint(self) -> Dict[str, Any]:
+        """Return settings and input fingerprint for gene expression quantification."""
+        quant_method_name = str(self.ctx.quant_method).lower()
+        ckpt = self.ctx.checkpoint_manager
+        bam_meta = ckpt.get_stage_metadata("bam_preparation") if ckpt is not None else None
+        aln_meta = ckpt.get_stage_metadata("alignment") if ckpt is not None else None
+        tx_meta = ckpt.get_stage_metadata("transcript_assembly") if ckpt is not None else None
+        fp: Dict[str, Any] = {
+            "tool": quant_method_name,
+            "feature_file": str(Path(self.ctx.feature_file).resolve()) if self.ctx.feature_file else None,
+            "quantification_annotation": str(self.ctx.quantification_annotation).lower(),
+            "downstream_count_source": str(self.ctx.downstream_count_source).lower(),
+            "param_dir": str(Path(self.ctx.param_dir).resolve()) if self.ctx.param_dir else None,
+            "upstream_bam_time": (bam_meta or {}).get("completion_time") or (aln_meta or {}).get("completion_time"),
+            "upstream_transcript_assembly_time": (tx_meta or {}).get("completion_time"),
+        }
+        if quant_method_name == "pyfeatcount":
+            fp["quant_overlap_mode"] = str(getattr(self.ctx, "quant_overlap_mode", None) or "Union")
+            fp["quant_stranded"] = str(getattr(self.ctx, "quant_stranded", None) or "auto").lower()
+            raw_mapq = getattr(self.ctx, "quant_min_mapq", None)
+            fp["quant_min_mapq"] = int(raw_mapq if raw_mapq is not None else 10)
+            fp["quant_multimap_mode"] = str(getattr(self.ctx, "quant_multimap_mode", None) or "none").lower()
+        return fp
+
+    def _normalization_settings_fingerprint(self) -> Dict[str, Any]:
+        """Return settings and upstream-quantification fingerprint for count normalization."""
+        ckpt = self.ctx.checkpoint_manager
+        q_meta = ckpt.get_stage_metadata("quantification") if ckpt is not None else None
+        ann_path = getattr(self.ctx, "quantification_annotation_file", None) or self.ctx.feature_file
+        return {
+            "method": str(self.ctx.normalization_method).lower(),
+            "annotation_file": str(Path(ann_path).resolve()) if ann_path else None,
+            "param_dir": str(Path(self.ctx.param_dir).resolve()) if self.ctx.param_dir else None,
+            "upstream_quantification_time": (q_meta or {}).get("completion_time"),
+            "upstream_quantification_file": (q_meta or {}).get("output_file"),
+        }
+
     def run_multimapped_groups(self) -> bool:
         """
         Run multimapped groups analysis using aligned BAM files.
@@ -69,22 +144,33 @@ class QuantificationRunner:
             True if successful, False otherwise
         """
         ckpt = self.ctx.checkpoint_manager
+        current_mmg_fp = self._mmg_settings_fingerprint()
 
         # Only check for completed stages if we're in resume mode (not 'all')
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("multimapped_groups"):
             stage_metadata = ckpt.get_stage_metadata("multimapped_groups")
             completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
+            stored_fp = (stage_metadata or {}).get("settings_fingerprint")
+            mmg_settings_changed = (completed_tool.lower() != "pymmg") or (
+                stored_fp is not None and not self._fingerprint_matches(stored_fp, current_mmg_fp)
+            )
 
             # Ask user if they want to re-run or skip
-            user_choice = self.ctx._ask_user_rerun_stage("multimapped_groups", completed_tool)
+            user_choice = self.ctx._ask_user_rerun_stage(
+                "multimapped_groups",
+                f"{completed_tool} (different settings)" if mmg_settings_changed else completed_tool,
+                settings_changed=mmg_settings_changed,
+            )
 
             if user_choice is None:  # User cancelled
                 return False
             elif user_choice is False:  # User chose to skip
+                if hasattr(self.ctx, "_record_reused_stage"):
+                    self.ctx._record_reused_stage("multimapped_groups", stage_metadata)
                 self.ctx.logger.info("Multimapped groups analysis already completed, skipping")
                 return True
             else:  # User chose to re-run
-                self.ctx.logger.info("User chose to re-run multimapped groups analysis")
+                self.ctx.logger.info("Re-running multimapped groups analysis")
                 # Mark as incomplete to force re-run
                 ckpt.mark_stage_incomplete("multimapped_groups")
 
@@ -176,6 +262,7 @@ class QuantificationRunner:
                         "multimapped_groups",
                         metadata={
                             "tool": "pymmg",
+                            "settings_fingerprint": self._mmg_settings_fingerprint(),
                             "output_files": results.get("output_files", []),
                             "output_file": str(raw_mmg_file) if raw_mmg_file else None,
                             "summary_stats": summary_stats,
@@ -203,19 +290,41 @@ class QuantificationRunner:
         """
         ckpt = self.ctx.checkpoint_manager
         quant_method_name = str(self.ctx.quant_method).lower()
+        current_quant_fp = self._quantification_settings_fingerprint()
 
         # Only check for completed stages if we're in resume mode (not 'all')
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("quantification"):
             stage_metadata = ckpt.get_stage_metadata("quantification")
             completed_tool = str(stage_metadata.get("tool", "unknown")) if stage_metadata else "unknown"
+            stored_fp = (stage_metadata or {}).get("settings_fingerprint")
+            legacy_changed = False
+            if stage_metadata and stored_fp is None:
+                stored_feat = stage_metadata.get("feature_file")
+                if stored_feat and str(Path(str(stored_feat)).resolve()) != current_quant_fp["feature_file"]:
+                    legacy_changed = True
+                if stage_metadata.get("quantification_annotation") not in (None, self.ctx.quantification_annotation):
+                    legacy_changed = True
+                if stage_metadata.get("downstream_count_source") not in (None, self.ctx.downstream_count_source):
+                    legacy_changed = True
+                if quant_method_name == "pyfeatcount" and any(
+                    getattr(self.ctx, attr, None) is not None
+                    for attr in ("quant_overlap_mode", "quant_stranded", "quant_min_mapq", "quant_multimap_mode")
+                ):
+                    legacy_changed = True
 
-            if completed_tool.lower() == quant_method_name:
+            settings_match = completed_tool.lower() == quant_method_name and (
+                self._fingerprint_matches(stored_fp, current_quant_fp) if stored_fp is not None else not legacy_changed
+            )
+
+            if settings_match:
                 # Ask user if they want to re-run or skip
                 user_choice = self.ctx._ask_user_rerun_stage("quantification", completed_tool)
 
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("quantification", stage_metadata)
                     # Load quantification results from checkpoint
                     if stage_metadata and "output_file" in stage_metadata:
                         self.ctx.quantification_results = stage_metadata["output_file"]
@@ -231,24 +340,28 @@ class QuantificationRunner:
                     # Mark as incomplete to force re-run
                     ckpt.mark_stage_incomplete("quantification")
             else:
-                # Tool mismatch - inform user and ask
+                # Tool or quantification settings mismatch - inform user and re-run under skip policy
                 self.ctx.logger.warning(
-                    f"Quantification stage completed with {completed_tool}, but {self.ctx.quant_method} requested."
+                    f"Quantification stage completed with {completed_tool}, but requested tool or quantification settings changed."
                 )
                 user_choice = self.ctx._ask_user_rerun_stage(
-                    "quantification", f"{completed_tool} (different tool)", settings_changed=True
+                    "quantification", f"{completed_tool} (different settings)", settings_changed=True
                 )
 
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("quantification", stage_metadata)
                     if stage_metadata and "output_file" in stage_metadata:
                         self.ctx.quantification_results = stage_metadata["output_file"]
                         self.ctx.quantification_annotation_file = stage_metadata.get("annotation_file", self.ctx.feature_file)
-                    self.ctx.logger.warning("User chose to skip despite tool mismatch. This may cause issues.")
+                    self.ctx.logger.warning(
+                        "User chose to skip despite quantification settings mismatch. This may cause issues."
+                    )
                     return True
                 else:  # User chose to re-run
-                    self.ctx.logger.info("User chose to re-run quantification stage with new tool")
+                    self.ctx.logger.info("Re-running quantification stage with updated settings")
                     # Mark as incomplete to force re-run
                     ckpt.mark_stage_incomplete("quantification")
 
@@ -440,6 +553,7 @@ class QuantificationRunner:
             # Enhanced metadata with comprehensive information
             metadata = {
                 "tool": quant_method_name,
+                "settings_fingerprint": self._quantification_settings_fingerprint(),
                 "output_file": output_excel,
                 "gene_lengths_file": str(output_lengths_path) if output_lengths_path.is_file() else None,
                 "detailed_output_files": detailed_output_files,
@@ -499,19 +613,26 @@ class QuantificationRunner:
 
         ckpt = self.ctx.checkpoint_manager
         norm_method_name = str(self.ctx.normalization_method).lower()
+        current_norm_fp = self._normalization_settings_fingerprint()
 
         # Only check for completed stages if we're in resume mode (not 'all')
         if self.ctx.resume != "all" and ckpt is not None and ckpt.is_stage_complete("normalization"):
             stage_metadata = ckpt.get_stage_metadata("normalization")
             completed_method = str(stage_metadata.get("method", "unknown")) if stage_metadata else "unknown"
+            stored_fp = (stage_metadata or {}).get("settings_fingerprint")
+            norm_matches = completed_method.lower() == norm_method_name and (
+                self._fingerprint_matches(stored_fp, current_norm_fp) if stored_fp is not None else True
+            )
 
-            if completed_method.lower() == norm_method_name:
+            if norm_matches:
                 # Ask user if they want to re-run or skip
                 user_choice = self.ctx._ask_user_rerun_stage("normalization", completed_method)
 
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("normalization", stage_metadata)
                     self.ctx.logger.info(f"Normalization already completed with {self.ctx.normalization_method}, skipping")
                     return True
                 else:  # User chose to re-run
@@ -519,21 +640,23 @@ class QuantificationRunner:
                     # Mark as incomplete to force re-run
                     ckpt.mark_stage_incomplete("normalization")
             else:
-                # Method mismatch - inform user and ask
+                # Method or upstream quantification mismatch - inform user and ask
                 self.ctx.logger.warning(
-                    f"Normalization stage completed with {completed_method}, but {self.ctx.normalization_method} requested."
+                    f"Normalization stage completed with {completed_method}, but requested method or inputs changed."
                 )
                 user_choice = self.ctx._ask_user_rerun_stage(
-                    "normalization", f"{completed_method} (different method)", settings_changed=True
+                    "normalization", f"{completed_method} (different settings)", settings_changed=True
                 )
 
                 if user_choice is None:  # User cancelled
                     return False
                 elif user_choice is False:  # User chose to skip
-                    self.ctx.logger.warning("User chose to skip despite method mismatch. This may cause issues.")
+                    if hasattr(self.ctx, "_record_reused_stage"):
+                        self.ctx._record_reused_stage("normalization", stage_metadata)
+                    self.ctx.logger.warning("User chose to skip despite method/settings mismatch. This may cause issues.")
                     return True
                 else:  # User chose to re-run
-                    self.ctx.logger.info("User chose to re-run normalization stage with new method")
+                    self.ctx.logger.info("Re-running normalization stage with updated settings")
                     # Mark as incomplete to force re-run
                     ckpt.mark_stage_incomplete("normalization")
 
@@ -667,6 +790,7 @@ class QuantificationRunner:
             # Enhanced metadata with comprehensive information
             normalization_metadata = {
                 "method": norm_method_name,
+                "settings_fingerprint": self._normalization_settings_fingerprint(),
                 "input_file": str(count_matrix_file),
                 "output_file": str(output_file_path),
                 "detailed_output_files": detailed_output_files,

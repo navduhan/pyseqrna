@@ -531,6 +531,9 @@ class Pipeline(
         self._paired_end_cache: Optional[bool] = None
         self._last_slurm_job_id: str = ""
         self.preview_output_dir: str = str(self.output_dir)
+        self._last_setup_error: Optional[str] = None
+        self._outdir_claimed: bool = False
+        self._reused_stages: Dict[str, Any] = {}
 
         self.preprocessing = PreProcessingRunner(self)
         self.alignment = AlignmentRunner(self)
@@ -584,9 +587,13 @@ class Pipeline(
             bool: ``True`` if setup completed successfully, otherwise ``False``.
         """
         try:
+            self._last_setup_error = None
+            self._outdir_claimed = False
+            self._reused_stages = {}
             target_preexisted = Path(self.output_dir).resolve().exists()
             if self.resume != "all":
                 self.output_dir = str(Path(self.output_dir).resolve())
+                self._outdir_claimed = Path(self.output_dir).is_dir()
                 ckpt = CheckpointManager(self.output_dir, logger=self.logger.logger, persist=not self.dryrun)
                 self.checkpoint_manager = ckpt
                 if ckpt.checkpoint_file.exists():
@@ -594,7 +601,8 @@ class Pipeline(
             else:
                 self.logger.info("Setting up PySeqRNA pipeline")
                 if not self.file_manager.verify_files_exist(self.input_file, self.reference_genome, self.feature_file):
-                    self.logger.error("One or more input files not found")
+                    self._last_setup_error = "One or more input files not found"
+                    self.logger.error(self._last_setup_error)
                     return False
 
                 bootstrapped_outdir = self._consume_controller_bootstrap_outdir(self.output_dir)
@@ -609,6 +617,7 @@ class Pipeline(
                         allow_prompt=self._can_prompt_user(),
                     )
                     self.output_dir = str(Path(self.output_dir).resolve())
+                self._outdir_claimed = True
                 if not self.dryrun:
                     self.logger.info(f"Created output directory: {self.output_dir}")
                 else:
@@ -696,6 +705,7 @@ class Pipeline(
             return True
 
         except Exception as exc:
+            self._last_setup_error = str(exc)
             self.logger.error(f"Pipeline setup failed: {exc}", exc_info=True)
             return False
 
@@ -816,6 +826,14 @@ class Pipeline(
         try:
             self.logger.info("Starting PySeqRNA pipeline execution")
             if not self.setup():
+                if self.dryrun or self._outdir_claimed:
+                    try:
+                        self._write_run_record(
+                            success=False,
+                            error=self._last_setup_error or "Pipeline setup or prerequisite validation failed",
+                        )
+                    except Exception as record_error:
+                        self.logger.warning(f"Failed to write run record after setup failure: {record_error}")
                 return False
 
             self._log_pipeline_status_for_current_run()
@@ -832,7 +850,10 @@ class Pipeline(
                     if resume_found:
                         stages_to_run.append((stage_name, stage_func))
                 if not resume_found:
-                    self.logger.error(f"Invalid resume point: {self.resume}")
+                    err_msg = f"Invalid resume point: {self.resume}"
+                    self.logger.error(err_msg)
+                    if self.dryrun or self._outdir_claimed:
+                        self._write_run_record(success=False, error=err_msg)
                     return False
 
             skipped_stages = {
@@ -851,7 +872,10 @@ class Pipeline(
                 readiness = self._prepare_stage_for_execution(stage_name, skipped_stages)
                 if readiness == "skip":
                     continue
-                if readiness in {"abort", "failed"}:
+                if readiness == "abort":
+                    return False
+                if readiness == "failed":
+                    self._write_run_record(success=False, error=f"Stage '{stage_name}' readiness preparation failed")
                     return False
 
                 if not stage_func():

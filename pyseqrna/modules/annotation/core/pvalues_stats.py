@@ -42,6 +42,7 @@ Classes / Functions / Exceptions:
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Union
 
 import numpy as np
@@ -213,17 +214,30 @@ def run_ora_enrichment(
     if not full_annotated_universe:
         return EnrichmentResult(df=pd.DataFrame())
 
+    raw_query_list = list(raw_query_genes)
     if background_genes is not None:
-        resolved_bg, _ = resolve_query_genes_against_universe(background_genes, full_annotated_universe)
+        raw_bg_list = list(background_genes)
+        resolved_bg, _ = resolve_query_genes_against_universe(raw_bg_list, full_annotated_universe)
         effective_universe = set(resolved_bg) & full_annotated_universe
         if not effective_universe:
-            effective_universe = full_annotated_universe
+            logging.getLogger(__name__).warning(
+                "Explicit ORA background (%d supplied IDs) had zero overlap with annotated gene sets (%d IDs); "
+                "returning 0 mapped background genes instead of substituting the full annotation universe.",
+                len(raw_bg_list),
+                len(full_annotated_universe),
+            )
+            return EnrichmentResult(
+                df=pd.DataFrame(),
+                query_genes_total=len(raw_query_list),
+                query_genes_mapped=0,
+                background_genes_total=0,
+                tested_terms=0,
+            )
     else:
         effective_universe = full_annotated_universe
 
     bg_count = len(effective_universe)
 
-    raw_query_list = list(raw_query_genes)
     resolved_query, query_display_map = resolve_query_genes_against_universe(raw_query_list, effective_universe)
     query_mapped_set = frozenset(g for g in resolved_query if g in effective_universe)
     n_mapped = len(query_mapped_set)

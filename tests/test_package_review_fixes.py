@@ -1342,4 +1342,300 @@ def test_run_record_archives_effective_settings_and_git_provenance(tmp_path: Pat
     assert len(str(record["git"]["commit"])) >= 7
 
 
+def test_ora_background_excludes_ineligible_untested_genes_and_rejects_unmapped_explicit_background(
+    tmp_path: Path,
+) -> None:
+    """ORA background must use only expressed/tested eligible genes per contrast and never fall back on unmapped IDs."""
+    from pyseqrna.modules.annotation.core.pvalues_stats import run_ora_enrichment
+    from pyseqrna.pipeline.runners.annotation import AnnotationRunner
+
+    de_dir = tmp_path / "4.Differential_Expression"
+    de_dir.mkdir(parents=True)
+    all_genes = [f"G{i:03d}" for i in range(1, 101)]
+    base_means = [100.0 if i <= 10 else 0.0 for i in range(1, 101)]
+    lfcs = [2.5 if i <= 2 else (0.2 if i <= 10 else np.nan) for i in range(1, 101)]
+    pvals = [1e-4 if i <= 2 else (0.5 if i <= 10 else np.nan) for i in range(1, 101)]
+    fdrs = [1e-3 if i <= 2 else (0.7 if i <= 10 else np.nan) for i in range(1, 101)]
+    pd.DataFrame(
+        {
+            "Gene": all_genes,
+            "baseMean(T-C)": base_means,
+            "logFC(T-C)": lfcs,
+            "pvalue(T-C)": pvals,
+            "FDR(T-C)": fdrs,
+        }
+    ).to_csv(de_dir / "All_gene_expression.tsv", sep="\t", index=False)
+
+    ctx = SimpleNamespace(
+        output_dir=str(tmp_path),
+        diffexp_tool="pydiffexp",
+        diffexp_test="wald",
+        logger=LogManager(),
+    )
+    runner = AnnotationRunner(cast(Any, ctx))
+    universe, _ranks, _dirs = runner._load_de_universe_and_ranks(de_dir)
+    assert universe == all_genes[:10]
+    assert len(universe) == 10
+
+    terms_df = pd.DataFrame(
+        {
+            "ID": ["GO:0000001", "GO:0000002"],
+            "Term": ["target_pathway", "other_pathway"],
+            "Ontology": ["BP", "BP"],
+            "Gene": [
+                ",".join(["G001", "G002"]),
+                ",".join(all_genes[2:100]),
+            ],
+        }
+    )
+    res_eligible = run_ora_enrichment(
+        terms_df=terms_df,
+        raw_query_genes=["G001", "G002"],
+        background_genes=universe,
+        pvalue_cutoff=1.0,
+        fdr_cutoff=1.0,
+        min_geneset_size=2,
+    )
+    res_inflated = run_ora_enrichment(
+        terms_df=terms_df,
+        raw_query_genes=["G001", "G002"],
+        background_genes=all_genes,
+        pvalue_cutoff=1.0,
+        fdr_cutoff=1.0,
+        min_geneset_size=2,
+    )
+    assert res_eligible.background_genes_total == 10
+    p_elig = float(res_eligible.df.loc[res_eligible.df["GO ID"] == "GO:0000001", "FDR"].iloc[0])
+    p_infl = float(res_inflated.df.loc[res_inflated.df["GO ID"] == "GO:0000001", "FDR"].iloc[0])
+    assert p_elig > 0.04
+    assert p_infl < 0.001
+
+    res_unmapped = run_ora_enrichment(
+        terms_df=terms_df,
+        raw_query_genes=["G001", "G002"],
+        background_genes=["UNMAPPED_A", "UNMAPPED_B"],
+        pvalue_cutoff=1.0,
+        fdr_cutoff=1.0,
+        min_geneset_size=2,
+    )
+    assert res_unmapped.empty
+    assert res_unmapped.background_genes_total == 0
+    assert res_unmapped.tested_terms == 0
+
+
+def test_annotation_resume_preserves_saved_wald_signed_statistics_even_if_cli_diffexp_test_changes(
+    tmp_path: Path,
+) -> None:
+    """Annotation rank extraction must not reinterpret saved signed Wald stats when CLI --diffexp-test=qlf is passed."""
+    from pyseqrna.pipeline.runners.annotation import AnnotationRunner
+
+    de_dir = tmp_path / "4.Differential_Expression"
+    de_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "Gene": ["G_UP", "G_DOWN"],
+            "baseMean(T-C)": [50.0, 50.0],
+            "logFC(T-C)": [2.0, -2.0],
+            "stat(T-C)": [4.0, -4.0],
+            "pvalue(T-C)": [1e-4, 1e-4],
+            "FDR(T-C)": [1e-3, 1e-3],
+        }
+    ).to_csv(de_dir / "All_gene_expression.tsv", sep="\t", index=False)
+
+    ckpt = CheckpointManager(str(tmp_path), persist=False)
+    ckpt.mark_stage_complete("differential", metadata={"tool": "pydiffexp", "diffexp_test": "wald"}, dry_run=True)
+
+    # Simulate resuming annotation with --diffexp-test qlf on the CLI without re-running differential expression
+    ctx = SimpleNamespace(
+        output_dir=str(tmp_path),
+        diffexp_tool="pydiffexp",
+        diffexp_test="qlf",
+        checkpoint_manager=ckpt,
+        logger=LogManager(),
+    )
+    runner = AnnotationRunner(cast(Any, ctx))
+    _u, ranks_by_comp, _d = runner._load_de_universe_and_ranks(de_dir)
+    np.testing.assert_allclose(ranks_by_comp["T-C"].loc[["G_UP", "G_DOWN"]].to_numpy(), np.array([4.0, -4.0]))
+
+
+def test_pyfeatcount_rejects_zero_shared_contigs_and_warns_on_partial_contig_overlap(tmp_path: Path) -> None:
+    """PyFeatCount must fail when BAM @SQ and annotation share zero contigs, while counting valid shared contigs."""
+    pysam = pytest.importorskip("pysam")
+    from pyseqrna.modules.quantification.base import QuantificationError
+
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"LN": 1000, "SN": "chr1"}, {"LN": 1000, "SN": "chrUn_1"}]}
+    bam_path = tmp_path / "one_frag.bam"
+    seg = pysam.AlignedSegment()
+    seg.query_name = "frag1"
+    seg.query_sequence = "A" * 50
+    seg.flag = 0
+    seg.reference_id = 0
+    seg.reference_start = 100
+    seg.mapping_quality = 60
+    seg.cigar = [(0, 50)]
+    seg.query_qualities = pysam.qualitystring_to_array("I" * 50)
+    seg.set_tag("NH", 1)
+    with pysam.AlignmentFile(str(bam_path), "wb", header=header) as out_b:
+        out_b.write(seg)
+    pysam.index(str(bam_path))
+
+    gtf_chr1 = tmp_path / "chr1.gtf"
+    gtf_chr1.write_text('chr1\ttest\texon\t80\t200\t.\t+\t.\tgene_id "G1"; transcript_id "G1.1";\n', encoding="utf-8")
+    q_ok = PyFeatCountQuantifier(
+        bam_dict={"S1": str(bam_path)},
+        annotation_file=str(gtf_chr1),
+        out_dir=str(tmp_path / "ok_out"),
+        stranded="no",
+    )
+    df_ok = q_ok.run()
+    assert int(df_ok.loc[df_ok["Gene"] == "G1", "S1"].iloc[0]) == 1
+    assert q_ok.sample_assignment_summaries["S1"]["BAM_Contigs_Unannotated"] == 1
+
+    gtf_chr9 = tmp_path / "chr9.gtf"
+    gtf_chr9.write_text('chr9\ttest\texon\t80\t200\t.\t+\t.\tgene_id "G1"; transcript_id "G1.1";\n', encoding="utf-8")
+    q_bad = PyFeatCountQuantifier(
+        bam_dict={"S1": str(bam_path)},
+        annotation_file=str(gtf_chr9),
+        out_dir=str(tmp_path / "bad_out"),
+        stranded="no",
+    )
+    with pytest.raises(QuantificationError, match="Incompatible BAM and annotation contigs"):
+        q_bad.run()
+
+
+def test_resume_quantification_reruns_when_stranded_changes_and_failed_resume_updates_run_record(
+    tmp_path: Path,
+) -> None:
+    """--resume quantification must re-run when --quant-stranded changes, and failed resume must write success=false."""
+    import json
+
+    pysam = pytest.importorskip("pysam")
+
+    r1 = tmp_path / "c1_R1.fastq"
+    r2 = tmp_path / "t1_R1.fastq"
+    r1.write_text("@r1\n" + ("A" * 50) + "\n+\n" + ("I" * 50) + "\n", encoding="utf-8")
+    r2.write_text("@r2\n" + ("A" * 50) + "\n+\n" + ("I" * 50) + "\n", encoding="utf-8")
+    samples_tsv = tmp_path / "samples.tsv"
+    samples_tsv.write_text(
+        f"SampleName\tReplication\tIdentifier\tFile1\nCtrl\tC1\tCtrl\t{r1.name}\nTrt\tT1\tTrt\t{r2.name}\n",
+        encoding="utf-8",
+    )
+    genome_fa = tmp_path / "ref.fa"
+    genome_fa.write_text(">chr1\n" + ("ACGT" * 100) + "\n", encoding="utf-8")
+    gtf_path = tmp_path / "genes.gtf"
+    gtf_path.write_text('chr1\ttest\texon\t50\t250\t.\t+\t.\tgene_id "G1"; transcript_id "G1.1";\n', encoding="utf-8")
+
+    out_dir = tmp_path / "resume_run"
+    bam_dir = out_dir / "2.Alignment" / "prepared_bams"
+    bam_dir.mkdir(parents=True)
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"LN": 400, "SN": "chr1"}]}
+    bams = {}
+    for sid in ("C1", "T1"):
+        bp = bam_dir / f"{sid}.sorted.bam"
+        seg = pysam.AlignedSegment()
+        seg.query_name = f"{sid}_read1"
+        seg.query_sequence = "A" * 50
+        seg.flag = 0  # forward strand -> sense for stranded='yes', antisense for stranded='reverse'
+        seg.reference_id = 0
+        seg.reference_start = 80
+        seg.mapping_quality = 60
+        seg.cigar = [(0, 50)]
+        seg.query_qualities = pysam.qualitystring_to_array("I" * 50)
+        seg.set_tag("NH", 1)
+        with pysam.AlignmentFile(str(bp), "wb", header=header) as out_b:
+            out_b.write(seg)
+        pysam.index(str(bp))
+        bams[sid] = str(bp)
+
+    ckpt = CheckpointManager(str(out_dir))
+    ckpt.mark_stage_complete("alignment", metadata={"tool": "star", "output_files": bams})
+    ckpt.mark_stage_complete("bam_preparation", metadata={"tool": "samtools", "output_files": bams})
+
+    p1 = Pipeline(
+        input_file=str(samples_tsv),
+        samples_path=str(tmp_path),
+        reference_genome=str(genome_fa),
+        feature_file=str(gtf_path),
+        output_dir=str(out_dir),
+        resume="quantification",
+        resume_policy="skip",
+        quant_stranded="yes",
+        run_multimapped_groups=False,
+        normalize_counts=False,
+        skip_diffexp=True,
+        skip_functional_annotation=True,
+        skip_report=True,
+    )
+    assert p1.run() is True
+    df1 = pd.read_excel(out_dir / "3.Quantification" / "Raw_Counts.xlsx")
+    assert int(df1.loc[df1["Gene"] == "G1", "C1"].iloc[0]) == 1
+    rec1 = json.loads((out_dir / "pyseqrna_run_record.json").read_text(encoding="utf-8"))
+    assert rec1["success"] is True
+
+    # Resume with --quant-stranded reverse under default resume_policy=skip -> MUST re-run quantification!
+    p2 = Pipeline(
+        input_file=str(samples_tsv),
+        samples_path=str(tmp_path),
+        reference_genome=str(genome_fa),
+        feature_file=str(gtf_path),
+        output_dir=str(out_dir),
+        resume="quantification",
+        resume_policy="skip",
+        quant_stranded="reverse",
+        run_multimapped_groups=False,
+        normalize_counts=False,
+        skip_diffexp=True,
+        skip_functional_annotation=True,
+        skip_report=True,
+    )
+    assert p2.run() is True
+    df2 = pd.read_excel(out_dir / "3.Quantification" / "Raw_Counts.xlsx")
+    assert int(df2.loc[df2["Gene"] == "G1", "C1"].iloc[0]) == 0
+
+    # Now move Raw_Counts.xlsx away and attempt --resume differential -> must fail AND overwrite run record with success=false
+    moved = out_dir / "3.Quantification" / "Raw_Counts.xlsx.moved"
+    (out_dir / "3.Quantification" / "Raw_Counts.xlsx").rename(moved)
+    p3 = Pipeline(
+        input_file=str(samples_tsv),
+        samples_path=str(tmp_path),
+        reference_genome=str(genome_fa),
+        feature_file=str(gtf_path),
+        output_dir=str(out_dir),
+        resume="differential",
+        resume_policy="skip",
+    )
+    assert p3.run() is False
+    rec3 = json.loads((out_dir / "pyseqrna_run_record.json").read_text(encoding="utf-8"))
+    assert rec3["success"] is False
+    assert "quantification" in str(rec3["error"]).lower()
+    history_records = sorted((out_dir / "run_records").glob("pyseqrna_run_record_*.json"))
+    assert len(history_records) >= 3
+
+
+def test_ensembl_resolver_distinguishes_exact_gff_header_match_from_assembly_fallback(tmp_path: Path) -> None:
+    """EnsemblFTPResolver must label version mismatches on a matched assembly as gff_assembly_fallback."""
+    from pyseqrna.modules.annotation.ensembl_ftp import EnsemblFTPResolver
+
+    gff_fallback = tmp_path / "tair10_future_ver.gff3"
+    gff_fallback.write_text(
+        "\n".join(
+            [
+                "##gff-version 3",
+                "#!genome-version TAIR10",
+                "#!genome-build-accession GCA_000001735.1",
+                "#!genebuild-last-updated 2019-12",
+                "1\ttest\tgene\t1\t100\t.\t+\t.\tID=gene:AT1G01010",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    resolver = EnsemblFTPResolver(cache_dir=str(tmp_path / "cache"), use_cache=False)
+    resolved = resolver.resolve_release(species="athaliana", gff_path=str(gff_fallback))
+    assert resolved.assembly_accession == "GCA_000001735.1"
+    assert resolved.version == "2010_09"
+    assert resolved.requested_version == "2019_12"
+    assert resolved.selection_reason == "gff_assembly_fallback"
+
+
 __author__ = "Naveen Duhan"

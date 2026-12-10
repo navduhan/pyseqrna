@@ -279,6 +279,26 @@ def quantify_bam_single_pass(
     if not os.path.exists(bam_file):
         raise QuantificationError(f"BAM file not found: {bam_file}")
 
+    annotated_chroms = set(chrom_bins.keys())
+    with pysam.AlignmentFile(bam_file, "rb") as header_bam:
+        bam_refs = [str(ref) for ref in (header_bam.references or ())]
+    matched_bam_refs = [ref for ref in bam_refs if chrom_alias.get(ref) in annotated_chroms]
+    matched_ann_chroms = {chrom_alias[ref] for ref in matched_bam_refs if ref in chrom_alias}
+    if bam_refs and annotated_chroms and not matched_bam_refs:
+        bam_preview = ", ".join(bam_refs[:5])
+        ann_preview = ", ".join(sorted(annotated_chroms)[:5])
+        raise QuantificationError(
+            f"Incompatible BAM and annotation contigs for '{bam_file}': zero shared contigs after alias resolution "
+            f"(BAM @SQ examples: [{bam_preview}]; annotation examples: [{ann_preview}])."
+        )
+    contig_meta = {
+        "Shared_Contigs": len(matched_ann_chroms),
+        "BAM_Contigs_Total": len(bam_refs),
+        "BAM_Contigs_Unannotated": max(0, len(bam_refs) - len(matched_bam_refs)),
+        "Annotation_Contigs_Total": len(annotated_chroms),
+        "Annotation_Contigs_Missing_In_BAM": max(0, len(annotated_chroms - matched_ann_chroms)),
+    }
+
     strict_mode = filter_strategy == "strict"
     eff_stranded = stranded
     sense_frac = 0.5
@@ -524,6 +544,7 @@ def quantify_bam_single_pass(
         "Inferred_Strand": eff_stranded,
         "Sense_Fraction": round(sense_frac, 4),
         "Antisense_Fraction": round(anti_frac, 4),
+        **contig_meta,
     }
     return int_counts, meta
 

@@ -74,6 +74,7 @@ class EnsemblReleaseSpec:
     xref_url: str
     gff_url: str = ""
     selection_reason: str = "default_canonical"
+    requested_version: str = ""
 
     def to_provenance(self) -> Dict[str, Any]:
         """Serialize release specification fields into a provenance dictionary."""
@@ -361,11 +362,20 @@ class EnsemblFTPResolver:
                 if matched_gff:
                     exact_ver = [r for r in matched_gff if gff_ver and r.version == gff_ver]
                     chosen = exact_ver[0] if exact_ver else matched_gff[0]
-                    chosen.selection_reason = "gff_header_match"
-                    self.logger.info(
-                        f"Auto-matched Ensembl FTP release from GFF header: "
-                        f"{chosen.assembly_name} ({chosen.assembly_accession}, {chosen.provider}, {chosen.version})"
-                    )
+                    chosen.requested_version = gff_ver
+                    if gff_ver and not exact_ver:
+                        chosen.selection_reason = "gff_assembly_fallback"
+                        self.logger.warning(
+                            f"GFF header requested geneset version '{gff_ver}' on assembly {chosen.assembly_accession}, "
+                            f"which is not in the Ensembl FTP catalog; falling back to assembly match "
+                            f"{chosen.assembly_name} ({chosen.provider}, {chosen.version})."
+                        )
+                    else:
+                        chosen.selection_reason = "gff_header_match"
+                        self.logger.info(
+                            f"Auto-matched Ensembl FTP release from GFF header: "
+                            f"{chosen.assembly_name} ({chosen.assembly_accession}, {chosen.provider}, {chosen.version})"
+                        )
                     return chosen
 
         candidates = list(releases)

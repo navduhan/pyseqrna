@@ -22,7 +22,7 @@ import logging
 import os
 from pathlib import Path
 import pickle
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar, Union
 
 import pandas as pd
 
@@ -94,6 +94,22 @@ def _rehydrate_analyzer(snapshot_path: str) -> Any:
     return analyzer
 
 
+def _resolve_shard_universes(
+    universe: Optional[Union[List[str], Dict[str, Any]]],
+    comp_stem: Optional[str] = None,
+    for_mmg: bool = False,
+) -> Optional[List[str]]:
+    """Resolve contrast-specific, MMG-specific, or default ORA background universe inside a shard worker."""
+    if not isinstance(universe, dict):
+        return universe
+    default_u = universe.get("__default__")
+    if for_mmg:
+        return universe.get("__mmg__", default_u)
+    if comp_stem and comp_stem in universe:
+        return universe[comp_stem]
+    return default_u
+
+
 def run_go_contrast_shard_worker(
     snapshot_path: str,
     go_dir_str: str,
@@ -101,7 +117,7 @@ def run_go_contrast_shard_worker(
     gsea_items: List[Tuple[str, pd.Series]],
     coexp_file_strs: List[str],
     mmg_file_strs: List[str],
-    universe: Optional[List[str]],
+    universe: Optional[Union[List[str], Dict[str, Any]]],
     direction_mode: str,
     pvalue_cutoff: float,
     fdr_cutoff: float,
@@ -116,17 +132,20 @@ def run_go_contrast_shard_worker(
     plotter = GeneOntologyPlotter(logger=go_analyzer.logger, dryrun=False)
     success_count = 0
     summary_frames: Dict[str, pd.DataFrame] = {}
+    default_universe = _resolve_shard_universes(universe)
+    mmg_universe = _resolve_shard_universes(universe, for_mmg=True)
 
     for deg_str in deg_file_strs:
         deg_file = Path(deg_str)
         comp_stem = deg_file.stem
+        comp_universe = _resolve_shard_universes(universe, comp_stem=comp_stem)
         comp_had_hit = False
         if direction_mode in {"all", "both"}:
             res_all = go_analyzer.enrichGO(
                 file=str(deg_file),
                 pvalueCutoff=pvalue_cutoff,
                 fdrCutoff=fdr_cutoff,
-                background_genes=universe,
+                background_genes=comp_universe,
                 minGSSize=min_gs,
                 maxGSSize=max_gs,
                 simplify_cutoff=simplify_cutoff,
@@ -151,7 +170,7 @@ def run_go_contrast_shard_worker(
                     file=str(up_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     simplify_cutoff=simplify_cutoff,
@@ -171,7 +190,7 @@ def run_go_contrast_shard_worker(
                     file=str(down_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     simplify_cutoff=simplify_cutoff,
@@ -215,7 +234,7 @@ def run_go_contrast_shard_worker(
             file=str(cluster_file),
             pvalueCutoff=pvalue_cutoff,
             fdrCutoff=fdr_cutoff,
-            background_genes=universe,
+            background_genes=default_universe,
             minGSSize=min_gs,
             maxGSSize=max_gs,
             simplify_cutoff=simplify_cutoff,
@@ -231,7 +250,7 @@ def run_go_contrast_shard_worker(
             file=str(mmg_file),
             pvalueCutoff=pvalue_cutoff,
             fdrCutoff=fdr_cutoff,
-            background_genes=universe,
+            background_genes=mmg_universe,
             minGSSize=min_gs,
             maxGSSize=max_gs,
             simplify_cutoff=simplify_cutoff,
@@ -252,7 +271,7 @@ def run_kegg_contrast_shard_worker(
     coexp_file_strs: List[str],
     mmg_file_strs: List[str],
     dirs_by_comp: Dict[str, Dict[str, str]],
-    universe: Optional[List[str]],
+    universe: Optional[Union[List[str], Dict[str, Any]]],
     direction_mode: str,
     pvalue_cutoff: float,
     fdr_cutoff: float,
@@ -265,10 +284,13 @@ def run_kegg_contrast_shard_worker(
     plotter = PathwayPlotter(logger=pathway_analyzer.logger, dryrun=False)
     success_count = 0
     summary_frames: Dict[str, pd.DataFrame] = {}
+    default_universe = _resolve_shard_universes(universe)
+    mmg_universe = _resolve_shard_universes(universe, for_mmg=True)
 
     for deg_str in deg_file_strs:
         deg_file = Path(deg_str)
         comp_stem = deg_file.stem
+        comp_universe = _resolve_shard_universes(universe, comp_stem=comp_stem)
         comp_dirs = dirs_by_comp.get(comp_stem)
         comp_had_hit = False
         if direction_mode in {"all", "both"}:
@@ -276,7 +298,7 @@ def run_kegg_contrast_shard_worker(
                 file=str(deg_file),
                 pvalueCutoff=pvalue_cutoff,
                 fdrCutoff=fdr_cutoff,
-                background_genes=universe,
+                background_genes=comp_universe,
                 minGSSize=min_gs,
                 maxGSSize=max_gs,
                 gene_directions=comp_dirs,
@@ -300,7 +322,7 @@ def run_kegg_contrast_shard_worker(
                     file=str(up_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     gene_directions=comp_dirs,
@@ -319,7 +341,7 @@ def run_kegg_contrast_shard_worker(
                     file=str(down_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     gene_directions=comp_dirs,
@@ -362,7 +384,7 @@ def run_kegg_contrast_shard_worker(
             file=str(cluster_file),
             pvalueCutoff=pvalue_cutoff,
             fdrCutoff=fdr_cutoff,
-            background_genes=universe,
+            background_genes=default_universe,
             minGSSize=min_gs,
             maxGSSize=max_gs,
             outdir=str(pathway_dir / "coexpression"),
@@ -376,7 +398,7 @@ def run_kegg_contrast_shard_worker(
             file=str(mmg_file),
             pvalueCutoff=pvalue_cutoff,
             fdrCutoff=fdr_cutoff,
-            background_genes=universe,
+            background_genes=mmg_universe,
             minGSSize=min_gs,
             maxGSSize=max_gs,
             outdir=str(pathway_dir / "mmg"),
@@ -393,7 +415,7 @@ def run_xref_contrast_shard_worker(
     out_dir_str: str,
     deg_file_strs: List[str],
     gsea_items: List[Tuple[str, pd.Series]],
-    universe: Optional[List[str]],
+    universe: Optional[Union[List[str], Dict[str, Any]]],
     direction_mode: str,
     pvalue_cutoff: float,
     fdr_cutoff: float,
@@ -410,13 +432,14 @@ def run_xref_contrast_shard_worker(
     for deg_str in deg_file_strs:
         deg_file = Path(deg_str)
         comp_stem = deg_file.stem
+        comp_universe = _resolve_shard_universes(universe, comp_stem=comp_stem)
         hit = False
         if direction_mode in {"all", "both"}:
             res = enricher.enrich(
                 file=str(deg_file),
                 pvalueCutoff=pvalue_cutoff,
                 fdrCutoff=fdr_cutoff,
-                background_genes=universe,
+                background_genes=comp_universe,
                 minGSSize=min_gs,
                 maxGSSize=max_gs,
                 outdir=str(out_dir),
@@ -436,7 +459,7 @@ def run_xref_contrast_shard_worker(
                     file=str(up_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     plotType="dotplot",
@@ -452,7 +475,7 @@ def run_xref_contrast_shard_worker(
                     file=str(down_file),
                     pvalueCutoff=pvalue_cutoff,
                     fdrCutoff=fdr_cutoff,
-                    background_genes=universe,
+                    background_genes=comp_universe,
                     minGSSize=min_gs,
                     maxGSSize=max_gs,
                     plotType="dotplot",
