@@ -241,4 +241,3 @@ def test_cooks_per_group_trimmed_variance_preserves_on_off_genes_and_masks_true_
     assert np.isfinite(res.p_value[0]) and res.p_value[0] < 1e-10
     assert bool(res.cooks_outlier[1])
     assert np.isnan(res.p_value[1])
-
