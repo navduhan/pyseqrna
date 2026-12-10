@@ -215,3 +215,35 @@ def test_parametric_dispersion_trend_with_outliers_and_small_df_kl_prior() -> No
     assert model.dispersion_result_.prior_var >= 0.25
     res = model.results("Trt-Ctrl")
     assert res.padj[0] < 0.05
+
+
+def test_cooks_per_group_trimmed_variance_preserves_on_off_genes_and_masks_true_spike() -> None:
+    """Verify per-group trimmed-variance Cook's outlier filter preserves 2-group ON/OFF DEGs while masking spikes."""
+    rng = np.random.default_rng(101)
+    n_genes = 200
+    meta = pd.DataFrame(
+        {
+            "sample": [f"S{i}" for i in range(6)],
+            "condition": ["Ctrl", "Ctrl", "Ctrl", "Trt", "Trt", "Trt"],
+        }
+    )
+    mu = rng.uniform(50.0, 500.0, size=n_genes)
+    alpha = 0.10 + 2.0 / mu
+    r = 1.0 / alpha
+    p = r / (r + mu)
+    counts = rng.negative_binomial(r[None, :], p[None, :], size=(6, n_genes)).astype(float)
+
+    # Gene 0: near-zero Control [7, 6, 8] vs strongly induced Treatment [313, 157, 833] (true ON/OFF DEG)
+    counts[:, 0] = [7.0, 6.0, 8.0, 313.0, 157.0, 833.0]
+    # Gene 1: genuine single-replicate extreme spike [10, 10, 10] vs [10, 10, 8000]
+    counts[:, 1] = [10.0, 10.0, 10.0, 10.0, 10.0, 8000.0]
+
+    ds = DiffExpDataset(counts=counts, sample_metadata=meta)
+    model = fit_diffexp(ds, design="~ condition", reference_levels={"condition": "Ctrl"}, preset="median_map_wald")
+    res = model.results("Trt-Ctrl")
+
+    assert not bool(res.cooks_outlier[0])
+    assert np.isfinite(res.p_value[0]) and res.p_value[0] < 1e-10
+    assert bool(res.cooks_outlier[1])
+    assert np.isnan(res.p_value[1])
+

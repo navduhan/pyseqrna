@@ -139,6 +139,54 @@ def extract_contrast_lfc_and_se(
     return lfc, se
 
 
+def _trimmed_mean_axis0(arr_2d: np.ndarray, trim_prop: float) -> np.ndarray:
+    """Compute symmetric trimmed mean along axis 0 for a 2D `(n_obs, n_genes)` matrix."""
+    n_obs = arr_2d.shape[0]
+    lo = int(np.floor(n_obs * trim_prop))
+    if lo <= 0 or 2 * lo >= n_obs:
+        return np.mean(arr_2d, axis=0)
+    sorted_arr = np.sort(arr_2d, axis=0)
+    return np.mean(sorted_arr[lo : n_obs - lo, :], axis=0)
+
+
+def _robust_cooks_dispersion(
+    norm_c: np.ndarray,
+    unique_rows: dict[tuple[float, ...], list[int]],
+    min_disp: float = 0.04,
+) -> np.ndarray:
+    """Estimate per-gene Cook's distance NB dispersion via maximum per-cell trimmed variance.
+
+    Implements Love, Huber & Anders (2014): evaluates trimmed within-cell squared deviations
+    separately in each replicate cell ($n_c \\ge 3$) with consistency scaling `(2.04, 1.86, 1.51)`
+    for trim proportions `(1/3, 1/4, 1/8)` and takes the maximum across cells so a silent control
+    group cannot collapse the variance of an expressed treatment group.
+    """
+    cells_3plus = [np.array(v, dtype=int) for v in unique_rows.values() if len(v) >= 3]
+    if cells_3plus:
+        var_per_cell = []
+        for grp_idx in cells_3plus:
+            n_cell = int(grp_idx.size)
+            if n_cell <= 3:
+                trim_prop, scale_c = 1.0 / 3.0, 2.04
+            elif n_cell <= 23:
+                trim_prop, scale_c = 0.25, 1.86
+            else:
+                trim_prop, scale_c = 0.125, 1.51
+            sub = norm_c[grp_idx, :]
+            cell_mean = _trimmed_mean_axis0(sub, trim_prop)
+            sq_err = (sub - cell_mean[None, :]) ** 2
+            var_per_cell.append(scale_c * _trimmed_mean_axis0(sq_err, trim_prop))
+        rob_var = np.max(np.vstack(var_per_cell), axis=0)
+    else:
+        row_mean = _trimmed_mean_axis0(norm_c, 0.125)
+        rob_var = 1.51 * _trimmed_mean_axis0((norm_c - row_mean[None, :]) ** 2, 0.125)
+
+    mean_norm = np.mean(norm_c, axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        alpha = np.where(mean_norm > 0.0, (rob_var - mean_norm) / (mean_norm**2), min_disp)
+    return np.maximum(np.where(np.isfinite(alpha), alpha, min_disp), min_disp)
+
+
 def apply_cooks_outlier_policy(
     dataset: DiffExpDataset,
     design: DesignSpec,
@@ -189,40 +237,15 @@ def apply_cooks_outlier_policy(
     if not np.isfinite(threshold):
         return full_fit, eff_counts, cooks_mask
 
-    # Compute MAD-based robust within-group method-of-moments dispersion (Love, Huber & Anders, 2014)
-    # so a single extreme count spike cannot inflate its own dispersion and mask its Cook's distance.
-    norm_c = normalization.normalized_counts
-    grp_medians = np.zeros_like(norm_c)
-    for sample_indices in unique_rows.values():
-        grp_idx = np.array(sample_indices, dtype=int)
-        grp_medians[grp_idx, :] = np.median(norm_c[grp_idx, :], axis=0, keepdims=True)
-    abs_dev = np.abs(norm_c - grp_medians)
-    # Scale median absolute deviation by 1.4826 * sqrt(n / (n - p)) for small-sample bias correction
-    dof_scale = np.sqrt(float(dataset.n_samples) / float(max(1, design.df_residual)))
-    rob_sd = 1.4826 * dof_scale * np.median(abs_dev, axis=0)
-    rob_var = rob_sd**2
-    rob_mean = np.maximum(np.median(norm_c, axis=0), 1.0)
-    inv_s_bar = float(np.mean(1.0 / normalization.scale_matrix))
-    robust_alpha = np.maximum((rob_var - inv_s_bar * rob_mean) / (rob_mean**2), 0.01)
+    # Compute per-cell trimmed method-of-moments dispersion (Love, Huber & Anders, 2014) so
+    # neither a single count spike nor an all-near-zero control group distorts Cook's distance.
+    robust_alpha = _robust_cooks_dispersion(normalization.normalized_counts, unique_rows, min_disp=0.04)
 
     mu_f = full_fit.mu
-    # Recompute hat diagonals under robust_alpha so leverages are not distorted by inflated alpha
-    w_rob = mu_f / (1.0 + robust_alpha[None, :] * mu_f)
-    valid_g = np.all(np.isfinite(mu_f), axis=0)
-    hat_rob = full_fit.hat_diagonals.copy()
-    if np.any(valid_g):
-        vg_idx = np.flatnonzero(valid_g)
-        a_rob = np.einsum("ni,nm,nj->mij", design.matrix, w_rob[:, vg_idx], design.matrix)
-        b_rob = np.linalg.inv(a_rob + 1e-6 * np.eye(design.n_params)[None, :, :])
-        hat_rob[:, vg_idx] = np.clip(
-            w_rob[:, vg_idx] * np.einsum("ni,mij,nj->nm", design.matrix, b_rob, design.matrix),
-            0.0,
-            1.0 - 1e-7,
-        )
-
+    hat_h = np.clip(full_fit.hat_diagonals, 0.0, 1.0 - 1e-7)
     nb_var_rob = mu_f + robust_alpha[None, :] * (mu_f**2)
     pearson_sq = ((eff_counts - mu_f) ** 2) / np.maximum(nb_var_rob, 1e-12)
-    cooks_mat = (pearson_sq / float(design.n_params)) * (hat_rob / np.maximum((1.0 - hat_rob) ** 2, 1e-12))
+    cooks_mat = (pearson_sq / float(design.n_params)) * (hat_h / np.maximum((1.0 - hat_h) ** 2, 1e-12))
 
     exceed = np.isfinite(cooks_mat) & (cooks_mat > threshold)
     if not np.any(exceed):
