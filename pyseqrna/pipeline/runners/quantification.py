@@ -37,7 +37,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import shutil
-from typing import TYPE_CHECKING, Any, Dict, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union, cast
 
 import pandas as pd
 
@@ -295,6 +295,7 @@ class QuantificationRunner:
             annotation_sources = self._get_annotation_sources()
             count_matrices: Dict[str, pd.DataFrame] = {}
             output_files: Dict[str, str] = {}
+            source_length_files: Dict[str, str] = {}
             source_annotations: Dict[str, str] = {}
             source_modules: Dict[str, Any] = {}
 
@@ -361,13 +362,20 @@ class QuantificationRunner:
                 count_matrices[source_name] = count_matrix
                 source_modules[source_name] = quantification_module
                 source_annotations[source_name] = annotation_file
+                source_lengths = source_dir / "Gene_Lengths.tsv"
                 if len(annotation_sources) > 1:
                     named_output = quantification_dir / f"Raw_Counts_{source_name}.xlsx"
+                    named_lengths = quantification_dir / f"Gene_Lengths_{source_name}.tsv"
                     if not self.ctx.dryrun:
                         shutil.copy2(source_output, named_output)
+                        if source_lengths.is_file():
+                            shutil.copy2(source_lengths, named_lengths)
+                            source_length_files[source_name] = str(named_lengths)
                     output_files[source_name] = str(named_output)
                 else:
                     output_files[source_name] = str(source_output)
+                    if source_lengths.is_file():
+                        source_length_files[source_name] = str(source_lengths)
 
                 cmd_exec = getattr(quantification_module, "command_executor", None)
                 executed = getattr(cmd_exec, "executed_commands", None)
@@ -380,10 +388,20 @@ class QuantificationRunner:
             selected_annotation = source_annotations[selected_source]
             output_excel_path = quantification_dir / "Raw_Counts.xlsx"
             output_tsv = quantification_dir / "Raw_Counts.tsv"
+            output_lengths_path = quantification_dir / "Gene_Lengths.tsv"
             selected_source_output = Path(output_files[selected_source])
+            selected_source_lengths = (
+                Path(source_length_files[selected_source]) if selected_source in source_length_files else None
+            )
             if not self.ctx.dryrun:
                 if selected_source_output != output_excel_path and selected_source_output.exists():
                     shutil.copy2(selected_source_output, output_excel_path)
+                if (
+                    selected_source_lengths is not None
+                    and selected_source_lengths != output_lengths_path
+                    and selected_source_lengths.is_file()
+                ):
+                    shutil.copy2(selected_source_lengths, output_lengths_path)
                 if isinstance(count_matrix, pd.DataFrame) and not count_matrix.empty:
                     count_matrix.to_csv(output_tsv, sep="\t", index=False)
 
@@ -423,6 +441,7 @@ class QuantificationRunner:
             metadata = {
                 "tool": quant_method_name,
                 "output_file": output_excel,
+                "gene_lengths_file": str(output_lengths_path) if output_lengths_path.is_file() else None,
                 "detailed_output_files": detailed_output_files,
                 "total_output_size_mb": round(total_size / (1024 * 1024), 2),
                 "feature_file": self.ctx.feature_file,
@@ -576,11 +595,24 @@ class QuantificationRunner:
                 )
                 return False
 
+            # Resolve precomputed exon-union gene lengths table from quantification when available
+            quant_meta = ckpt.get_stage_metadata("quantification") if ckpt is not None else None
+            gene_lengths_candidate: Optional[Path] = None
+            if quant_meta and quant_meta.get("gene_lengths_file"):
+                cand = Path(str(quant_meta["gene_lengths_file"]))
+                if cand.is_file():
+                    gene_lengths_candidate = cand
+            if gene_lengths_candidate is None:
+                sibling_lengths = count_matrix_file.parent / "Gene_Lengths.tsv"
+                if sibling_lengths.is_file():
+                    gene_lengths_candidate = sibling_lengths
+
             # Create the normalizer
             normalizer = create_normalizer(
                 normalizer_name=norm_method_name,
                 count_matrix_file=cast(Any, count_matrix_input),
                 annotation_file=self.ctx.quantification_annotation_file,
+                gene_lengths_file=str(gene_lengths_candidate) if gene_lengths_candidate is not None else None,
                 out_dir=str(normalization_dir),
                 param_dir=self.ctx.param_dir,
                 logger=self.ctx.logger.logger,

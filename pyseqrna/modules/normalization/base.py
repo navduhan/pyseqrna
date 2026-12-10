@@ -36,7 +36,6 @@ Classes / Functions / Exceptions:
 :Version: 1.0.0
 """
 
-from collections import defaultdict
 import os
 import re
 from abc import ABC, abstractmethod
@@ -54,6 +53,11 @@ from ...utils.file_manager import FileManager
 from ...utils.log_manager import LogManager
 from ...utils.plot_style import SCIENTIFIC_PUBLICATION_RC, apply_scientific_axis_style
 from ...utils.resource_manager import ResourceManager
+from ..quantification.pyfeatcount.annotation import (
+    clean_gene_id_str,
+    merge_exons_1based,
+    parse_annotation_features,
+)
 
 
 class NormalizationError(Exception):
@@ -117,6 +121,7 @@ class BaseNormalizer(ABC):
         # Store basic attributes
         self.count_matrix_file = count_matrix_file
         self.annotation_file = annotation_file
+        self.gene_lengths_file: Optional[str] = str(kwargs["gene_lengths_file"]) if kwargs.get("gene_lengths_file") else None
         self.gene_column = gene_column
         self.dryrun = dryrun
 
@@ -132,7 +137,10 @@ class BaseNormalizer(ABC):
 
         # Initialize data containers
         self.count_data: Optional[pd.DataFrame] = None
-        self.gene_lengths: Optional[pd.DataFrame] = None
+        preloaded_lengths = kwargs.get("gene_lengths")
+        self.gene_lengths: Optional[pd.DataFrame] = (
+            preloaded_lengths.copy() if isinstance(preloaded_lengths, pd.DataFrame) else None
+        )
         self.normalized_data: Optional[np.ndarray] = None
         self.last_output_file: Optional[str] = None
 
@@ -156,12 +164,20 @@ class BaseNormalizer(ABC):
             if not self.file_manager.verify_files_exist(self.count_matrix_file):
                 raise NormalizationError(f"Count matrix file not found: {self.count_matrix_file}")
 
-        # Check if annotation file is required for this normalizer
-        if self._requires_gene_lengths() and not self.annotation_file:
+        # Check if annotation or precomputed gene lengths are required for this normalizer
+        has_lengths_source = (
+            bool(self.annotation_file)
+            or bool(self.gene_lengths_file)
+            or (self.gene_lengths is not None and not self.gene_lengths.empty)
+        )
+        if self._requires_gene_lengths() and not has_lengths_source:
             raise NormalizationError(f"{self.normalizer_name} normalization requires annotation file for gene lengths")
 
         if self.annotation_file and not self.file_manager.verify_files_exist(self.annotation_file):
             raise NormalizationError(f"Annotation file not found: {self.annotation_file}")
+
+        if self.gene_lengths_file and not self.file_manager.verify_files_exist(self.gene_lengths_file):
+            raise NormalizationError(f"Gene lengths file not found: {self.gene_lengths_file}")
 
     def _requires_gene_lengths(self) -> bool:
         """
@@ -425,121 +441,107 @@ class BaseNormalizer(ABC):
 
     def _extract_gene_lengths(self) -> pd.DataFrame:
         """
-        Extract gene lengths from annotation file.
+        Extract merged exon-union gene lengths from precomputed ``Gene_Lengths.tsv`` or GFF/GTF annotation.
+
+        Covers all annotated gene biotypes (``gene``, ``ncRNA_gene``, ``pseudogene``,
+        ``transposable_element_gene``, ``miRNA_gene``, ``rRNA_gene``, ``tRNA_gene``,
+        ``snoRNA_gene``, ``snRNA_gene``) via full ``Parent`` hierarchy resolution, falling
+        back to genomic span only for exon-less feature entries.
 
         Returns:
-            DataFrame with gene IDs and their lengths
+            DataFrame indexed by ``Gene`` with a positive ``Length`` column.
 
         Raises:
-            NormalizationError: If gene length extraction fails
+            NormalizationError: If gene length extraction fails.
         """
         try:
+            if self.gene_lengths is not None and not self.gene_lengths.empty:
+                return self.gene_lengths
+
+            if self.gene_lengths_file:
+                lengths_path = Path(self.gene_lengths_file)
+                self.logger.info(f"Loading precomputed exon-union gene lengths from: {lengths_path}")
+                self._record_internal_operation(
+                    "annotation_parsing",
+                    f"Loading precomputed exon-union gene lengths from: {lengths_path}",
+                )
+                sep = "," if lengths_path.suffix.lower() == ".csv" else "\t"
+                lengths_raw = pd.read_csv(lengths_path, sep=sep)
+                gene_col = (
+                    self.gene_column
+                    if self.gene_column in lengths_raw.columns
+                    else ("Gene" if "Gene" in lengths_raw.columns else None)
+                )
+                if gene_col is None or "Length" not in lengths_raw.columns:
+                    raise NormalizationError(f"Gene lengths file must contain 'Gene' and 'Length' columns: {lengths_path}")
+                lengths_df = lengths_raw[[gene_col, "Length"]].copy()
+                lengths_df[gene_col] = lengths_df[gene_col].astype(str).map(self._clean_gene_alias)
+                lengths_df["Length"] = pd.to_numeric(lengths_df["Length"], errors="coerce")
+                lengths_df = lengths_df.dropna(subset=["Length"])
+                lengths_df = lengths_df[(lengths_df[gene_col] != "") & (lengths_df["Length"] > 0)].drop_duplicates(
+                    subset=[gene_col], keep="first"
+                )
+                if lengths_df.empty:
+                    raise NormalizationError(f"No valid positive gene lengths found in: {lengths_path}")
+                gene_lengths = lengths_df.rename(columns={gene_col: "Gene"}).set_index("Gene")
+                self.gene_lengths = gene_lengths
+                self._record_internal_operation(
+                    "annotation_parsed",
+                    f"Loaded exon-union lengths for {len(gene_lengths)} genes",
+                )
+                self.logger.info(f"Loaded exon-union lengths for {len(gene_lengths)} genes")
+                return gene_lengths
+
             if not self.annotation_file:
                 raise NormalizationError("Annotation file is required for gene length extraction")
 
             annotation_path = self.annotation_file
-            self.logger.info(f"Extracting gene lengths from: {annotation_path}")
+            self.logger.info(f"Extracting exon-union gene lengths from: {annotation_path}")
 
             # Record this operation for the execution report
             self._record_internal_operation(
                 "annotation_parsing",
-                f"Extracting gene lengths from: {annotation_path}",
+                f"Extracting exon-union gene lengths from: {annotation_path}",
             )
-
-            # Read annotation file
-            gtf = pd.read_csv(
-                annotation_path,
-                sep="\t",
-                header=None,
-                comment="#",
-                low_memory=False,
-            )
-            if gtf.shape[1] < 9:
-                raise NormalizationError(f"Annotation file must have at least 9 GTF/GFF columns, found {gtf.shape[1]}")
-            gtf = gtf.iloc[:, :9].copy()
-            gtf.columns = [
-                "seqname",
-                "source",
-                "feature",
-                "start",
-                "end",
-                "score",
-                "strand",
-                "frame",
-                "attributes",
-            ]
-            gtf["start"] = pd.to_numeric(gtf["start"], errors="coerce")
-            gtf["end"] = pd.to_numeric(gtf["end"], errors="coerce")
-            gtf = gtf.dropna(subset=["start", "end", "attributes"]).copy()
 
             annotation_format = self._annotation_format(annotation_path)
             self.logger.info(f"Detected annotation format for gene lengths: {annotation_format.upper()}")
 
-            gene_length_map: Dict[str, int] = {}
-            ambiguous_aliases: set[str] = set()
+            genes, _transcripts, gene_to_transcripts, transcript_to_exons, _interval_count = parse_annotation_features(
+                str(annotation_path),
+                feature_type="exon",
+                logger=self.logger,
+            )
 
-            gene_features = gtf[gtf["feature"] == "gene"].copy()
-            if not gene_features.empty:
-                gene_features["Length"] = gene_features["end"].astype(int) - gene_features["start"].astype(int) + 1
-                invalid_count = int((gene_features["Length"] <= 0).sum())
-                if invalid_count > 0:
-                    self.logger.warning(
-                        "Skipping %d annotation gene records with non-positive coordinates",
-                        invalid_count,
+            exons_0based_by_clean: Dict[str, List[Tuple[str, int, int, str]]] = {}
+            raw_to_clean: Dict[str, str] = {}
+            for raw_gid in genes:
+                exons: List[Tuple[str, int, int, str]] = []
+                for tid in gene_to_transcripts.get(raw_gid, []):
+                    exons.extend(transcript_to_exons.get(tid, []))
+                merged_1based = merge_exons_1based(exons)
+                merged_0based = [(chrom, s1 - 1, e1, strand) for chrom, s1, e1, strand in merged_1based if e1 >= s1]
+                if not merged_0based:
+                    continue
+                clean_id = clean_gene_id_str(raw_gid)
+                if not clean_id:
+                    continue
+                if clean_id in exons_0based_by_clean:
+                    combined_1based = merge_exons_1based(
+                        [(c, s0 + 1, e0, st) for c, s0, e0, st in exons_0based_by_clean[clean_id]] + merged_1based
                     )
-                    gene_features = gene_features[gene_features["Length"] > 0].copy()
+                    merged_0based = [(c, s1 - 1, e1, st) for c, s1, e1, st in combined_1based]
+                exons_0based_by_clean[clean_id] = merged_0based
+                raw_to_clean[str(raw_gid)] = clean_id
 
-                for _, row in gene_features.iterrows():
-                    attrs = self._parse_annotation_attributes(str(row["attributes"]))
-                    aliases = self._gene_aliases_from_attributes(attrs, annotation_format)
-                    row_len = int(row["Length"])
-                    for alias in aliases:
-                        if not alias:
-                            continue
-                        if alias in gene_length_map and gene_length_map[alias] != row_len:
-                            ambiguous_aliases.add(alias)
-                            continue
-                        gene_length_map[alias] = row_len
-            else:
-                # Fallback for exon-only GTF/GFF files (e.g. StringTie / UCSC GTF without 'gene' rows)
-                exon_features = gtf[gtf["feature"] == "exon"].copy()
-                intervals_by_alias: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
-                for _, row in exon_features.iterrows():
-                    start_i = int(row["start"])
-                    end_i = int(row["end"])
-                    if end_i < start_i:
-                        continue
-                    attrs = self._parse_annotation_attributes(str(row["attributes"]))
-                    aliases = self._gene_aliases_from_attributes(attrs, annotation_format)
-                    if not aliases and "Parent" in attrs:
-                        parent_clean = self._clean_gene_alias(attrs["Parent"].split(",")[0])
-                        if parent_clean:
-                            aliases = [parent_clean]
-                    seq_str = str(row["seqname"])
-                    for alias in aliases:
-                        if alias:
-                            intervals_by_alias[alias].append((seq_str, start_i, end_i))
-
-                for alias, intervals in intervals_by_alias.items():
-                    by_chr: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
-                    for seq_str, s_pos, e_pos in intervals:
-                        by_chr[seq_str].append((s_pos, e_pos))
-                    total_bp = 0
-                    for chr_ivs in by_chr.values():
-                        chr_ivs.sort()
-                        cur_s, cur_e = chr_ivs[0]
-                        for nxt_s, nxt_e in chr_ivs[1:]:
-                            if nxt_s <= cur_e + 1:
-                                cur_e = max(cur_e, nxt_e)
-                            else:
-                                total_bp += cur_e - cur_s + 1
-                                cur_s, cur_e = nxt_s, nxt_e
-                        total_bp += cur_e - cur_s + 1
-                    if total_bp > 0:
-                        gene_length_map[alias] = total_bp
-
-            for alias in ambiguous_aliases:
-                gene_length_map.pop(alias, None)
+            gene_length_map: Dict[str, int] = {}
+            for clean_id, intervals in exons_0based_by_clean.items():
+                eff_len = sum(e0 - s0 for _c, s0, e0, _st in intervals)
+                if eff_len > 0:
+                    gene_length_map[clean_id] = int(eff_len)
+            for raw_gid, clean_id in raw_to_clean.items():
+                if raw_gid not in gene_length_map and clean_id in gene_length_map:
+                    gene_length_map[raw_gid] = gene_length_map[clean_id]
 
             if not gene_length_map:
                 raise NormalizationError("No valid positive-length gene identifiers found in annotation attributes")
@@ -552,14 +554,11 @@ class BaseNormalizer(ABC):
             # Record completion
             self._record_internal_operation("annotation_parsed", f"Extracted lengths for {len(gene_lengths)} genes")
 
-            self.logger.info(f"Extracted lengths for {len(gene_lengths)} genes")
-            if ambiguous_aliases:
-                self.logger.warning(
-                    "Skipped %d ambiguous gene identifiers with conflicting lengths",
-                    len(ambiguous_aliases),
-                )
+            self.logger.info(f"Extracted exon-union lengths for {len(gene_lengths)} genes")
             return gene_lengths
 
+        except NormalizationError:
+            raise
         except Exception as e:
             raise NormalizationError(f"Failed to extract gene lengths: {str(e)}")
 

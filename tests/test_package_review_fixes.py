@@ -1143,4 +1143,203 @@ def test_enrichment_ranking_retains_valid_upper_bounds_and_flags_invalid_bounds(
     assert "< 1e-12" in md_out
 
 
+def test_rpkm_and_tpm_retain_all_gff3_gene_biotypes_with_exon_union_lengths(tmp_path: Path) -> None:
+    """Length normalizers must retain ncRNA_gene/pseudogene biotypes and use merged exon-union lengths."""
+    from pyseqrna.modules.normalization import create_normalizer
+
+    gff3_path = tmp_path / "ensembl_multi_biotype.gff3"
+    gff3_path.write_text(
+        "\n".join(
+            [
+                "##gff-version 3",
+                # Protein-coding gene: genomic span 5000 bp, merged exon union = 200 + 200 = 400 bp
+                "chr1\tEnsembl\tgene\t1\t5000\t.\t+\t.\tID=gene:ENSG00000100001;biotype=protein_coding",
+                "chr1\tEnsembl\tmRNA\t1\t5000\t.\t+\t.\tID=transcript:ENST00000100001;Parent=gene:ENSG00000100001",
+                "chr1\tEnsembl\texon\t1\t200\t.\t+\t.\tParent=transcript:ENST00000100001",
+                "chr1\tEnsembl\texon\t4801\t5000\t.\t+\t.\tParent=transcript:ENST00000100001",
+                # lncRNA gene (feature == ncRNA_gene): merged exon union = 201 + 199 = 400 bp
+                "chr1\tEnsembl\tncRNA_gene\t6000\t9000\t.\t-\t.\tID=gene:ENSG00000200002;biotype=lncRNA",
+                "chr1\tEnsembl\tlnc_RNA\t6000\t9000\t.\t-\t.\tID=transcript:ENST00000200002;Parent=gene:ENSG00000200002",
+                "chr1\tEnsembl\texon\t6000\t6200\t.\t-\t.\tParent=transcript:ENST00000200002",
+                "chr1\tEnsembl\texon\t8802\t9000\t.\t-\t.\tParent=transcript:ENST00000200002",
+                # Pseudogene (feature == pseudogene): exon union = 500 bp
+                "chr1\tEnsembl\tpseudogene\t10001\t10500\t.\t+\t.\tID=gene:ENSG00000300003;biotype=processed_pseudogene",
+                "chr1\tEnsembl\tpseudogenic_transcript\t10001\t10500\t.\t+\t.\tID=transcript:ENST00000300003;Parent=gene:ENSG00000300003",
+                "chr1\tEnsembl\texon\t10001\t10500\t.\t+\t.\tParent=transcript:ENST00000300003",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    counts_df = pd.DataFrame(
+        {
+            "Gene": ["ENSG00000100001", "ENSG00000200002", "ENSG00000300003"],
+            "S1": [400, 400, 500],
+            "S2": [800, 400, 500],
+        }
+    )
+
+    rpkm_norm = create_normalizer(
+        normalizer_name="rpkm",
+        count_matrix_file=counts_df,
+        annotation_file=str(gff3_path),
+        out_dir=str(tmp_path / "rpkm_gff"),
+    )
+    rpkm_df = rpkm_norm.run(plot=False, save_results=False)
+    assert list(rpkm_df["Gene"]) == ["ENSG00000100001", "ENSG00000200002", "ENSG00000300003"]
+    # In S1, total_reads = 1300; counts/lengths are 400/400 = 1, 400/400 = 1, 500/500 = 1 -> equal RPKM!
+    expected_s1_rpkm = 1e9 / 1300.0
+    np.testing.assert_allclose(rpkm_df["S1"].to_numpy(), np.repeat(expected_s1_rpkm, 3), rtol=1e-10)
+
+    lengths_tsv = tmp_path / "Gene_Lengths.tsv"
+    pd.DataFrame(
+        {
+            "Gene": ["ENSG00000100001", "ENSG00000200002", "ENSG00000300003"],
+            "Chr": ["chr1", "chr1", "chr1"],
+            "Strand": ["+", "-", "+"],
+            "Exon_Count": [2, 2, 1],
+            "Length": [400, 400, 500],
+        }
+    ).to_csv(lengths_tsv, sep="\t", index=False)
+
+    tpm_norm = create_normalizer(
+        normalizer_name="tpm",
+        count_matrix_file=counts_df,
+        gene_lengths_file=str(lengths_tsv),
+        out_dir=str(tmp_path / "tpm_precomputed"),
+    )
+    tpm_df = tpm_norm.run(plot=False, save_results=False)
+    assert list(tpm_df["Gene"]) == ["ENSG00000100001", "ENSG00000200002", "ENSG00000300003"]
+    # Equal RPK across all 3 genes in S1 -> each gene has TPM = 1e6 / 3
+    np.testing.assert_allclose(tpm_df["S1"].to_numpy(), np.repeat(1e6 / 3.0, 3), rtol=1e-10)
+
+
+def test_gsea_rank_extraction_signs_unsigned_qlf_and_lrt_statistics(tmp_path: Path) -> None:
+    """Directional GSEA ranking must sign unsigned F/LR/QLF/LRT statistics while preserving signed Wald stats."""
+    from pyseqrna.pipeline.runners.annotation import AnnotationRunner
+
+    de_dir = tmp_path / "5.Differential_Expression"
+    de_dir.mkdir(parents=True)
+    de_tsv = de_dir / "All_gene_expression.tsv"
+    pd.DataFrame(
+        {
+            "Gene": ["G_DOWN", "G_UP", "G_SHRUNK_DOWN"],
+            "logFC(Salt-Ctrl)": [-2.0, 2.0, 0.0],
+            "unshrunk_logFC(Salt-Ctrl)": [-2.0, 2.0, -1.5],
+            "stat(Salt-Ctrl)": [30.0, 20.0, 16.0],
+            "pvalue(Salt-Ctrl)": [1e-6, 1e-4, 1e-3],
+            "logFC(EdgeR-Ctrl)": [-2.0, 2.0, -1.0],
+            "F(EdgeR-Ctrl)": [30.0, 20.0, 9.0],
+            "logFC(Wald-Ctrl)": [-2.0, 2.0, -1.0],
+            "stat(Wald-Ctrl)": [-5.5, 4.5, -2.5],
+        }
+    ).to_csv(de_tsv, sep="\t", index=False)
+
+    ctx = SimpleNamespace(
+        output_dir=str(tmp_path),
+        diffexp_tool="pydiffexp",
+        diffexp_test="wald",
+        logger=LogManager(),
+    )
+    runner = AnnotationRunner(cast(Any, ctx))
+    universe, ranks_by_comp, dirs_by_comp = runner._load_de_universe_and_ranks(de_dir)
+
+    assert universe == ["G_DOWN", "G_UP", "G_SHRUNK_DOWN"]
+    assert dirs_by_comp["Salt-Ctrl"]["G_DOWN"] == "down"
+    assert dirs_by_comp["Salt-Ctrl"]["G_UP"] == "up"
+
+    qlf_ranks = ranks_by_comp["Salt-Ctrl"]
+    np.testing.assert_allclose(qlf_ranks["G_DOWN"], -np.sqrt(30.0), rtol=1e-12)
+    np.testing.assert_allclose(qlf_ranks["G_UP"], np.sqrt(20.0), rtol=1e-12)
+    np.testing.assert_allclose(qlf_ranks["G_SHRUNK_DOWN"], -4.0, rtol=1e-12)
+    assert qlf_ranks["G_DOWN"] < qlf_ranks["G_UP"]
+
+    edger_ranks = ranks_by_comp["EdgeR-Ctrl"]
+    np.testing.assert_allclose(edger_ranks["G_DOWN"], -np.sqrt(30.0), rtol=1e-12)
+    np.testing.assert_allclose(edger_ranks["G_UP"], np.sqrt(20.0), rtol=1e-12)
+
+    wald_ranks = ranks_by_comp["Wald-Ctrl"]
+    np.testing.assert_allclose(wald_ranks.to_numpy(), np.array([-5.5, 4.5, -2.5]), rtol=1e-12)
+
+
+def test_pymmg_resolves_nonstandard_gff3_transcript_biotypes_to_root_genes(tmp_path: Path) -> None:
+    """PyMMG interval loading must resolve V_gene_segment/unconfirmed_transcript/3-level DAGs to root ENSG IDs."""
+    from pyseqrna.modules.pymmg.annotation_bins import load_mmg_gene_intervals
+
+    gff3_path = tmp_path / "human_segments.gff3"
+    gff3_path.write_text(
+        "\n".join(
+            [
+                "##gff-version 3",
+                "chr14\tHAVANA\tgene\t1000\t2000\t.\t+\t.\tID=gene:ENSG00000211900;Name=IGHV",
+                "chr14\tHAVANA\tV_gene_segment\t1000\t2000\t.\t+\t.\tID=transcript:ENST00000390567;Parent=gene:ENSG00000211900",
+                "chr14\tHAVANA\texon\t1000\t1200\t.\t+\t.\tParent=transcript:ENST00000390567",
+                "chr14\tHAVANA\texon\t1500\t2000\t.\t+\t.\tParent=transcript:ENST00000390567",
+                "chr2\tHAVANA\tncRNA_gene\t3000\t3600\t.\t-\t.\tID=gene:ENSG00000299999",
+                "chr2\tHAVANA\tunconfirmed_transcript\t3000\t3600\t.\t-\t.\tID=transcript:ENST00000688888;Parent=gene:ENSG00000299999",
+                "chr2\tHAVANA\texon\t3000\t3600\t.\t-\t.\tParent=transcript:ENST00000688888",
+                "chr3\tHAVANA\tmiRNA_gene\t5000\t5200\t.\t+\t.\tID=gene:ENSG00000311111",
+                "chr3\tHAVANA\tprimary_transcript\t5000\t5200\t.\t+\t.\tID=transcript:ENST00000711110;Parent=gene:ENSG00000311111",
+                "chr3\tHAVANA\tmiRNA\t5020\t5042\t.\t+\t.\tID=transcript:ENST00000711111;Parent=transcript:ENST00000711110",
+                "chr3\tHAVANA\texon\t5020\t5042\t.\t+\t.\tParent=transcript:ENST00000711111",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    _gene_bins, gene_loci, gene_exons = load_mmg_gene_intervals(gff3_path)
+    assert set(gene_loci.keys()) == {"ENSG00000211900", "ENSG00000299999", "ENSG00000311111"}
+    assert set(gene_exons.keys()) == {"ENSG00000211900", "ENSG00000299999", "ENSG00000311111"}
+    assert not any(gid.startswith("ENST") for gid in gene_loci)
+    assert not any(gid.startswith("ENST") for gid in gene_exons)
+
+
+def test_run_record_archives_effective_settings_and_git_provenance(tmp_path: Path) -> None:
+    """pyseqrna_run_record.json must archive effective_settings and repository git commit metadata."""
+    import json
+
+    r1 = tmp_path / "s1_R1.fastq"
+    r1.write_text("@r1\nACGTACGTACGT\n+\nIIIIIIIIIIII\n", encoding="utf-8")
+    r2 = tmp_path / "s2_R1.fastq"
+    r2.write_text("@r2\nACGTACGTACGT\n+\nIIIIIIIIIIII\n", encoding="utf-8")
+    input_tsv = tmp_path / "samples.tsv"
+    input_tsv.write_text(
+        f"SampleName\tReplication\tFactor\tRead1\nCtrl\tC1\tControl\t{r1.name}\nTrt\tT1\tTreated\t{r2.name}\n",
+        encoding="utf-8",
+    )
+    genome_fa = tmp_path / "ref.fa"
+    genome_fa.write_text(">chr1\n" + ("ACGT" * 50) + "\n", encoding="utf-8")
+    gff_file = tmp_path / "ref.gff3"
+    gff_file.write_text(
+        "chr1\ttest\tgene\t1\t100\t.\t+\t.\tID=gene:G1\n"
+        "chr1\ttest\tmRNA\t1\t100\t.\t+\t.\tID=transcript:T1;Parent=gene:G1\n"
+        "chr1\ttest\texon\t1\t100\t.\t+\t.\tParent=transcript:T1\n",
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "record_out"
+    pipeline = Pipeline(
+        input_file=str(input_tsv),
+        samples_path=str(tmp_path),
+        reference_genome=str(genome_fa),
+        feature_file=str(gff_file),
+        output_dir=str(out_dir),
+        dryrun=True,
+    )
+    record_path = pipeline._write_run_record(success=True)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+
+    assert "effective_settings" in record
+    eff = record["effective_settings"]
+    assert eff["diffexp_tool"] == "pydiffexp"
+    assert eff["diffexp_normalization"] == "median_ratio"
+    assert eff["diffexp_dispersion"] == "map"
+    assert eff["diffexp_test"] == "wald"
+    assert eff["normalization_method"] == "rpkm"
+    assert record["git"]["commit"] is not None
+    assert len(str(record["git"]["commit"])) >= 7
+
+
 __author__ = "Naveen Duhan"

@@ -162,6 +162,7 @@ def parse_annotation_features(
         "trna_gene",
         "snorna_gene",
         "snrna_gene",
+        "transposable_element_gene",
     }
     parent_map: Dict[str, List[str]] = {}
     gene_spans: Dict[str, List[Tuple[str, int, int, str]]] = defaultdict(list)

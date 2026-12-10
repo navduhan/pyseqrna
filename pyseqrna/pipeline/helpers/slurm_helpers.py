@@ -57,6 +57,10 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "species",
     "organism_type",
     "source",
+    "ensembl_assembly",
+    "ensembl_version",
+    "xref_file",
+    "go_obo_file",
     "add_gene_names",
     "quality_tool",
     "quality_trim",
@@ -69,6 +73,12 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "alignment_stats_source",
     "quant_method",
     "quantification_tool",
+    "quantification_annotation",
+    "downstream_count_source",
+    "quant_overlap_mode",
+    "quant_stranded",
+    "quant_min_mapq",
+    "quant_multimap_mode",
     "skip_quantification",
     "mmg_min_count",
     "mmg_percent_sample",
@@ -77,6 +87,8 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "mmg_fraction_overlap",
     "mmg_include_ambiguous_unique",
     "mmg_collapse_contained_groups",
+    "mmg_stranded",
+    "mmg_export_fasta",
     "normalize_counts",
     "normalization_method",
     "skip_normalization_plots",
@@ -95,6 +107,8 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "diffexp_abundance",
     "diffexp_dispersion",
     "diffexp_test",
+    "diffexp_shrinkage",
+    "diffexp_filter_by_expr",
     "skip_diffexp",
     "fdr_threshold",
     "log2fc_threshold",
@@ -119,9 +133,16 @@ _REPORT_CONFIG_KEYS: Tuple[str, ...] = (
     "stringtie_summary_plot",
     "gene_ontology",
     "kegg_pathway",
+    "reactome_pathway",
+    "interpro_domains",
+    "anatomy_ontology",
     "skip_functional_annotation",
     "go_pvalue_threshold",
     "kegg_pvalue_threshold",
+    "go_fdr_threshold",
+    "kegg_fdr_threshold",
+    "enrichment_direction",
+    "run_gsea",
     "slurm",
     "slurm_partition",
     "slurm_account",
@@ -423,10 +444,23 @@ class SlurmHelpersMixin:
                 return None
             return result.stdout.strip() or None
 
+        commit = _query_git(["rev-parse", "HEAD"])
+        branch = _query_git(["rev-parse", "--abbrev-ref", "HEAD"])
+        dirty = bool(_query_git(["status", "--porcelain"]))
+        if commit is None:
+            stamp_file = repo_dir / ".git_commit_info.json"
+            if stamp_file.is_file():
+                try:
+                    stamped = json.loads(stamp_file.read_text(encoding="utf-8"))
+                    commit = stamped.get("commit")
+                    branch = branch or stamped.get("branch")
+                    dirty = bool(stamped.get("dirty", False))
+                except Exception:
+                    pass
         return {
-            "commit": _query_git(["rev-parse", "HEAD"]),
-            "branch": _query_git(["rev-parse", "--abbrev-ref", "HEAD"]),
-            "dirty": bool(_query_git(["status", "--porcelain"])),
+            "commit": commit,
+            "branch": branch,
+            "dirty": dirty,
         }
 
     def _write_run_record(self, success: bool, error: Optional[str] = None) -> Path:
@@ -478,6 +512,7 @@ class SlurmHelpersMixin:
                 "normalization": self.normalization_method,
                 "diffexp": self.diffexp_tool,
             },
+            "effective_settings": self._report_config(),
             "completed_stages": self.checkpoint_manager.get_completed_stages() if self.checkpoint_manager else [],
             "executed_operations": self.dry_run_manager.executed_operations if self.dry_run_manager else [],
         }

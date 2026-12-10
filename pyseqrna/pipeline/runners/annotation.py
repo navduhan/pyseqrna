@@ -218,10 +218,43 @@ class AnnotationRunner:
 
             if stat_col and stat_col in df.columns:
                 stat_arr = np.asarray(pd.to_numeric(df[stat_col], errors="coerce"), dtype=float)
-                keep = non_empty_gene_mask & np.isfinite(stat_arr)
+                unshrunk_col = f"unshrunk_logFC({comp})"
+                unshrunk_arr: Optional[np.ndarray] = (
+                    np.asarray(pd.to_numeric(df[unshrunk_col], errors="coerce"), dtype=float)
+                    if unshrunk_col in df.columns
+                    else None
+                )
+                sign_lfc_arr = lfc_arr
+                if sign_lfc_arr is not None and unshrunk_arr is not None:
+                    sign_lfc_arr = np.where(
+                        np.isfinite(sign_lfc_arr) & (sign_lfc_arr != 0.0),
+                        sign_lfc_arr,
+                        unshrunk_arr,
+                    )
+
+                is_unsigned_stat = stat_col.startswith(("F(", "LR(")) or (
+                    str(getattr(self.ctx, "diffexp_tool", "")).lower() == "pydiffexp"
+                    and str(getattr(self.ctx, "diffexp_test", "")).lower() in {"qlf", "lrt"}
+                )
+                if not is_unsigned_stat and sign_lfc_arr is not None:
+                    neg_lfc_mask = (
+                        np.isfinite(sign_lfc_arr)
+                        & np.isfinite(stat_arr)
+                        & (sign_lfc_arr < -1e-12)
+                        & (np.abs(stat_arr) > 1e-12)
+                    )
+                    if bool(np.any(neg_lfc_mask)) and bool(np.all(stat_arr[neg_lfc_mask] > 0.0)):
+                        is_unsigned_stat = True
+
+                if is_unsigned_stat and sign_lfc_arr is not None:
+                    rank_arr = np.sign(sign_lfc_arr) * np.sqrt(np.maximum(stat_arr, 0.0))
+                else:
+                    rank_arr = stat_arr
+
+                keep = non_empty_gene_mask & np.isfinite(rank_arr)
                 if bool(np.any(keep)):
                     kept_genes = [g for g, k in zip(gene_names_list, keep.tolist()) if k]
-                    ranks_by_comp[comp] = pd.Series(stat_arr[keep], index=kept_genes, dtype=float)
+                    ranks_by_comp[comp] = pd.Series(rank_arr[keep], index=kept_genes, dtype=float)
             elif lfc_arr is not None and pval_col and pval_col in df.columns:
                 p_raw = np.asarray(pd.to_numeric(df[pval_col], errors="coerce"), dtype=float)
                 p_clipped = np.clip(p_raw, 1e-300, 1.0)

@@ -35,8 +35,36 @@ TRANSCRIPT_TYPES = {
     "snoRNA",
     "miRNA",
     "pseudogenic_transcript",
+    "unconfirmed_transcript",
+    "V_gene_segment",
+    "C_gene_segment",
+    "D_gene_segment",
+    "J_gene_segment",
+    "scRNA",
+    "vault_RNA",
+    "Y_RNA",
 }
-GENE_TYPES = {"gene", "ncRNA_gene", "pseudogene", "transposable_element_gene"}
+GENE_TYPES = {
+    "gene",
+    "ncRNA_gene",
+    "pseudogene",
+    "transposable_element_gene",
+    "miRNA_gene",
+    "rRNA_gene",
+    "tRNA_gene",
+    "snoRNA_gene",
+    "snRNA_gene",
+}
+_GENE_TYPES_LOWER = {g.lower() for g in GENE_TYPES}
+_SUBEXON_TYPES_LOWER = {
+    "exon",
+    "cds",
+    "five_prime_utr",
+    "three_prime_utr",
+    "intron",
+    "start_codon",
+    "stop_codon",
+}
 
 
 def extract_attribute(attributes: str, keys: List[str]) -> Optional[str]:
@@ -85,6 +113,7 @@ def load_mmg_gene_intervals(
         logger.info("Loading PyMMG annotation intervals (mode=%s) from: %s", feature, gff_file)
 
     transcript_to_gene: Dict[str, str] = {}
+    parent_map: Dict[str, List[str]] = {}
     raw_exons_by_tx: Dict[str, List[Tuple[str, int, int, str]]] = defaultdict(list)
     raw_exons_by_gene: Dict[str, List[Tuple[str, int, int, str]]] = defaultdict(list)
     gene_loci: Dict[str, Tuple[str, int, int, str]] = {}
@@ -102,6 +131,7 @@ def load_mmg_gene_intervals(
 
                 chrom = fields[0]
                 ftype = fields[2]
+                ftype_low = ftype.lower()
                 try:
                     s1 = int(fields[3])
                     e1 = int(fields[4])
@@ -116,7 +146,15 @@ def load_mmg_gene_intervals(
                 if end0 <= start0:
                     continue
 
-                if ftype in GENE_TYPES:
+                raw_feat_id = extract_attribute(attrs, ["ID"])
+                raw_parent_attr = extract_attribute(attrs, ["Parent"])
+                if raw_feat_id and raw_parent_attr:
+                    parents_list = [p.strip() for p in raw_parent_attr.split(",") if p.strip()]
+                    if parents_list:
+                        parent_map[raw_feat_id.strip()] = parents_list
+                        parent_map[clean_mmg_gene_id(raw_feat_id)] = [clean_mmg_gene_id(p) for p in parents_list]
+
+                if ftype_low in _GENE_TYPES_LOWER:
                     gid = extract_attribute(attrs, ["gene_id", "ID", "Name", "gene_name"])
                     if gid:
                         gid = clean_mmg_gene_id(gid)
@@ -125,15 +163,18 @@ def load_mmg_gene_intervals(
                             gene_loci[gid] = (prev_c, min(prev_s, start0), max(prev_e, end0), prev_st)
                         else:
                             gene_loci[gid] = (chrom, start0, end0, strand)
-                elif ftype in TRANSCRIPT_TYPES:
+                elif ftype in TRANSCRIPT_TYPES or ftype_low not in _SUBEXON_TYPES_LOWER:
                     tid = extract_attribute(attrs, ["transcript_id", "ID"])
                     parent_gid = extract_attribute(attrs, ["gene_id", "Parent", "gene"])
                     if tid and parent_gid:
-                        clean_tid = clean_mmg_gene_id(tid.split(",")[0])
-                        clean_gid = clean_mmg_gene_id(parent_gid.split(",")[0])
-                        transcript_to_gene[clean_tid] = clean_gid
-                        transcript_to_gene[tid.strip()] = clean_gid
-                elif ftype == "exon":
+                        first_parent = parent_gid.split(",")[0].strip()
+                        clean_gid = clean_mmg_gene_id(first_parent)
+                        for raw_t in tid.split(","):
+                            raw_t_s = raw_t.strip()
+                            if raw_t_s:
+                                transcript_to_gene[raw_t_s] = first_parent
+                                transcript_to_gene[clean_mmg_gene_id(raw_t_s)] = clean_gid
+                if ftype_low == "exon":
                     direct_gid = extract_attribute(attrs, ["gene_id"])
                     parent_ref = extract_attribute(attrs, ["Parent", "transcript_id"])
                     if direct_gid:
@@ -147,11 +188,31 @@ def load_mmg_gene_intervals(
                     if cid:
                         custom_feature_intervals.append((chrom, start0, end0, clean_mmg_gene_id(cid), strand))
 
+        def _resolve_tx_to_root_gene(tx_key: str) -> str:
+            """Walk GFF3/GTF transcript-to-parent chains up to the root gene identifier."""
+            cur = tx_key.strip()
+            visited: set[str] = set()
+            last_clean = clean_mmg_gene_id(cur)
+            while cur and cur not in visited:
+                visited.add(cur)
+                clean_cur = clean_mmg_gene_id(cur)
+                if clean_cur:
+                    last_clean = clean_cur
+                if clean_cur in gene_loci:
+                    return clean_cur
+                nxt = transcript_to_gene.get(cur) or transcript_to_gene.get(clean_cur)
+                if not nxt:
+                    anc = parent_map.get(cur) or parent_map.get(clean_cur)
+                    nxt = anc[0] if anc else None
+                if not nxt:
+                    break
+                cur = nxt
+            if last_clean in gene_loci:
+                return last_clean
+            return last_clean.rsplit(".", 1)[0] if ("." in last_clean and cur == tx_key.strip()) else last_clean
+
         for tx_key, exon_list in raw_exons_by_tx.items():
-            clean_tx = clean_mmg_gene_id(tx_key)
-            mapped_gene = transcript_to_gene.get(tx_key) or transcript_to_gene.get(clean_tx)
-            if not mapped_gene:
-                mapped_gene = clean_tx.rsplit(".", 1)[0] if "." in clean_tx else clean_tx
+            mapped_gene = _resolve_tx_to_root_gene(tx_key)
             for chrom, s0, e0, strand in exon_list:
                 raw_exons_by_gene[mapped_gene].append((chrom, s0, e0, strand))
 
