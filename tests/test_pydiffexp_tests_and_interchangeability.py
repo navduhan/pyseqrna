@@ -221,12 +221,7 @@ def test_cooks_per_group_trimmed_variance_preserves_on_off_genes_and_masks_true_
     """Verify per-group trimmed-variance Cook's outlier filter preserves 2-group ON/OFF DEGs while masking spikes."""
     rng = np.random.default_rng(101)
     n_genes = 200
-    meta = pd.DataFrame(
-        {
-            "sample": [f"S{i}" for i in range(6)],
-            "condition": ["Ctrl", "Ctrl", "Ctrl", "Trt", "Trt", "Trt"],
-        }
-    )
+    meta = pd.DataFrame({"sample": [f"S{i}" for i in range(6)], "condition": ["Ctrl", "Ctrl", "Ctrl", "Trt", "Trt", "Trt"]})
     mu = rng.uniform(50.0, 500.0, size=n_genes)
     alpha = 0.10 + 2.0 / mu
     r = 1.0 / alpha
